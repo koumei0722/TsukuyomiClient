@@ -11,11 +11,11 @@ public:
     static PacketTap& instance();
     void push(bool sent, std::uint16_t id, const std::uint8_t* body, std::size_t length);
     std::vector<TappedPacket> take();
-    bool takeOverflowed();
+    std::uint64_t takeDropped();
 private:
     std::mutex mutex_;
     std::deque<TappedPacket> queue_;
     std::size_t bytes_ = 0;
-    bool overflowed_ = false;
+    std::uint64_t dropped_ = 0;
 };
 }

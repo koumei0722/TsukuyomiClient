@@ -35,7 +35,19 @@ void* chunkSource(void* region)
     return region && readPointer(static_cast<std::uint8_t*>(region) + 0x28, source) ? source : nullptr;
 }
 namespace {
-bool readGrid(void* region, ChunkRef* out, int& count)
+int gridWidth(void* region)
+{
+    __try {
+        const auto* source = static_cast<const std::uint8_t*>(chunkSource(region));
+        if (!source) return 0;
+        const int width = *reinterpret_cast<const int*>(source + kChunkSourceWidth);
+        const auto begin = *reinterpret_cast<const std::uintptr_t*>(source + 0x170);
+        const auto end = *reinterpret_cast<const std::uintptr_t*>(source + 0x178);
+        if (width <= 0 || width > kMaxGridWidth || end <= begin || (end - begin) / 16 != static_cast<std::uintptr_t>(width) * width) return 0;
+        return width;
+    } __except (accessFilter(GetExceptionCode())) { return 0; }
+}
+bool readGrid(void* region, ChunkRef* out, int capacity, int& count)
 {
     count = 0;
     __try {
@@ -46,7 +58,7 @@ bool readGrid(void* region, ChunkRef* out, int& count)
         const int width = *reinterpret_cast<const int*>(source + kChunkSourceWidth);
         const auto begin = *reinterpret_cast<const std::uintptr_t*>(source + 0x170);
         const auto end = *reinterpret_cast<const std::uintptr_t*>(source + 0x178);
-        if (width <= 0 || width > 128 || end <= begin || end - begin != static_cast<std::uintptr_t>(width * width) * 16) return false;
+        if (width <= 0 || width * width > capacity || end <= begin || end - begin != static_cast<std::uintptr_t>(width * width) * 16) return false;
         for (int i = 0; i < width * width; ++i) {
             auto* chunk = *reinterpret_cast<std::uint8_t* const*>(begin + static_cast<std::uintptr_t>(i) * 16);
             if (!chunk) continue;
@@ -61,9 +73,11 @@ bool readGrid(void* region, ChunkRef* out, int& count)
 }
 bool listChunks(void* region, std::vector<ChunkRef>& out)
 {
-    out.resize(128 * 128);
+    const int width = gridWidth(region);
+    if (!width) { out.clear(); return false; }
+    out.resize(static_cast<std::size_t>(width) * width);
     int count = 0;
-    const bool ok = readGrid(region, out.data(), count);
+    const bool ok = readGrid(region, out.data(), static_cast<int>(out.size()), count);
     out.resize(ok ? count : 0);
     return ok;
 }
@@ -153,16 +167,22 @@ bool biomeName(const void* biome, char* out, std::size_t cap)
 {
     return looksLikeGameObject(biome) && readGameString(static_cast<const std::uint8_t*>(biome) + kBiomeName, out, cap) && std::strchr(out, ':');
 }
-std::int32_t readDayTime(void* region)
+bool biomeNetworkId(const void* biome, std::uint16_t& out)
+{
+    return looksLikeGameObject(biome) && memory::copyGuarded(static_cast<const std::uint8_t*>(biome) + kBiomeNetworkId, &out, sizeof out);
+}
+bool readDayTime(void* region, std::int32_t& out)
 {
     __try {
         const auto* level = *reinterpret_cast<const std::uint8_t* const*>(static_cast<std::uint8_t*>(region) + 0x20);
-        if (!looksLikeGameObject(level)) return 6000;
+        if (!looksLikeGameObject(level)) return false;
         const auto* data = *reinterpret_cast<const std::uint8_t* const*>(level + 0x90);
-        if (!memory::plausiblePointer(data)) return 6000;
+        if (!memory::plausiblePointer(data)) return false;
         const auto time = *reinterpret_cast<const std::int32_t*>(data + 0x340);
-        return time >= 0 ? time : 6000;
-    } __except (accessFilter(GetExceptionCode())) { return 6000; }
+        if (time < 0) return false;
+        out = time;
+        return true;
+    } __except (accessFilter(GetExceptionCode())) { return false; }
 }
 bool readLightNibble(const void* subChunk, std::ptrdiff_t at, int index, int& out)
 {
@@ -201,7 +221,7 @@ void* gridChunkAt(void* region, int x, int z)
         const std::int32_t width = *reinterpret_cast<const std::int32_t*>(source + kChunkSourceWidth);
         const auto begin = *reinterpret_cast<const std::uintptr_t*>(source + 0x170);
         const auto end = *reinterpret_cast<const std::uintptr_t*>(source + 0x178);
-        if (width <= 0 || width > 128 || end <= begin || (end - begin) / 16 != static_cast<std::uintptr_t>(width) * width) {
+        if (width <= 0 || width > kMaxGridWidth || end <= begin || (end - begin) / 16 != static_cast<std::uintptr_t>(width) * width) {
             return nullptr;
         }
         const int cx = x >> 4;

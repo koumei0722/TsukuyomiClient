@@ -1,9 +1,11 @@
 #pragma once
 
+#include "game/ModText.h"
 #include <Windows.h>
 
 #include "game/FlexibleLogic.h"
 #include "game/LookPlacement.h"
+#include "game/PlacementQuery.h"
 #include "modules/Module.h"
 
 #include <cstdint>
@@ -20,8 +22,8 @@ public:
     bool available() const override;
     void onScansReady() override;
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
     void shutdown() override;
     bool onBuildBlock(void* gameMode, void* blockPos, unsigned char face, unsigned char extra,
                       bool simTick, bool& handled);
@@ -31,12 +33,12 @@ protected:
 private:
     FlexiblePlacement() = default;
     flexible::Keys pressedKeys() const;
-    enum class Solved { Found, Impossible, Unsupported, Failed };
+    enum class Solved { Found, Impossible, Failed };
     Solved solve(const flexible::Plan& plan, const float rel[3], flexible::Look real, const std::string& item,
-                 lookplace::Request& request);
-    void notify(const std::string& key, const std::string& message);
+                 const placementquery::HeldBlock& held, lookplace::Request& request);
+    void notify(const std::string& key, modtext::Text message);
     std::mutex m_noticeMutex;
-    std::vector<std::string> m_notices;
+    std::vector<modtext::Text> m_notices;
     std::unordered_map<std::string, std::uint64_t> m_noticeAt;
     Hotkey m_rotationKey{{VK_LMENU}}, m_offsetKey{{VK_LCONTROL}};
     Hotkey m_adjacentKey, m_accurateInKey, m_accurateReverseKey;
@@ -44,5 +46,6 @@ private:
     std::atomic<bool> m_linesVisible{false};
     void clearLines();
     std::atomic<bool> m_queryFailed{false};
+    std::unordered_map<std::string, bool> m_passedItems;
 };
 }

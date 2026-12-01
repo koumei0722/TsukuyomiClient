@@ -1,7 +1,11 @@
+#include <format>
+#include "game/ModTextDisplay.h"
+#include <atomic>
 #include "modules/DebugScreen.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
+#include "core/Notice.h"
 #include "core/Strings.h"
 #include "core/Version.h"
 #include "game/ContainerUi.h"
@@ -340,9 +344,14 @@ void DebugScreen::onScansReady()
     DebugKeys::instance().onScansReady();
 
     if (!cui::bindingsAvailable() || cui::persistentBool(0) == nullptr) {
-        log().warn(L"DebugScreen: NOT usable (bindings {} / value storage {})",
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugScreen.notice362", std::format(L"DebugScreen: NOT usable (bindings {} / value storage {})",
                    cui::bindingsAvailable() ? L"ready" : L"missing",
-                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing");
+                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "DebugScreen: unavailable because UI bindings or value storage are missing.");
+            }
+        } while (false);
         return;
     }
 
@@ -421,6 +430,7 @@ void DebugScreen::onScansReady()
     uiprobe::registerDefProperty("persona_emote", "emote_wheel_screen", "force_render_below", "true");
     uiprobe::registerDefAppend("persona_emote", "emote_wheel_screen_content", "bindings", ds::pauseWheelHideJson());
 
+    uiprobe::registerDefProperty("persona_emote", "emote_wheel_touch_zone", "$button_bindings", ds::pauseWheelHideJson());
     publishHudOptions();
     m_definitionRegistered.store(true, std::memory_order_relaxed);
 
@@ -520,6 +530,9 @@ void DebugScreen::sampleNetwork()
     const std::uint64_t entry = s_startGameEntry.load(std::memory_order_acquire);
     if (m_netMarkTick == 0 || m_networkEntry != entry) {
         m_networkEntry = entry;
+        m_txPerSecond = -1;
+        m_rxPerSecond = -1;
+        m_tickMs = -1;
         m_netMarkTick = now;
         m_ticksAtMark = ticks;
         m_tickQpcAtMark = qpc;
@@ -600,7 +613,7 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
     fillVersionInfo(out);
 
     GameData& data = GameData::instance();
-    const bool inWorld = data.msSinceView() < 500;
+    const bool inWorld = !data.viewLost(GameData::kViewLiveFrames, 500);
     int hunger = 0;
     float saturation = 0, exhaustion = 0;
     if (inWorld && AppleSkin::instance().foodStats(hunger, saturation, exhaustion)) {
@@ -694,7 +707,7 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
         if (sysinfo::cpuThreads(threads)) {
             std::snprintf(text, sizeof(text), "%dx %s", threads, collapsed);
         } else {
-            std::snprintf(text, sizeof(text), "%s", collapsed);
+            text[0] = '\0';
         }
         std::snprintf(s_cpuText, sizeof(s_cpuText), "%s", text);
     }
@@ -710,6 +723,18 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
         s_display = sysinfo::Display{};
 
         s_haveDisplay = window != nullptr && sysinfo::displayInfo(window, s_display);
+        if (!s_haveDisplay) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugScreen.display", L"DebugScreen: Display and GPU lines omitted because window or adapter information is unavailable.", "DebugScreen: Display and GPU lines omitted because window or adapter information is unavailable.");
+            }
+        } while (false); }
+        else if (s_display.driver[0] == '\0') { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugScreen.driver", L"DebugScreen: GPU driver version omitted because it could not be read.", "DebugScreen: GPU driver version omitted because it could not be read.");
+            }
+        } while (false); }
     }
     if (s_haveDisplay) {
         const sysinfo::Display& display = s_display;
@@ -719,20 +744,18 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
         if (display.refreshRate > 0.0) {
 
             out.refreshRate = {true, display.refreshRate};
-        } else if (display.refreshHz > 0) {
-            out.refreshRate = {true, static_cast<double>(display.refreshHz)};
         }
 
-        const UINT dpi = window != nullptr ? GetDpiForWindow(static_cast<HWND>(window)) : 96;
+        const UINT dpi = window != nullptr ? GetDpiForWindow(static_cast<HWND>(window)) : 0;
+        if (dpi > 0) {
         std::snprintf(text, sizeof(text), "%dx%d (%.2fx pixel density)", display.width,
-                      display.height, dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0);
+                      display.height, static_cast<double>(dpi) / 96.0);
         setText(out.window, text);
+        }
 
         const char* api = nullptr;
         if (render::sawD3D12()) {
             api = "Direct3D 12";
-        } else if (GetModuleHandleW(L"d3d12.dll") == nullptr && GetModuleHandleW(L"d3d11.dll") != nullptr) {
-            api = "Direct3D 11";
         }
         if (api != nullptr) {
             if (display.driver[0] != '\0') {
@@ -746,10 +769,19 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
 
     if (elementShown(kGpuElement)) {
         if (m_gpuTick == 0 || now - m_gpuTick >= 1000) {
+            const bool firstSample = m_gpuTick == 0;
             m_gpuTick = now;
             int percent = 0;
             if (sysinfo::gpuUtilization(percent)) {
                 m_gpuPercent = percent;
+            } else {
+                m_gpuPercent = -1;
+                if (!firstSample) do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("DebugScreen.gpuUtilization", L"DebugScreen: GPU usage omitted because it could not be sampled.", "DebugScreen: GPU usage omitted because it could not be sampled.");
+                    }
+                } while (false);
             }
         }
         if (m_gpuPercent >= 0) {
@@ -848,8 +880,6 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
             if (readRenderedActors(m_renderedActors, rendered)) {
                 out.renderedEntities = {true, rendered};
                 out.totalEntities = {true, world.entityCount};
-            } else {
-                out.renderedEntities = {true, world.entityCount};
             }
         }
         if (world.hasTarget) {
@@ -980,13 +1010,17 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
                 m_loggedDbMissing = true;
             }
             if (event == leveldb::UpdateEvent::Unreadable && !m_loggedManifestUnreadable) {
-                log().warn(L"DebugScreen: LevelDB MANIFEST unreadable");
+                do {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) {
+                        notice::failOnce("DebugScreen.notice1062", L"DebugScreen: LevelDB MANIFEST unreadable", "DebugScreen: LevelDB MANIFEST unreadable");
+                    }
+                } while (false);
                 m_loggedManifestUnreadable = true;
             }
-            if (m_worldIndex.multipleManifestHandlesSeen() && !m_loggedMultipleManifestHandles) {
-                log().warn(L"DebugScreen: multiple open LevelDB MANIFEST handles; using the first");
-                m_loggedMultipleManifestHandles = true;
-            }
+            if (m_worldIndex.multipleManifestHandlesSeen())
+                notice::failOnce("DebugScreen.manifest", L"DebugScreen: more than one LevelDB MANIFEST is open; the sub chunk file is not shown",
+                                 "F3: more than one world database is open, so the sub chunk file is not shown");
             const std::uint64_t number = m_worldIndex.find(key);
             if (number != 0) {
                 char filename[32]{};
@@ -1037,7 +1071,7 @@ void DebugScreen::publish()
             continue;
         }
         const ds::Element& element = ds::kElements[i];
-        const int rows = dbgtext::formatElement(element.id, sample, m_lines[i], ds::kMaxRowsPerElement);
+        const int rows = dbgtext::formatElement(element.id, sample, m_lines[i], ds::kMaxRowsPerElement, &modtext::display);
 
         const bool groupPresent =
             element.port == ds::Port::Group
@@ -1073,10 +1107,11 @@ void DebugScreen::publish()
                 continue;
             }
 
-            constexpr std::size_t kSlotChars = cui::kPersistentTextBytes - 16 - 1;
+            constexpr std::size_t kSlotChars = cui::kPersistentTextMax;
             char escaped[kSlotChars + 1]{};
             std::size_t length = 0;
-            for (const char* c = text; *c != '\0'; ++c) {
+            const char* c = text;
+            for (; *c != '\0'; ++c) {
                 const std::size_t need = *c == '%' ? 2 : 1;
                 if (length + need > kSlotChars) {
                     break;
@@ -1086,6 +1121,9 @@ void DebugScreen::publish()
                     escaped[length++] = '%';
                 }
             }
+
+            const auto copied = static_cast<std::size_t>(c - text);
+            length -= copied - utf8PrefixSize(text, copied);
             cui::writePersistentText(textSlot, escaped, length);
             writeBool(blankSlot, false);
             writeBool(boolSlot, true);
@@ -1094,8 +1132,13 @@ void DebugScreen::publish()
 
     static std::atomic<bool> toldDropped{false};
     if (m_arranged.dropped[0] + m_arranged.dropped[1] > 0 && !toldDropped.exchange(true)) {
-        log().warn(L"DebugScreen: {} line(s) did not fit in the {} rows per column", m_arranged.dropped[0] + m_arranged.dropped[1],
-                   ds::kRowsPerColumn);
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugScreen.notice1188", std::format(L"DebugScreen: {} line(s) did not fit in the {} rows per column", m_arranged.dropped[0] + m_arranged.dropped[1],
+                   ds::kRowsPerColumn), "DebugScreen: some lines did not fit in the rows of a column");
+            }
+        } while (false);
     }
 }
 
@@ -1213,8 +1256,13 @@ void DebugScreen::onHudCreated(void* ctrl)
             log().info(L"DebugScreen: bound {} text / {} bool values to the HUD controller", boundText,
                        boundBool);
         } else {
-            log().warn(L"DebugScreen: bound only {} text / {} bool of {} rows to the HUD controller",
-                       boundText, boundBool, kWanted);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("DebugScreen.notice1311", std::format(L"DebugScreen: bound only {} text / {} bool of {} rows to the HUD controller",
+                       boundText, boundBool, kWanted), "DebugScreen: some rows could not be bound to the HUD controller");
+                }
+            } while (false);
         }
     }
 }
@@ -1256,7 +1304,7 @@ MenuItem DebugScreen::buildMenu()
     return item;
 }
 
-void DebugScreen::loadConfig(const nlohmann::json& section)
+void DebugScreen::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_enabledWasInConfig = section.contains("enabled");
@@ -1272,13 +1320,9 @@ void DebugScreen::loadConfig(const nlohmann::json& section)
     }
     m_overlayKey.set(std::move(combo));
 
-    const auto readFlag = [&section](const char* key) {
-        const auto it = section.find(key);
-        return it != section.end() && it->is_boolean() && it->get<bool>();
-    };
-    m_hideCoords.store(readFlag("hideCoordinates"), std::memory_order_relaxed);
-    m_hideDays.store(readFlag("hideDaysPlayed"), std::memory_order_relaxed);
-    m_chatBottom.store(readFlag("chatBottomLeft"), std::memory_order_relaxed);
+    m_hideCoords.store(Config::getBool(section, "hideCoordinates", true), std::memory_order_relaxed);
+    m_hideDays.store(Config::getBool(section, "hideDaysPlayed", true), std::memory_order_relaxed);
+    m_chatBottom.store(Config::getBool(section, "chatBottomLeft", true), std::memory_order_relaxed);
 
     DebugKeys::instance().loadKeys(section);
 
@@ -1293,7 +1337,7 @@ void DebugScreen::loadConfig(const nlohmann::json& section)
     }
 }
 
-void DebugScreen::saveConfig(nlohmann::json& section) const
+void DebugScreen::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["overlayKey"] = m_overlayKey.combo();
@@ -1302,7 +1346,7 @@ void DebugScreen::saveConfig(nlohmann::json& section) const
     section["chatBottomLeft"] = chatBottomLeft();
     DebugKeys::instance().saveKeys(section);
 
-    nlohmann::json text = nlohmann::json::object();
+    tsukuyomi::Json text = tsukuyomi::Json::object();
     for (int i = 0; i < ds::kElementCount; ++i) {
         text[ds::kElements[i].id] = static_cast<int>(stateOf(i));
     }

@@ -108,6 +108,11 @@ bool levelFetchLooksRight(const void* function)
         && decodeLevelFetch(code);
 }
 
+bool playerMapSize(const void* map, std::size_t& count)
+{
+    return read(map, kMapCount, count) && count <= kMaxPlayerEntries;
+}
+
 int readPlayerMap(const void* map, RawPlayer* out, int cap)
 {
     if (cap < 0 || (cap > 0 && out == nullptr)) return -1;
@@ -355,6 +360,22 @@ bool readFace(const void* skin, std::uint8_t* out, int maxSide, int& side)
         }
     }
     return true;
+}
+
+SkinShape skinShape(const void* skin)
+{
+    SkinShape shape;
+    if (skin == nullptr) return shape;
+    const char* image = static_cast<const char*>(skin) + kSkinImage;
+    const std::uint8_t* data = nullptr;
+    if (!read(image, 0, shape.format) || !read(image, kImageWidth, shape.width) || !read(image, kImageHeight, shape.height)
+        || !read(image, kImageData, data) || !read(image, kImageSize, shape.size)) {
+        shape.empty = false;
+        return shape;
+    }
+    shape.pixels = data != nullptr;
+    shape.empty = !shape.pixels || shape.width == 0 || shape.height == 0 || shape.size == 0;
+    return shape;
 }
 
 bool readAttribute(const std::uint8_t* attributes, std::uint32_t id, float& current, float& maximum)

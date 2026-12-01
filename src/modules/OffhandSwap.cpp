@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/OffhandSwap.h"
 
 #include <Windows.h>
@@ -9,9 +11,9 @@
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
+#include "game/GameData.h"
 #include "game/InventoryResync.h"
 #include "game/ItemStackOps.h"
-#include "game/ItemStackRequest.h"
 #include "game/LegacyTransaction.h"
 #include "input/Foreground.h"
 #include "memory/Memory.h"
@@ -129,8 +131,6 @@ bool OffhandSwap::available() const
 
 void OffhandSwap::onScansReady()
 {
-    ItemStackRequest::instance().onScansReady();
-
     ItemStackOps::instance().onScansReady();
 
     LegacyTransaction::instance().onScansReady();
@@ -166,9 +166,14 @@ void OffhandSwap::onPlayerViewUpdate()
         int expected = slot;
         if (m_requestedSlot.compare_exchange_strong(expected, kNoRequest, std::memory_order_acq_rel,
                                                     std::memory_order_acquire)) {
-            log().warn(L"OffhandSwap: dropped a swap pressed {} ms ago (the game left the world or a menu was open "
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("OffhandSwap.notice193", std::format(L"OffhandSwap: dropped a swap pressed {} ms ago (the game left the world or a menu was open "
                        L"before it could run)",
-                       nowMs - requestedAt);
+                       nowMs - requestedAt), "OffhandSwap: dropped a swap (the game left the world or a menu was open before it could run)");
+                }
+            } while (false);
         }
         return;
     }
@@ -189,8 +194,8 @@ void OffhandSwap::onInventoryContent(const void* payload)
     const auto* const base = static_cast<const std::byte*>(payload);
     const int containerId =
         static_cast<int>(*reinterpret_cast<const std::int8_t*>(base + kPacketContainerIdOffset));
-    ItemStackRequest::instance().noteInventoryContent(containerId);
     InventoryResync::instance().onInventoryContent(containerId, payload);
+    GameData::instance().noteContainerContent(containerId);
 }
 
 bool OffhandSwap::readStack(const std::byte* stack, StackView& out) const
@@ -326,8 +331,13 @@ bool OffhandSwap::apply()
         const unsigned long long now = GetTickCount64();
         if (now >= m_nextWarnMs.load(std::memory_order_acquire)) {
             m_nextWarnMs.store(now + kWarnIntervalMs, std::memory_order_release);
-            log().warn(L"OffhandSwap: could not reach the hands, "
-                       L"switch your hotbar slot once (1-9) and try again");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("OffhandSwap.notice390", L"OffhandSwap: could not reach the hands, "
+                       L"switch your hotbar slot once (1-9) and try again", "OffhandSwap: could not reach the hands, switch your hotbar slot once (1-9) and try again");
+                }
+            } while (false);
         }
         return false;
     }
@@ -358,17 +368,27 @@ bool OffhandSwap::apply()
                              L"offhand is off",
                              "OffhandSwap cannot swap with the offhand: the legacy inventory path is unavailable");
         }
-        log().warn(L"OffhandSwap: the legacy swap for slot {} could not be sent; nothing changed", firstSlot);
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("OffhandSwap.failure445", std::format(L"OffhandSwap: the legacy swap for slot {} could not be sent; nothing changed", firstSlot), "OffhandSwap: the legacy swap could not be sent; nothing changed");
+            }
+        } while (false);
         return false;
     }
 
+    InventoryResync::instance().markStale();
     const int applied = swapWithOffhand(hands, 1, slot);
     if (applied == 0) {
-        log().warn(L"OffhandSwap: the server was told to swap but the client side "
-                   L"could not follow, the view may be stale until you reopen it");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("OffhandSwap.notice458", L"OffhandSwap: the server was told to swap but the client side "
+                   L"could not follow, the view may be stale until you reopen it", "OffhandSwap: the server was told to swap but the client side could not follow, the view may be stale until you reopen it");
+            }
+        } while (false);
         return false;
     }
-    InventoryResync::instance().markStale();
 
     static int logs1 = 0;
     if (logs1 < 200) {
@@ -398,7 +418,7 @@ MenuItem OffhandSwap::buildMenu()
     return item;
 }
 
-void OffhandSwap::loadConfig(const nlohmann::json& section)
+void OffhandSwap::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
 
@@ -416,7 +436,7 @@ void OffhandSwap::loadConfig(const nlohmann::json& section)
     m_swapKey.set(std::move(combo));
 }
 
-void OffhandSwap::saveConfig(nlohmann::json& section) const
+void OffhandSwap::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["swapKeys"] = m_swapKey.combo();

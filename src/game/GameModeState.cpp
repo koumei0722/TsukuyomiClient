@@ -18,10 +18,10 @@ void GameModeState::onSetGameMode(int mode, unsigned long long nowMs)
     m_lastSetMs.store(nowMs, std::memory_order_relaxed);
 }
 
-void GameModeState::onPlayerView(unsigned long long nowMs)
+void GameModeState::onPlayerView(unsigned long long nowMs, std::uint64_t gapFrames)
 {
     const unsigned long long last = m_lastViewMs.exchange(nowMs, std::memory_order_relaxed);
-    if (last == 0 || nowMs - last <= kViewGapMs) {
+    if (last == 0 || nowMs - last <= kViewGapMs || gapFrames <= kViewGapFrames) {
         return;
     }
     if (m_lastSetMs.load(std::memory_order_relaxed) > last) {

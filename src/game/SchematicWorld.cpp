@@ -1,4 +1,5 @@
 #include "game/SchematicWorld.h"
+#include "core/Logger.h"
 
 #include "game/BlockRegistry.h"
 #include "game/BlockWrite.h"
@@ -15,6 +16,7 @@ namespace tsukuyomi::schematicworld {
 namespace {
 using namespace schematic;
 constexpr unsigned kCompareBudgetSweepUs = 8000, kCompareBudgetSteadyUs = 2000;
+constexpr unsigned kLearnPerFrame = 96;
 constexpr unsigned kCompareDirtyPerFrame = 4;
 constexpr unsigned long long kLearnMs = 1000, kSnapshotMinMs = 50, kWorldSettleMs = 4000;
 
@@ -29,6 +31,9 @@ struct SectionLive {
     bool outsideWorld = false, inRange = false, needCompare = false, dirty = false;
     bool emptySub = false;
     std::uint64_t generation = 0;
+    bool surveyed = false, matchKnown = false;
+    std::uint16_t solidAt[3][16]{};
+    std::uint16_t matchAt[3][16]{};
 };
 std::atomic<SectionIndex*> g_indexPtr{nullptr};
 std::atomic<unsigned> g_indexReaders{0};
@@ -59,6 +64,11 @@ int g_cx = 0, g_cz = 0, g_radius = 0;
 LayerFilter g_layer;
 bool g_overMismatch = true;
 thread_local const BuildWindow* t_window = nullptr;
+constexpr unsigned kSurveyBudgetUs = 1000;
+constexpr unsigned long long kProgressMs = 200;
+std::size_t g_surveyCursor = 0;
+unsigned long long g_progressAt = 0;
+Progress g_progress;
 
 std::mutex g_verifierMutex;
 int g_verifierOwner = -2;
@@ -72,7 +82,7 @@ HighlightMap g_highlight;
 std::unordered_map<const void*, std::string> g_verifierNames;
 struct PairKey {
     DiffKind kind;
-    std::uint16_t want;
+    std::uint32_t want;
     const void* real;
     bool operator==(const PairKey&) const = default;
 };
@@ -209,8 +219,8 @@ void verifierFrame(const FrameInput& in)
             const bool selected = work.filtered && selection.kind == kind
                 && (selection.scopeOwner == -1 || selection.scopeOwner == cell.owner);
             if (!counted && !selected) continue;
-            const auto entry = kind == DiffKind::Extra ? std::uint16_t{0xFFFF}
-                : (live.want ? live.want->want[work.slot] : std::uint16_t{0xFFFF});
+            const auto entry = kind == DiffKind::Extra ? kWantUnresolved
+                : (live.want ? live.want->want[work.slot] : kWantUnresolved);
             const void* real = live.emptySub ? g_air : blockwrite::readBlockOf(live.subChunk, 0,
                 blockwrite::beIndexOf(static_cast<int>(work.slot >> 8),
                     static_cast<int>((work.slot >> 4) & 15), static_cast<int>(work.slot & 15)));
@@ -307,6 +317,69 @@ void publishEmpty()
     g_snapshot = std::move(next);
 }
 
+void surveyFrom(SectionLive& live, const WantSection* want)
+{
+    std::fill(&live.solidAt[0][0], &live.solidAt[0][0] + 48, std::uint16_t{0});
+    if (want && g_palette) {
+        for (std::uint32_t i = 0; i < 4096; ++i) {
+            const auto tag = want->want[i];
+            if (tag <= kWantAir || tag >= kWantOutside || tag - 1u >= g_palette->size() || !(*g_palette)[tag - 1u]) continue;
+            ++live.solidAt[0][i >> 8];
+            ++live.solidAt[1][(i >> 4) & 15];
+            ++live.solidAt[2][i & 15];
+        }
+    }
+    live.surveyed = true;
+}
+
+void surveyStep()
+{
+    if (!g_index || !g_cells || g_surveyCursor >= g_live.size()) return;
+    LARGE_INTEGER started{}, now{}, frequency{};
+    QueryPerformanceFrequency(&frequency); QueryPerformanceCounter(&started);
+    WantSection scratch;
+    while (g_surveyCursor < g_live.size()) {
+        auto& live = g_live[g_surveyCursor++];
+        if (live.surveyed) continue;
+        if (live.wantBuilt) surveyFrom(live, live.want.get());
+        else {
+            buildWantSection(*g_cells, g_index->key(g_surveyCursor - 1), scratch);
+            surveyFrom(live, &scratch);
+        }
+        QueryPerformanceCounter(&now);
+        if ((now.QuadPart - started.QuadPart) * 1000000 / frequency.QuadPart >= kSurveyBudgetUs) break;
+    }
+}
+
+void computeProgress(const LayerFilter& layer)
+{
+    Progress p;
+    p.active = true;
+    p.sections = g_live.size();
+    p.layerOn = layer.on; p.axis = layer.axis; p.lo = layer.lo; p.hi = layer.hi;
+    const int axis = std::clamp(layer.axis, 0, 2);
+    for (std::size_t at = 0; at < g_live.size(); ++at) {
+        const auto& live = g_live[at];
+        if (!live.surveyed) continue;
+        ++p.surveyed;
+        if (live.matchKnown) ++p.compared;
+        for (int i = 0; i < 16; ++i) {
+            p.total += live.solidAt[1][i];
+            if (live.matchKnown) p.placed += live.matchAt[1][i];
+        }
+        if (!layer.on) continue;
+        const auto key = g_index->key(at);
+        const long long base = 16LL * (axis == 0 ? key.cx : axis == 2 ? key.cz : key.cy);
+        const long long from = (std::max)(static_cast<long long>(layer.lo) - base, 0LL);
+        const long long to = (std::min)(static_cast<long long>(layer.hi) - base, 15LL);
+        for (long long i = from; i <= to; ++i) {
+            p.layerTotal += live.solidAt[axis][i];
+            if (live.matchKnown) p.layerPlaced += live.matchAt[axis][i];
+        }
+    }
+    g_progress = p;
+}
+
 bool readSection(void* ctx, std::uint32_t index, const void*& block0, const void*& block1, bool& known)
 {
     if (ctx == nullptr) {
@@ -356,6 +429,7 @@ void install(std::shared_ptr<const schematic::CellSet> cells,
     g_range.clear(); g_rangeKeys.clear(); g_boxDirty.clear();
     g_rangeValid = false; g_learning = false; g_learnAt = 0;
     g_cells = std::move(cells); g_palette = std::move(palette); g_air = air;
+    g_surveyCursor = 0; g_progressAt = 0; g_progress = {};
     resetVerifierLocked();
     blockwrite::forgetSubChunks();
     if (g_cells && !g_cells->empty() && g_palette) {
@@ -391,7 +465,9 @@ void frame(const FrameInput& in)
         for (auto& live : g_live) {
             live.subChunk = nullptr; live.emptySub = false; live.chunk = nullptr; live.diff.reset(); live.building.reset();
             live.compareCursor = 0; live.outsideWorld = false; live.needCompare = true;
+            live.matchKnown = false;
         }
+        g_progress.active = false; g_progressAt = 0;
         blockwrite::forgetSubChunks();
         g_settleUntil = in.now + kWorldSettleMs;
         g_learning = false; g_learnAt = 0;
@@ -423,6 +499,7 @@ void frame(const FrameInput& in)
     if (g_layer.on != in.layer.on || g_layer.axis != in.layer.axis || g_layer.lo != in.layer.lo
         || g_layer.hi != in.layer.hi || g_overMismatch != in.ghostOverMismatch) {
         g_layer = in.layer; g_overMismatch = in.ghostOverMismatch; g_snapshotPending = true;
+        g_progressAt = 0;
     }
     if (in.renderRegion && in.now >= g_settleUntil) {
         if (!g_learning && (g_learnAt == 0 || in.now - g_learnAt >= kLearnMs)) {
@@ -439,7 +516,7 @@ void frame(const FrameInput& in)
             g_learning = true; g_learnCursor = 0; g_learnAt = in.now; g_missingColumns.clear();
         }
         unsigned learned = 0;
-        while (g_learning && g_learnCursor < g_range.size() && learned < in.learnPerFrame) {
+        while (g_learning && g_learnCursor < g_range.size() && learned < kLearnPerFrame) {
             const auto at = g_range[g_learnCursor++]; auto& live = g_live[at];
             const auto key = g_index->key(at);
             if (live.subChunk || live.outsideWorld || g_missingColumns.contains({key.cx, key.cz})) continue;
@@ -470,6 +547,9 @@ void frame(const FrameInput& in)
                 blockwrite::noteSubChunkAt(key.cx * 16, key.cy * 16, key.cz * 16, sub);
                 live.subChunk = sub;
                 live.emptySub = false;
+            } else {
+                dropReal(at);
+                continue;
             }
         }
         live.building.reset(); live.compareCursor = 0;
@@ -484,8 +564,7 @@ void frame(const FrameInput& in)
         candidates.push_back(at);
     bool unseen = false;
     for (const auto at : g_range) if (!g_live[at].diff) { unseen = true; break; }
-    const unsigned budget = in.compareBudgetUs ? in.compareBudgetUs
-        : (unseen ? kCompareBudgetSweepUs : kCompareBudgetSteadyUs);
+    const unsigned budget = unseen ? kCompareBudgetSweepUs : kCompareBudgetSteadyUs;
     LARGE_INTEGER started{}, frequency{}, now{};
     QueryPerformanceFrequency(&frequency); QueryPerformanceCounter(&started);
     for (const auto at : candidates) {
@@ -509,6 +588,9 @@ void frame(const FrameInput& in)
                 schematic::finishDiffSection(*live.building);
                 live.diff = std::move(live.building); live.compareCursor = 0;
                 live.needCompare = false; live.dirty = false; ++live.generation;
+                if (!live.surveyed) surveyFrom(live, live.want.get());
+                std::copy(&live.diff->matchAt[0][0], &live.diff->matchAt[0][0] + 48, &live.matchAt[0][0]);
+                live.matchKnown = true;
                 g_verifierChanged = true;
                 const auto key = g_index->key(at);
                 for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) for (int dz = -1; dz <= 1; ++dz)
@@ -520,6 +602,11 @@ void frame(const FrameInput& in)
         } while (live.building);
     }
 publish:
+    if (in.progress) surveyStep();
+    if (in.progress && (g_progressAt == 0 || in.now - g_progressAt >= kProgressMs)) {
+        computeProgress(g_layer);
+        g_progressAt = in.now;
+    }
     verifierFrame(in);
     if (g_snapshotPending && (g_snapshotAt == 0 || in.now - g_snapshotAt >= kSnapshotMinMs)) {
         auto next = std::make_shared<schematic::RenderSnapshot>();
@@ -558,6 +645,20 @@ const void* realBlockAt(const std::int32_t pos[3])
     const auto snap = renderSnapshot();
     return snap ? snap->air : nullptr;
 }
+int realWaterAt(const std::int32_t pos[3])
+{
+    if (!pos || !active()) return -1;
+    void* const region = blockwrite::renderRegion();
+    if (!region) return -1;
+    void* const sub = blockwrite::findSubChunk(region, pos[0], pos[1], pos[2]);
+    if (!sub) return blockwrite::lastFindWasAboveTop() ? 0 : -1;
+    const void* extra = nullptr;
+    if (!blockwrite::readExtraOf(sub, blockwrite::beIndexOf(pos[0], pos[1], pos[2]), extra)) return -1;
+    if (!extra) return 0;
+    bool motion = false, liquid = false;
+    if (!blocks::materialFlags(extra, motion, liquid)) return -1;
+    return liquid ? 1 : 0;
+}
 bool emptyBlock(const void* block)
 {
     if (!block) return false;
@@ -566,7 +667,7 @@ bool emptyBlock(const void* block)
     bool motion = false, liquid = false;
     return blocks::materialFlags(block, motion, liquid) && liquid;
 }
-SchematicHit traceSchematic(const float eye[3], const float dir[3], double reach)
+SchematicHit traceSchematic(const float eye[3], const float dir[3], double reach, const RayPass* pass)
 {
     SchematicHit hit;
     easyplace::RayCursor ray;
@@ -576,7 +677,12 @@ SchematicHit traceSchematic(const float eye[3], const float dir[3], double reach
     if (!g_cells || !snap || !snap->palette || snap->palette != g_palette) return hit;
     do {
         const void* const real = realBlockAt(ray.pos);
-        if (!real || !emptyBlock(real)) return hit;
+        if (!real) return hit;
+        if (!emptyBlock(real)) {
+            if (!pass || ray.distance >= pass->distance
+                || std::equal(std::begin(ray.pos), std::end(ray.pos), std::begin(pass->stop))) return hit;
+            continue;
+        }
         if (!snap->layer.shows(ray.pos[0], ray.pos[1], ray.pos[2])) continue;
         const auto at = g_cells->find(ray.pos[0], ray.pos[1], ray.pos[2]);
         schematic::Cell cell;
@@ -687,8 +793,14 @@ bool answerForBuild(const std::int32_t pos[3], int layer, const void*& out)
 void waitUntilIdle()
 {
     g_stopping.store(true);
-    readersIdle(200);
+    if (!readersIdle(200)) log().error(L"SchematicWorld: readers did not become idle before shutdown timeout");
     Sleep(50);
+}
+
+Progress progress()
+{
+    std::lock_guard lock(g_liveMutex);
+    return g_progress;
 }
 
 }

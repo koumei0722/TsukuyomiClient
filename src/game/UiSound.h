@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 
 #include <atomic>
 #include <cstddef>
@@ -24,13 +25,16 @@ private:
     static constexpr std::ptrdiff_t kControlBlock = 0x1188;
     static constexpr std::ptrdiff_t kSoundPlayer = 0x1198;
     static constexpr std::ptrdiff_t kListener = 0x11b0;
-    static constexpr std::size_t kSelfSize = 0x1310;
+    static constexpr std::size_t kSelfSize = 0x1311;
 
     static bool selfIsAlive(const void* self);
 
     std::atomic<bool> m_wanted{false};
 
-    std::atomic<void*> m_self{nullptr};
+    std::mutex m_lock;
+    std::uint64_t m_world = 0;
+    void* m_self = nullptr;
+    void* m_player = nullptr;
     std::atomic<bool> m_ready{false};
     float m_a = 1.0f;
     float m_b = 1.0f;

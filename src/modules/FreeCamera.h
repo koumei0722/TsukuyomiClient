@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "game/GameData.h"
+#include "game/LookPlacement.h"
 #include "memory/Patch.h"
 #include "modules/Module.h"
 
@@ -21,8 +23,8 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
@@ -47,6 +49,8 @@ public:
 
     void onInputGatherBefore(void* out);
     void onInputGather(void* out, void* src);
+
+    void setKeyInputFound(bool found) { m_keyInputFound.store(found, std::memory_order_release); }
 
     bool intentFresh() const;
 
@@ -77,8 +81,9 @@ private:
     std::atomic<bool> m_lookSnapped{false};
     bool m_lookPerspective = false;
     std::atomic<bool> m_lookRestored{false};
-    unsigned long long m_lookReleasedAt = 0;
+    GameData::Moment m_lookReleasedAt{};
     static constexpr unsigned long long kLookRestoreTimeoutMs = 300;
+    static constexpr std::uint64_t kLookRestoreTimeoutFrames = 10;
     void updateLook();
     void takeLookSnapshot(void* frame);
     bool restoreLookSnapshot(void* frame);
@@ -155,12 +160,17 @@ private:
 
     static constexpr std::uint32_t kRawJumpBit = 1u << 7;
     static constexpr std::uint32_t kRawSneakBit = 1u << 0;
-    static constexpr std::uint64_t kRawHoldGraceMs = 150;
+    static constexpr std::uint64_t kRawHoldGraceInputs = 3;
+    static constexpr unsigned long long kRawHoldCapMs = 1000;
 
     std::atomic<float> m_intentStrafe{0.0f};
     std::atomic<float> m_intentForward{0.0f};
-    std::atomic<unsigned long long> m_intentAt{0};
-    static constexpr unsigned long long kIntentFreshMs = 120;
+    lookplace::InputStamp m_intentAt;
+
+    std::atomic<bool> m_keyInputFound{false};
+    std::atomic<unsigned long> m_keyThread{0};
+    static constexpr std::uint64_t kIntentFreshInputs = 2;
+    static constexpr unsigned long long kIntentCapMs = 1000;
 
     std::atomic<float> m_speed{kDefaultSpeed};
 
@@ -208,7 +218,7 @@ private:
     std::atomic<unsigned long long> m_speedChangedAt{0};
 
     int m_moveButtons[kMoveKeyCount]{-1, -1, -1, -1, -1, -1, -1};
-    std::atomic<std::uint64_t> m_rawSeenMs[kMoveKeyCount]{};
+    lookplace::InputStamp m_rawSeen[kMoveKeyCount]{};
 
     float m_frozenView[3]{};
     bool m_hasFrozenView = false;

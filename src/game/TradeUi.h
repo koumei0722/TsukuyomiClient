@@ -1,3 +1,4 @@
+#include <optional>
 #pragma once
 
 #include <cstddef>
@@ -30,8 +31,8 @@ const void* offerSell(const void* offer);
 bool hovered(int& tier, int& index, unsigned long long withinMs);
 void forgetHover();
 
-bool tradePossible(void* ctrl, const void* offer);
-bool offerSoldOut(const void* offer);
+std::optional<bool> tradePossible(void* ctrl, const void* offer);
+std::optional<bool> offerSoldOut(const void* offer);
 
 bool selectTrade(void* ctrl, int tier, int index);
 
@@ -39,7 +40,7 @@ using RowBoolGetter = bool (*)(int tier, int index);
 bool bindRowBool(void* ctrl, const char* name, RowBoolGetter fn);
 
 void setClientScreen(void* ctrl);
-void setUnlockTier(int maxTier);
+bool setUnlockTier(int maxTier);
 
 int currentTier(void* ctrl);
 

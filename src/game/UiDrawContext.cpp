@@ -232,10 +232,7 @@ bool checkContext(void* ctx)
     static bool told = false;
     if (!told) {
         told = true;
-        log().info(L"ShulkerPreview: UI render context: fill {} / drawText {} / flushText {} / getTexture {} / drawImage {} / "
-                   L"flushImages {} (queue +{:#x})",
-                   g_ctx.fill != nullptr, g_ctx.drawText != nullptr, g_ctx.flushText != nullptr, g_ctx.getTexture != nullptr,
-                   g_ctx.drawImage != nullptr, g_ctx.flushImages != nullptr, g_ctx.imageQueueBegin);
+        log().info(L"ShulkerPreview: UI render context: fill {} / drawText {} / flushText {} / getTexture {} / drawImage {} / flushImages {}", g_ctx.fill != nullptr, g_ctx.drawText != nullptr, g_ctx.flushText != nullptr, g_ctx.getTexture != nullptr, g_ctx.drawImage != nullptr, g_ctx.flushImages != nullptr);
     }
     return true;
 }

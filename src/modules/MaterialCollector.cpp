@@ -1,11 +1,17 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
+#include "game/ClientChat.h"
 #include "modules/MaterialCollector.h"
 
 #include "config/Config.h"
 #include "config/WriteSwitches.h"
+#include "game/GameData.h"
 #include "core/Logger.h"
 #include "core/Paths.h"
 #include "core/Strings.h"
 #include "hooks/Detours.h"
+#include "modules/ContainerRestock.h"
 #include "modules/MaterialCollectLogic.h"
 #include "modules/Schematica.h"
 
@@ -25,6 +31,8 @@ namespace logic = materialcollect;
 
 constexpr int kClicksPerTick = 16;
 constexpr unsigned long long kContentWaitMs = 500;
+constexpr unsigned long long kContentApplyMs = 100;
+constexpr unsigned long long kContentBeforeScreenMs = 2000;
 constexpr unsigned long long kNoStorageGiveUpMs = 1000;
 constexpr unsigned long long kListWaitMs = 2000;
 constexpr unsigned long long kCloseWaitMs = 1500;
@@ -39,6 +47,16 @@ std::string shortName(const std::string& name)
 bool isBoxName(const std::string& name)
 {
     return name.find("shulker_box") != std::string::npos;
+}
+int boxAmount(const void* stack, const std::string& material, int maxStack, double threshold)
+{
+    if (!stack || cui::isEmpty(stack) || !isBoxName(cui::itemName(stack))) return 0;
+    const void* tag = cui::userDataOf(stack);
+    std::vector<cui::NbtItem> items;
+    if (!tag || !cui::nbtItemsOfTag(tag, items)) return 0;
+    std::vector<logic::BoxItem> contents;
+    for (const auto& item : items) contents.push_back({item.name, item.count});
+    return logic::singleMaterialBoxAmount(contents, material, maxStack, threshold);
 }
 }
 
@@ -59,7 +77,7 @@ void MaterialCollector::shutdown()
     cui::removeObserver(this);
 }
 
-void MaterialCollector::readSettings(const nlohmann::json& section)
+void MaterialCollector::readSettings(const tsukuyomi::Json& section)
 {
     const bool next=Config::getBool(section, "materialAutoCollect", false);
     if (!next) m_stopRequested.store(true);
@@ -75,12 +93,12 @@ void MaterialCollector::readSettings(const nlohmann::json& section)
     m_shulkerBoxFillThreshold.store(std::isfinite(threshold) ? std::clamp(threshold, 0.0F, 1.0F) : 1.0F);
 }
 
-void MaterialCollector::loadConfig(const nlohmann::json& section)
+void MaterialCollector::loadConfig(const tsukuyomi::Json& section)
 {
     readSettings(section);
 }
 
-void MaterialCollector::saveConfig(nlohmann::json& section) const
+void MaterialCollector::saveConfig(tsukuyomi::Json& section) const
 {
     section["materialAutoCollect"] = m_enabled.load();
     section["materialAutoCollectCloseGui"] = m_closeGui.load();
@@ -110,14 +128,19 @@ void MaterialCollector::watchConfigFile()
     if (ticks == m_cfgStamp) {
         return;
     }
-    nlohmann::json root;
+    tsukuyomi::Json root;
     try {
         std::ifstream in(path, std::ios::binary);
         in >> root;
     } catch (...) {
         if (!m_cfgWarned) {
             m_cfgWarned = true;
-            log().warn(L"Schematica: the config file could not be read; auto collect settings were not reloaded");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("MaterialCollector.notice136", L"Schematica: the config file could not be read; auto collect settings were not reloaded", "Schematica: the config file could not be read; auto collect settings were not reloaded");
+                }
+            } while (false);
         }
         return;
     }
@@ -145,6 +168,7 @@ void MaterialCollector::reset()
     m_boxes.clear();
     m_looseAmount = 0;
     m_op = Op{};
+    m_pressed = 0;
 }
 
 void MaterialCollector::onScreenCreated(void* ctrl)
@@ -157,13 +181,19 @@ void MaterialCollector::onScreenCreated(void* ctrl)
     m_phase = Phase::Waiting;
     m_ctrl = ctrl;
     m_createdAt = GetTickCount64();
+    m_createdMark = GameData::instance().replyMark();
 }
 
 void MaterialCollector::onScreenLost()
 {
     if (m_phase == Phase::Running && m_said < kMaxLogs) {
         ++m_said;
-        log().warn(L"Schematica: auto collect stopped because the container screen closed");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("MaterialCollector.notice185", L"Schematica: auto collect stopped because the container screen closed", "Schematica: auto collect stopped because the container screen closed");
+            }
+        } while (false);
     }
     reset();
 }
@@ -198,17 +228,28 @@ void MaterialCollector::onScreenTick()
     }
     if (m_phase == Phase::Closing) {
         const unsigned long long waited = GetTickCount64() - m_closingSince;
-        if (!pendingPredictions() || waited >= kCloseWaitMs) {
-            if (waited >= kCloseWaitMs && m_said < kMaxLogs) {
+        const bool overdue = m_pressed > 0 && GameData::instance().replyOverdue(m_closingMark, kCloseWaitMs);
+        if (m_pressed == 0 || !pendingPredictions() || overdue) {
+            if (overdue && m_said < kMaxLogs) {
                 ++m_said;
-                log().warn(L"Schematica: auto collect closed the screen before the server confirmed every move "
-                           L"(waited {} ms)", waited);
+                do {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) {
+                        notice::failOnce("MaterialCollector.notice224", std::format(L"Schematica: auto collect closed the screen before the server confirmed every move "
+                           L"(waited {} ms)", waited), "Schematica: auto collect closed the screen before the server confirmed every move");
+                    }
+                } while (false);
             }
             m_phase = Phase::Finished;
             if (!hooks::popTopScreen()) {
                 if (m_said < kMaxLogs) {
                     ++m_said;
-                    log().error(L"Schematica: auto collect could not close the container screen");
+                    do {
+                        static std::atomic_bool nbTold{false};
+                        if (!nbTold.exchange(true)) {
+                            notice::failOnce("MaterialCollector.failure227", L"Schematica: auto collect could not close the container screen", "Schematica: auto collect could not close the container screen");
+                        }
+                    } while (false);
                 }
             }
         }
@@ -288,16 +329,33 @@ void MaterialCollector::prepare()
     Schematica& mod = Schematica::instance();
     const std::uint64_t placement = mod.materialScopeAll() ? 0 : mod.selectedPlacement();
     if (!mod.materialScopeAll() && placement == 0) {
-        say("[Tsukuyomi] Auto collect: no Material List (select a placement first)");
+        say(modtext::Text{"tsukuyomi.chat.materialCollector.autoCollectNoMaterialList", "Auto collect: no Material List (select a placement first)"});
         m_phase = Phase::Finished;
         return;
     }
     const auto [done, total] = mod.materialItemProgress();
     if (done < total) {
         if (age >= kListWaitMs) {
-            say("[Tsukuyomi] Auto collect: the Material List is still resolving items");
+            say(modtext::Text{"tsukuyomi.chat.materialCollector.autoCollectMaterialListStill",
+                "Auto collect: the Material List is still resolving items"});
             m_phase = Phase::Finished;
         }
+        return;
+    }
+    const char* arrival = nullptr;
+    for (int i = 0; i < storage && arrival == nullptr; ++i) {
+        const void* stack = cui::stackAt("container_items", i);
+        if (stack != nullptr && !cui::isEmpty(stack)) arrival = "items";
+    }
+    GameData& game = GameData::instance();
+    const unsigned long long now = GetTickCount64();
+    if (arrival == nullptr) {
+        const unsigned long long packetAt = game.containerContentArrivedAt();
+        if (packetAt != 0 && packetAt + kContentBeforeScreenMs >= m_createdAt && now - packetAt >= kContentApplyMs)
+            arrival = "packet";
+    }
+    if (arrival == nullptr && game.replyOverdue(m_createdMark, kContentWaitMs)) arrival = "timeout";
+    if (arrival == nullptr) {
         return;
     }
     const auto rows = mod.placementMaterials(placement, (std::numeric_limits<std::size_t>::max)(), nullptr, true);
@@ -323,36 +381,38 @@ void MaterialCollector::prepare()
         if (want.listNeed <= 0) {
             continue;
         }
+        if (row.stackSize <= 0 && m_roundUpToStack.load()) {
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("MaterialCollector.stackSize", L"MaterialCollector: this collection stopped because a required stack size is unknown.", "MaterialCollector: this collection stopped because a required stack size is unknown.");
+                }
+            } while (false);
+            m_phase = Phase::Finished; return;
+        }
+        if (row.stackSize <= 0 && m_takeShulkerBoxes.load()) {
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size.");
+                }
+            } while (false);
+            m_phase = Phase::Finished; return;
+        }
         want.maxStack = row.stackSize;
         want.target = logic::collectionTarget(want.listNeed, m_extraAmount.load(), m_roundUpToStack.load(), want.maxStack);
         wants.push_back(std::move(want));
     }
     if (wants.empty() && missingUnknown) {
-        say("[Tsukuyomi] Auto collect: Missing is not counted yet (turn on Render for the placement)");
+        say(modtext::Text{"tsukuyomi.chat.materialCollector.autoCollectMissingNotCounted",
+            "Auto collect: Missing is not counted yet (turn on Render for the placement)"});
         m_phase = Phase::Finished;
-        return;
-    }
-    bool supply = false;
-    for (int i = 0; i < storage && !supply; ++i) {
-        const void* stack = cui::stackAt("container_items", i);
-        if (stack == nullptr || cui::isEmpty(stack)) {
-            continue;
-        }
-        const std::string name = cui::itemName(stack);
-        for (const Want& want : wants) {
-            if (name == want.name || isBoxName(name)) {
-                supply = true;
-                break;
-            }
-        }
-    }
-    if (!wants.empty() && !supply && age < kContentWaitMs) {
         return;
     }
     if (m_said < kMaxLogs) {
         ++m_said;
-        log().info(L"Schematica: auto collect started {} ms after the screen opened ({} material(s) short, {} slot(s))",
-                   age, wants.size(), storage);
+        log().info(L"Schematica: auto collect started {} ms after the screen opened ({} material(s) short, {} slot(s), contents by {})",
+                   age, wants.size(), storage, toUtf16(arrival));
     }
     m_wants = std::move(wants);
     m_wantAt = 0;
@@ -382,7 +442,7 @@ bool MaterialCollector::advanceOp()
         if (m_clicks >= kClicksPerTick) {
             return false;
         }
-        const Press press = m_op.presses.front();
+        Press press = m_op.presses.front();
         m_op.presses.pop_front();
         const void* cursor = cui::cursorStack();
         const bool cursorEmpty = cursor == nullptr || cui::isEmpty(cursor);
@@ -412,24 +472,56 @@ bool MaterialCollector::advanceOp()
             }
             continue;
         }
+        if (m_op.box) {
+            const auto& want = m_wants[m_wantAt];
+            const void* stack = cui::stackAt(press.coll, press.index);
+            if (!stack || cui::itemName(stack) != m_op.boxName || boxAmount(stack, want.name, want.maxStack, m_shulkerBoxFillThreshold.load()) != m_op.boxAmount) {
+                m_op = {};
+                m_stage = 0;
+                return false;
+            }
+            m_op.before = cui::countOf(stack);
+        }
         ++m_clicks;
         if (press.when == When::CursorNotEmpty) {
-            const void* destination=cui::stackAt(press.coll,press.index);
-            if (destination && !cui::isEmpty(destination) && !cui::sameItem(destination,cursor)) {
-                m_op.presses.push_front(press);return false;
+            auto canReturn = [&](int index) {
+                const void* target = cui::stackAt(press.coll, index);
+                return target && (cui::isEmpty(target) || (cui::sameItem(target, cursor)
+                    && cui::maxStackOf(target) - cui::countOf(target) >= cui::countOf(cursor)));
+            };
+            if (!canReturn(press.index)) {
+                int i = 0, size = cui::collectionSize(press.coll);
+                while (i < size && !canReturn(i)) ++i;
+                if (i >= size) {
+                    notice::failOnce("MaterialCollector.return", L"MaterialCollector: return the cursor stack manually.", "No safe return slot. Return the cursor stack manually.");
+                    m_op = {};
+                    m_phase = Phase::Finished;
+                    return false;
+                }
+                press.index = i;
             }
         }
+        const int cursorCount = press.when == When::CursorHoldsWant ? cui::countOf(cursor) : 0;
         const bool clicked=cui::click(press.coll, press.index, press.kind);
+        if (clicked && press.when == When::CursorHoldsWant) {
+            const void* rest = cui::cursorStack();
+            const int left = !rest || cui::isEmpty(rest) ? 0 : cui::countOf(rest);
+            m_op.placed += std::clamp(cursorCount - left, 0, 1);
+        }
+        ++m_pressed;
         if (press.when == When::CursorNotEmpty) {
             const void* remaining=cui::cursorStack();
             if (!clicked || (remaining && !cui::isEmpty(remaining))) {
-                m_op.presses.push_front(press);return false;
+                notice::failOnce("MaterialCollector.clickReturn", L"MaterialCollector: could not return the cursor stack.", "Return the cursor stack manually.");
+                m_op = {};
+                m_phase = Phase::Finished;
+                return false;
             }
         }
     }
     const void* now = cui::stackAt("container_items", m_op.index);
     const int after = (now == nullptr || cui::isEmpty(now)) ? 0 : cui::countOf(now);
-    const int moved = std::max(0, m_op.before - after);
+    const int moved = m_op.partial ? m_op.placed : std::max(0, m_op.before - after);
     if (m_wantAt < m_wants.size()) {
         Want& want = m_wants[m_wantAt];
         want.taken += m_op.box ? static_cast<long long>(moved) * m_op.boxAmount : moved;
@@ -439,7 +531,12 @@ bool MaterialCollector::advanceOp()
     }
     if (m_op.aborted && m_said < kMaxLogs) {
         ++m_said;
-        log().warn(L"Schematica: auto collect could not hold the stack it picked up; the partial move was cut short");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("MaterialCollector.notice481", L"Schematica: auto collect could not hold the stack it picked up; the partial move was cut short", "Schematica: auto collect could not hold the stack it picked up; the partial move was cut short");
+            }
+        } while (false);
     }
     m_op = Op{};
     return true;
@@ -450,6 +547,12 @@ bool MaterialCollector::nextOp()
     const int storage = cui::collectionSize("container_items");
     while (m_wantAt < m_wants.size()) {
         Want& want = m_wants[m_wantAt];
+        if (want.maxStack <= 0 && m_takeShulkerBoxes.load()) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size.");
+            }
+        } while (false); m_phase = Phase::Finished; return false; }
         const long long remaining = want.target - want.taken;
         if (want.stopped || want.skipped || remaining <= 0) {
             ++m_wantAt;
@@ -469,19 +572,9 @@ bool MaterialCollector::nextOp()
                 if (name == want.name && !hasContents(stack)) {
                     m_looseAmount += logic::movableAmount(cui::countOf(stack), m_retainItem.load(), m_retainItemAmount.load());
                 } else if (takeBoxes && isBoxName(name)) {
-                    const void* tag = cui::userDataOf(stack);
-                    std::vector<cui::NbtItem> items;
-                    if (tag == nullptr || !cui::nbtItemsOfTag(tag, items)) {
-                        continue;
-                    }
-                    std::vector<logic::BoxItem> contents;
-                    for (const auto& item : items) {
-                        contents.push_back({item.name, item.count});
-                    }
-                    const int amount = logic::singleMaterialBoxAmount(contents, want.name, want.maxStack,
-                                                                      m_shulkerBoxFillThreshold.load());
+                    const int amount = boxAmount(stack, want.name, want.maxStack, m_shulkerBoxFillThreshold.load());
                     for (int n = 0; amount > 0 && n < cui::countOf(stack); ++n) {
-                        m_boxes.push_back(Box{i, amount});
+                        m_boxes.push_back(Box{name, i, amount});
                     }
                 }
             }
@@ -490,7 +583,7 @@ bool MaterialCollector::nextOp()
             for (const Box& box : m_boxes) {
                 supply += box.amount;
             }
-            if (m_requireSufficientSupply.load() && supply < want.target) {
+            if (m_requireSufficientSupply.load() && supply < remaining) {
                 want.skipped = true;
                 continue;
             }
@@ -507,11 +600,13 @@ bool MaterialCollector::nextOp()
                 m_boxes.erase(m_boxes.begin() + pick);
                 const void* stack = cui::stackAt("container_items", box.index);
                 if (stack == nullptr || cui::isEmpty(stack)) {
+                    m_stage = 0;
                     continue;
                 }
                 m_op = Op{};
                 m_op.active = true;
                 m_op.box = true;
+                m_op.boxName = box.name;
                 m_op.boxAmount = box.amount;
                 m_op.index = box.index;
                 m_op.before = cui::countOf(stack);
@@ -557,6 +652,7 @@ bool MaterialCollector::nextOp()
                     want.stopped = true;
                     break;
                 }
+                m_op.partial = true;
                 m_op.presses.push_back(Press{"container_items", i, cui::Click::Left, When::CursorEmpty});
                 for (const auto& [slot, clicks] : plan) {
                     const auto& target = slots[static_cast<std::size_t>(slot)];
@@ -578,9 +674,13 @@ bool MaterialCollector::nextOp()
 void MaterialCollector::finish()
 {
     report();
-    if (m_closeGui.load()) {
+    if (m_closeGui.load() && ContainerRestock::instance().willRun(m_ctrl)) {
+        ContainerRestock::instance().deferClose();
+        m_phase = Phase::Finished;
+    } else if (m_closeGui.load()) {
         m_phase = Phase::Closing;
         m_closingSince = GetTickCount64();
+        m_closingMark = GameData::instance().replyMark();
     } else {
         m_phase = Phase::Finished;
     }
@@ -610,8 +710,9 @@ void MaterialCollector::report()
         log().info(L"Schematica: auto collect took {} kind(s) of {} short: {}", kinds, m_wants.size(),
                    toUtf16(line.empty() ? std::string("nothing") : line));
     }
-    say(line.empty() ? std::string("[Tsukuyomi] Auto collect: nothing to take from this container")
-                     : "[Tsukuyomi] Auto collect: " + line);
+    say(line.empty() ? modtext::Text{"tsukuyomi.chat.materialCollector.autoCollectNothingTakeFrom",
+        "Auto collect: nothing to take from this container"} : modtext::Text{"tsukuyomi.chat.materialCollector.autoCollect",
+        "Auto collect: %s", {std::string(line)}});
 }
 
 bool MaterialCollector::pendingPredictions() const
@@ -631,9 +732,9 @@ bool MaterialCollector::pendingPredictions() const
     return pending(cui::cursorStack());
 }
 
-void MaterialCollector::say(const std::string& chat)
+void MaterialCollector::say(modtext::Text chat)
 {
-    Schematica::instance().queueChat(chat);
+    Schematica::instance().queueChat(std::move(chat));
 }
 
 }

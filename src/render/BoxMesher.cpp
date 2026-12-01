@@ -512,42 +512,6 @@ void ribbonPieces(const Edge& edge, const double eye[3], std::vector<std::int32_
     }
 }
 
-void faceCell(const Quad& quad, std::int32_t out[3])
-{
-    switch (quad.dir) {
-    case kDown:
-        out[0] = quad.u0;
-        out[1] = quad.plane;
-        out[2] = quad.v0;
-        break;
-    case kUp:
-        out[0] = quad.u0;
-        out[1] = quad.plane - 1;
-        out[2] = quad.v0;
-        break;
-    case kNorth:
-        out[0] = quad.u0;
-        out[1] = quad.v0;
-        out[2] = quad.plane;
-        break;
-    case kSouth:
-        out[0] = quad.u0;
-        out[1] = quad.v0;
-        out[2] = quad.plane - 1;
-        break;
-    case kWest:
-        out[0] = quad.plane;
-        out[1] = quad.v0;
-        out[2] = quad.u0;
-        break;
-    default:
-        out[0] = quad.plane - 1;
-        out[1] = quad.v0;
-        out[2] = quad.u0;
-        break;
-    }
-}
-
 double manhattanKey(const std::int32_t low[3], std::int32_t size, const double eye[3])
 {
     double sum = 0.0;
@@ -555,25 +519,6 @@ double manhattanKey(const std::int32_t low[3], std::int32_t size, const double e
         sum += std::fabs(static_cast<double>(low[k]) + static_cast<double>(size) * 0.5 - eye[k]);
     }
     return sum;
-}
-
-void sortUnitFacesNearFirst(std::vector<Quad>& quads, const double eye[3])
-{
-    std::vector<std::pair<double, std::uint32_t>> keys;
-    keys.reserve(quads.size());
-    for (std::size_t i = 0; i < quads.size(); ++i) {
-        std::int32_t cell[3] = {};
-        faceCell(quads[i], cell);
-        keys.emplace_back(manhattanKey(cell, 1, eye), static_cast<std::uint32_t>(i));
-    }
-    std::stable_sort(keys.begin(), keys.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<Quad> sorted;
-    sorted.reserve(quads.size());
-    for (const auto& [key, index] : keys) {
-        sorted.push_back(quads[index]);
-    }
-    quads.swap(sorted);
 }
 
 RegionKey regionOf(std::int32_t x, std::int32_t y, std::int32_t z)
@@ -654,6 +599,20 @@ RegionGeometry buildRegion(const std::vector<Cell>& own, const std::vector<Cell>
 {
     RegionGeometry out;
     out.quads = xray ? build(own, false, true) : build(own, true, false);
+    if (!xray) {
+        for (const Cell& c : own) {
+            if (c.nearMask != kNearAll) out.cells.push_back(c);
+        }
+        std::uint64_t h = 1469598103934665603ULL;
+        for (const Cell& c : margin) {
+            if (c.nearMask == kNearAll) continue;
+            for (const std::uint32_t v : {static_cast<std::uint32_t>(c.x), static_cast<std::uint32_t>(c.y),
+                                          static_cast<std::uint32_t>(c.z), static_cast<std::uint32_t>(c.color)}) {
+                h = (h ^ v) * 1099511628211ULL;
+            }
+        }
+        out.marginHash = h;
+    }
     std::vector<Cell> all;
     all.reserve(own.size() + margin.size());
     all.insert(all.end(), own.begin(), own.end());
@@ -759,8 +718,14 @@ RegionGeometry buildRegion(const std::vector<Cell>& own, const std::vector<Cell>
 
 bool sameRegionGeometry(const RegionGeometry& a, const RegionGeometry& b)
 {
-    if (a.quads.size() != b.quads.size() || a.edges.size() != b.edges.size()) {
+    if (a.quads.size() != b.quads.size() || a.edges.size() != b.edges.size() || a.cells.size() != b.cells.size()
+        || a.marginHash != b.marginHash) {
         return false;
+    }
+    for (std::size_t i = 0; i < a.cells.size(); ++i) {
+        const Cell& x = a.cells[i];
+        const Cell& y = b.cells[i];
+        if (x.x != y.x || x.y != y.y || x.z != y.z || x.color != y.color || x.covered != y.covered) return false;
     }
     for (std::size_t i = 0; i < a.quads.size(); ++i) {
         const Quad& x = a.quads[i];
@@ -813,11 +778,19 @@ std::size_t RegionSet::apply(const std::vector<RegionChange>& changes, bool rese
         xray_ = xray;
     }
     std::vector<RegionKey> touched;
+    std::unordered_map<RegionKey, bool, RegionKeyHash> refresh;
     for (const auto& change : changes) {
         std::vector<Cell> list;
         list.reserve(change.cells.size());
         for (const auto& c : change.cells) {
             if (c.color >= 1 && c.color <= kMaxColor && regionOf(c.x, c.y, c.z) == change.key) list.push_back(c);
+        }
+        if (change.refreshShape && !xray) {
+            for (int dx = -1; dx <= 1; ++dx)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dz = -1; dz <= 1; ++dz)
+                        refresh[{change.key.x + dx, change.key.y + dy, change.key.z + dz}] = true;
+            touched.push_back(change.key);
         }
         const auto it = own_.find(change.key);
         if (list.empty()) {
@@ -872,7 +845,7 @@ std::size_t RegionSet::apply(const std::vector<RegionChange>& changes, bool rese
             own.at(key), margin, origin, [&own](const RegionKey& k) { return own.find(k) != own.end(); }, xray);
         RegionEntry& entry = entries_[key];
         entry.hash = hashCells(own.at(key));
-        if (entry.geometry && sameRegionGeometry(*entry.geometry, geometry)) {
+        if (!refresh.contains(key) && entry.geometry && sameRegionGeometry(*entry.geometry, geometry)) {
             continue;
         }
         entry.generation = g_nextGeneration.fetch_add(1, std::memory_order_relaxed);

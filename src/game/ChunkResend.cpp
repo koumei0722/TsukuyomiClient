@@ -3,6 +3,7 @@
 #include "core/Logger.h"
 #include "game/BlockWrite.h"
 #include "game/GameData.h"
+#include "game/LookPlacement.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 
@@ -48,7 +49,7 @@ constexpr std::size_t kRevertBatch = 2048;
 constexpr std::size_t kMaxSubChunks = 64;
 constexpr int kMaxRadius = 128;
 constexpr int kBatchSubChunks = 256;
-constexpr unsigned long long kBatchIntervalMs = 50;
+constexpr unsigned long long kBatchCapMs = 1000;
 constexpr int kBatchCells = 1024;
 
 struct Result {
@@ -66,7 +67,8 @@ struct Sweep {
     std::int32_t dimension = -1;
     int centerX = 0, centerZ = 0;
     int radius = 0, step = 0, foundInRing = 0, emptyRings = 0;
-    unsigned long long startedAt = 0, nextAt = 0;
+    unsigned long long startedAt = 0;
+    lookplace::InputStamp batchAt;
     Result result;
 };
 Sweep g_sweep;
@@ -78,7 +80,7 @@ struct Marked {
 };
 std::vector<Marked> g_marked;
 std::size_t g_revertNext = 0;
-unsigned long long g_revertAt = 0;
+replywait::Mark g_revertFrom{};
 std::uint64_t g_markedGeneration = 0;
 int g_reverted = 0;
 
@@ -120,10 +122,11 @@ __declspec(noinline) bool markChunk(const Layout& layout, std::uint8_t* chunk, v
             const std::int32_t was = *status;
             ++out.statuses[was >= 0 && was < 7 ? was : 7];
             if (was != kLoaded && was != kNotAsked) continue;
+            marked[markedCount] = {chunkX, chunkZ, static_cast<std::int8_t>(sub[layout.index]), static_cast<std::int8_t>(was)};
             *status = kAsking;
+            ++markedCount;
             ++out.marked;
-            marked[markedCount++] = {chunkX, chunkZ, static_cast<std::int8_t>(sub[layout.index]), static_cast<std::int8_t>(was)};
-            const std::int32_t position[3] = {chunkX, static_cast<std::int8_t>(sub[layout.index]), chunkZ};
+            const std::int32_t position[3] = {chunkX, marked[markedCount - 1].index, chunkZ};
             const bool first = layout.asked(list, &dimension, position);
             const bool second = layout.askedBy(list, &dimension, position, owner);
             if (first && second) continue;
@@ -186,17 +189,29 @@ __declspec(noinline) bool revertSubChunk(const Layout& layout, std::uint8_t* chu
     }
 }
 
+__declspec(noinline) bool reopenGuarded(std::uint8_t* sub, std::int32_t field)
+{
+    __try {
+        auto* const status = reinterpret_cast<volatile std::int32_t*>(sub + field);
+        if (*status != kLoaded) return false;
+        *status = kAsking;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void dropMarked()
 {
     g_marked.clear();
     g_revertNext = 0;
-    g_revertAt = 0;
+    g_revertFrom = {};
     g_reverted = 0;
 }
 
-void revertUnanswered(unsigned long long now)
+void revertUnanswered()
 {
-    if (g_marked.empty() || g_revertAt == 0 || now < g_revertAt) return;
+    if (g_marked.empty() || g_revertFrom.ms == 0 || !GameData::instance().replyOverdue(g_revertFrom, kAnswerWaitMs)) return;
     if (blockwrite::regionGeneration() != g_markedGeneration) {
         dropMarked();
         return;
@@ -254,7 +269,7 @@ void finish(const wchar_t* why)
                    r.statuses[6], r.statuses[7]);
     }
     g_sweep.active = false;
-    g_revertAt = GetTickCount64() + kAnswerWaitMs;
+    g_revertFrom = GameData::instance().replyMark();
 }
 
 template <typename Fn>
@@ -298,8 +313,7 @@ bool resolve()
     }
     g_layout = layout;
     g_ready.store(true, std::memory_order_release);
-    log().info(L"F3+A: sub chunks at chunk +{:#x} (size {:#x}, status +{:#x}, index +{:#x}), request queue at player +{:#x}",
-               layout.tableBegin, layout.stride, layout.status, layout.index, layout.owner);
+    log().info(L"F3+A: ready");
     return true;
 }
 
@@ -324,7 +338,7 @@ bool start()
     if (g_sweep.active) finish(L"restarted");
     if (blockwrite::regionGeneration() != g_markedGeneration) dropMarked();
     g_markedGeneration = blockwrite::regionGeneration();
-    g_revertAt = 0;
+    g_revertFrom = {};
     const PlayerView view = GameData::instance().playerView();
     g_sweep = {};
     g_sweep.active = true;
@@ -341,11 +355,11 @@ void pump()
 {
     const unsigned long long now = GetTickCount64();
     if (!g_sweep.active) {
-        revertUnanswered(now);
+        revertUnanswered();
         return;
     }
-    if (now < g_sweep.nextAt) return;
-    g_sweep.nextAt = now + kBatchIntervalMs;
+    if (!g_sweep.batchAt.advanced(kBatchCapMs)) return;
+    g_sweep.batchAt.mark();
     if (GameData::instance().player() != g_sweep.player || blockwrite::regionGeneration() != g_sweep.generation) {
         finish(L"stopped (the world or the player changed)");
         return;
@@ -388,6 +402,34 @@ void pump()
             ++result.faulted;
         g_marked.insert(g_marked.end(), marked, marked + markedCount);
     }
+}
+
+bool reopenSubChunk(std::uint8_t* sub)
+{
+    return ready() && sub != nullptr && reopenGuarded(sub, g_layout.status);
+}
+
+bool askColumn(void* chunk, std::int32_t chunkX, std::int32_t chunkZ)
+{
+    if (!ready() || chunk == nullptr) return false;
+    void* const player = GameData::instance().player();
+    if (player == nullptr) return false;
+    std::int32_t dimension = -1;
+    void* owner = nullptr;
+    void* list = nullptr;
+    if (!dimensionOf(g_layout.dimensionId, player, dimension) || dimension < 0
+        || !ownerOf(player, g_layout.owner, owner, list) || owner == nullptr || list == nullptr) {
+        return false;
+    }
+    if (blockwrite::regionGeneration() != g_markedGeneration) dropMarked();
+    g_markedGeneration = blockwrite::regionGeneration();
+    Result result;
+    Marked marked[kMaxSubChunks];
+    int markedCount = 0;
+    const bool ok = markChunk(g_layout, static_cast<std::uint8_t*>(chunk), owner, list, dimension, chunkX, chunkZ, result, marked, markedCount);
+    g_marked.insert(g_marked.end(), marked, marked + markedCount);
+    if (!g_sweep.active) g_revertFrom = GameData::instance().replyMark();
+    return ok;
 }
 
 bool askPending(PendingChunk* chunks, std::size_t count, int budget)

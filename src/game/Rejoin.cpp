@@ -60,29 +60,22 @@ int callGuarded(void* handler, const void* identifier, const void* packet)
 
 std::optional<ServerAddress> currentServer()
 {
-    auto address = parseConnectionUrl(readConnectionUrl(hooks::gameClientInstance()));
-    if (address) {
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
-            log().info(L"Rejoin: the connection URL is at client +{:#x}", 0x720);
-        }
-    }
-    return address;
+    return parseConnectionUrl(readConnectionUrl(hooks::gameClientInstance()));
 }
 
-chatcommand::Reply run()
+chatcommand::TextReply run()
 {
     resolve();
-    if (!g_transfer) return {{"Rejoin: unavailable in this game version"}, true};
+    if (!g_transfer) return {{modtext::Text{"tsukuyomi.cmd.rejoin.unavailableThisGameVersion", "Rejoin: unavailable in this game version"}}, true};
     void* handler = connectionHandler(g_session.load(std::memory_order_acquire), reinterpret_cast<const void*>(g_transfer),
         Scanner::instance().address(Target::StartGameHandle));
-    if (!handler) return {{"Rejoin: the game's connection was not found"}, true};
+    if (!handler) return {{modtext::Text{"tsukuyomi.cmd.rejoin.gameConnectionNotFound", "Rejoin: the game's connection was not found"}}, true};
     const bool local = GameData::instance().integratedServer();
     std::optional<ServerAddress> server;
     if (!local) {
         server = currentServer();
-        if (!server) return {{"Rejoin: the server address is unknown (rejoining is supported in your local world and on servers)"}, true};
+        if (!server) return {{modtext::Text{"tsukuyomi.cmd.rejoin.serverAddressUnknownRejoiningSupported",
+            "Rejoin: the server address is unknown (rejoining is supported in your local world and on servers)"}}, true};
     }
     FakePacket packet;
     auto* address = new (packet.bytes + kPacketAddress) std::string(server ? server->host : std::string());
@@ -94,14 +87,15 @@ chatcommand::Reply run()
     address->~basic_string();
     if (result != 0) {
         log().warn(L"Rejoin: the transfer handler faulted");
-        return {{"Rejoin: the game failed to start rejoining"}, true};
+        return {{modtext::Text{"tsukuyomi.cmd.rejoin.gameFailedStartRejoining", "Rejoin: the game failed to start rejoining"}}, true};
     }
     if (local) {
         log().info(L"Rejoin: reloading the local world");
-        return {{"Rejoin: reloading the world"}, false};
+        return {{modtext::Text{"tsukuyomi.cmd.rejoin.reloadingWorld", "Rejoin: reloading the world"}}, false};
     }
     log().info(L"Rejoin: rejoining {}:{}", toUtf16(server->host), server->port);
-    return {{std::format("Rejoin: rejoining {}:{}", server->host, server->port)}, false};
+    return {{modtext::Text{"tsukuyomi.cmd.rejoin.rejoining",
+        "Rejoin: rejoining %s:%s", {std::format("{}", server->host), std::format("{}", server->port)}}}, false};
 }
 
 }
@@ -113,7 +107,7 @@ void noteClientSession(void* session)
 
 void registerCommand()
 {
-    chatcommand::registerRawCommand({"rejoin"}, "/tk rejoin", [](const auto&, const auto&) { return run(); }, {}, true);
+    chatcommand::registerRawCommand({"rejoin"}, {"tsukuyomi.cmd.rejoin.usage", "/tk rejoin"}, [](const auto&, const auto&) { return run(); }, {}, true);
 }
 
 }

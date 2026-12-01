@@ -8,11 +8,12 @@ bool buildPatchedBundle();
 
 bool buildPatchedStartScreen();
 
-void removeEarlyFileHook();
+bool removeEarlyFileHook();
 
 bool patchReady();
 
 const wchar_t* patchFailure();
+void pumpPatchFailure();
 
 const char* ownGroupId(int index);
 int ownGroupIdCount();

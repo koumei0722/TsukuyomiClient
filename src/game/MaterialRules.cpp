@@ -40,7 +40,9 @@ std::vector<Item> primary(std::string_view block, const States& states, const It
         return {{name == "water" || name == "flowing_water" ? "minecraft:water_bucket" : "minecraft:lava_bucket", 1}};
     }
     if (bitOf(states, "upper_block_bit") || bitOf(states, "head_piece_bit")) return {};
-    std::string item = picked.name.empty() ? std::string(block) : picked.name;
+    if (isPistonPart(block)) return {};
+    if (picked.name.empty()) return {{std::string(block), 1, true}};
+    std::string item = picked.name;
     if (const auto at = item.find("double_slab"); at != item.npos) {
         item.replace(at, 11, "slab");
         return {{std::move(item), 2}};
@@ -54,8 +56,7 @@ std::vector<Item> primary(std::string_view block, const States& states, const It
         count = eggs == "four_egg" ? 4 : eggs == "three_egg" ? 3 : eggs == "two_egg" ? 2 : 1;
     }
     if (count > 0) return {{std::move(item), static_cast<std::size_t>(count)}};
-    if (!picked.name.empty()) return {{picked.name, picked.count == 0 ? 1 : picked.count}};
-    return {{std::move(item), 1, true}};
+    return {{picked.name, picked.count == 0 ? 1 : picked.count}};
 }
 }
 
@@ -75,10 +76,40 @@ bool isLiquid(std::string_view name)
     name = bare(name);
     return name == "water" || name == "flowing_water" || name == "lava" || name == "flowing_lava";
 }
+bool isPistonPart(std::string_view name)
+{
+    name = bare(name);
+    return name == "piston_arm_collision" || name == "sticky_piston_arm_collision" || name == "moving_block";
+}
+bool isEndPortal(std::string_view name)
+{
+    return bare(name) == "end_portal";
+}
+std::string clickItemFor(std::string_view block, const States& have, const States& want)
+{
+    if (bare(block) != "end_portal_frame") return {};
+    bool eye = false;
+    for (const auto& [name, value] : want) {
+        const auto at = have.find(name);
+        if (at != have.end() && at->second == value) continue;
+        if (name != "end_portal_eye_bit" || !bitOf(want, "end_portal_eye_bit") || bitOf(have, "end_portal_eye_bit")) return {};
+        eye = true;
+    }
+    return eye ? "minecraft:ender_eye" : std::string{};
+}
+std::vector<std::string> placeAlternatives(std::string_view item)
+{
+    item = bare(item);
+    if (item == "water_bucket") return {"minecraft:water", "minecraft:flowing_water"};
+    if (item == "lava_bucket") return {"minecraft:lava", "minecraft:flowing_lava"};
+    return {};
+}
 std::vector<Item> itemsFor(std::string_view block, const States& states, const Item& picked,
                           std::string_view layer1, const States& layer1States)
 {
     auto out = primary(block, states, picked);
+    if (bare(block) == "end_portal_frame" && bitOf(states, "end_portal_eye_bit") && !out.empty())
+        out.push_back({"minecraft:ender_eye", 1});
     if (bare(layer1) == "water" && valueOf(layer1States, "liquid_depth") == "0")
         out.push_back({"minecraft:water_bucket", 1});
     return out;

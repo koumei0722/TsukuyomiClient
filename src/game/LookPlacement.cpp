@@ -22,6 +22,8 @@
 namespace tsukuyomi::lookplace {
 namespace {
 constexpr std::ptrdiff_t kRotationComponent = 0x250;
+constexpr std::uint32_t kHeadRotationTypeId = 0xBABE7211u;
+constexpr std::size_t kHeadRotationStride = 8;
 constexpr std::ptrdiff_t kPacketPitch = 0x30, kPacketYaw = 0x34, kPacketHeadYaw = 0x44;
 constexpr std::ptrdiff_t kInteractPitch = 0x6c, kInteractYaw = 0x70, kViewVector = 0x74;
 constexpr std::ptrdiff_t kAnalogMove = 0x5c, kMove = 0x64, kRawMove = 0x80, kInputBits = 0x88;
@@ -31,6 +33,7 @@ int g_moveMismatches = 0;
 bool g_moveDisabled = false;
 std::mutex g_mutex;
 std::optional<Request> g_request;
+bool g_discard = false;
 bool g_sent = false, g_disabled = false, g_executing = false;
 int g_mismatches = 0;
 constexpr int kMismatchLimit = 3;
@@ -62,18 +65,18 @@ void failPacket()
 {
     g_disabled = true;
     if (g_request) record(*g_request, L"packet validation failed");
-    g_request.reset(); g_sent = false;
+    g_discard = true; g_sent = false;
     notice::failOnce("LookPlacement.packet", L"LookPlacement: PlayerAuthInput rotation layout could not be verified; placement rotation disabled",
         "LookPlacement: cannot verify PlayerAuthInput rotation; placement rotation disabled.");
 }
-void rotateMove(std::byte* packet, float delta)
+bool rotateMove(std::byte* packet, float delta)
 {
-    if (g_moveDisabled) return;
+    if (g_moveDisabled) return false;
     float move[2]{}, raw[2]{}, analog[2]{};
     std::uint32_t bits = 0;
     if (!memory::copyGuarded(packet + kMove, move, sizeof(move)) || !memory::copyGuarded(packet + kRawMove, raw, sizeof(raw))
         || !memory::copyGuarded(packet + kAnalogMove, analog, sizeof(analog)) || !memory::copyGuarded(packet + kInputBits, &bits, sizeof(bits)))
-        return;
+        return false;
     const auto plausible = [](const float v[2]) { return std::isfinite(v[0]) && std::isfinite(v[1]) && std::hypot(v[0], v[1]) <= 1.5F; };
     const bool agree = (!(bits & kUp) || raw[1] > 0.0F) && (!(bits & kDown) || raw[1] < 0.0F)
         && (!(bits & kLeft) || raw[0] > 0.0F) && (!(bits & kRight) || raw[0] < 0.0F);
@@ -83,13 +86,16 @@ void rotateMove(std::byte* packet, float delta)
             move[0], move[1], raw[0], raw[1], bits, g_moveMismatches + 1);
         if (++g_moveMismatches >= kMismatchLimit) {
             g_moveDisabled = true;
-            notice::failOnce("LookPlacement.move", L"LookPlacement: PlayerAuthInput move layout could not be verified; rotated placements may pull you back while walking",
-                "LookPlacement: cannot verify the PlayerAuthInput move input; rotated placements may pull you back while walking.");
+            g_disabled = true;
+            if (g_request) record(*g_request, L"movement validation failed");
+            g_discard = true; g_sent = false;
+            notice::failOnce("LookPlacement.move", L"LookPlacement: PlayerAuthInput move layout could not be verified; placement rotation disabled",
+                "LookPlacement: cannot verify the PlayerAuthInput move input; placement rotation disabled.");
         }
-        return;
+        return false;
     }
     g_moveMismatches = 0;
-    if (move[0] == 0.0F && move[1] == 0.0F && raw[0] == 0.0F && raw[1] == 0.0F && analog[0] == 0.0F && analog[1] == 0.0F) return;
+    if (move[0] == 0.0F && move[1] == 0.0F && raw[0] == 0.0F && raw[1] == 0.0F && analog[0] == 0.0F && analog[1] == 0.0F) return true;
     constexpr float kPi = 3.14159265358979F;
     const float c = std::cos(delta * kPi / 180.0F), s = std::sin(delta * kPi / 180.0F);
     const auto turn = [&](float v[2]) { const float x = v[0] * c + v[1] * s, y = -v[0] * s + v[1] * c; v[0] = x; v[1] = y; };
@@ -100,10 +106,14 @@ void rotateMove(std::byte* packet, float delta)
     if (raw[1] < -kPressed) bits |= kDown;
     if (raw[0] > kPressed) bits |= kLeft;
     if (raw[0] < -kPressed) bits |= kRight;
-    memory::writeGuarded(packet + kMove, move, sizeof(move));
-    memory::writeGuarded(packet + kRawMove, raw, sizeof(raw));
-    memory::writeGuarded(packet + kAnalogMove, analog, sizeof(analog));
-    memory::writeGuarded(packet + kInputBits, &bits, sizeof(bits));
+    if (!memory::writeGuarded(packet + kMove, move, sizeof(move))
+        || !memory::writeGuarded(packet + kRawMove, raw, sizeof(raw))
+        || !memory::writeGuarded(packet + kAnalogMove, analog, sizeof(analog))
+        || !memory::writeGuarded(packet + kInputBits, &bits, sizeof(bits))) {
+        failPacket();
+        return false;
+    }
+    return true;
 }
 }
 bool readLook(flexible::Look& out)
@@ -118,13 +128,23 @@ ScopedLook::ScopedLook(flexible::Look look)
     if (!finite(look) || !rotationAt(m_player, m_rotation)
         || !memory::copyGuarded(m_rotation, &m_saved, sizeof(m_saved)) || !finite(m_saved)) return;
     m_ok = memory::writeGuarded(m_rotation, &look, sizeof(look));
-    if (!m_ok) memory::writeGuarded(m_rotation, &m_saved, sizeof(m_saved));
+    if (!m_ok) { memory::writeGuarded(m_rotation, &m_saved, sizeof(m_saved)); return; }
+    void* head = GameData::componentAddress(m_player, kHeadRotationTypeId, kHeadRotationStride);
+    if (head && memory::copyGuarded(head, m_savedHead, sizeof(m_savedHead))
+        && std::isfinite(m_savedHead[0]) && std::isfinite(m_savedHead[1])) {
+        const float yaw[2]{look.yaw, look.yaw};
+        if (memory::writeGuarded(head, yaw, sizeof(yaw))) m_head = head;
+        else memory::writeGuarded(head, m_savedHead, sizeof(m_savedHead));
+    }
 }
 ScopedLook::~ScopedLook()
 {
     void* rotation = nullptr;
-    if (m_ok && GameData::instance().player() == m_player && rotationAt(m_player, rotation) && rotation == m_rotation)
+    if (!m_ok || GameData::instance().player() != m_player) return;
+    if (rotationAt(m_player, rotation) && rotation == m_rotation)
         memory::writeGuarded(m_rotation, &m_saved, sizeof(m_saved));
+    if (m_head && GameData::componentAddress(m_player, kHeadRotationTypeId, kHeadRotationStride) == m_head)
+        memory::writeGuarded(m_head, m_savedHead, sizeof(m_savedHead));
 }
 ScopedPosition::ScopedPosition(const float eye[3])
 {
@@ -157,6 +177,25 @@ ScopedPosition::~ScopedPosition()
     memory::writeGuarded(m_position, m_savedPosition, 3 * sizeof(float));
 }
 std::uint64_t inputsSent() { return g_inputs.load(std::memory_order_relaxed); }
+void InputStamp::mark()
+{
+    m_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    m_input.store(inputsSent() + 1, std::memory_order_relaxed);
+}
+bool InputStamp::within(std::uint64_t inputs, unsigned long long capMs) const
+{
+    const std::uint64_t at = m_input.load(std::memory_order_relaxed);
+    if (at == 0) return false;
+    if (GetTickCount64() - m_ms.load(std::memory_order_relaxed) > capMs) return false;
+    const std::uint64_t sent = inputsSent();
+    return sent < at || sent - (at - 1) <= inputs;
+}
+bool InputStamp::advanced(unsigned long long capMs) const
+{
+    const std::uint64_t at = m_input.load(std::memory_order_relaxed);
+    if (at == 0) return true;
+    return inputsSent() > at - 1 || GetTickCount64() - m_ms.load(std::memory_order_relaxed) > capMs;
+}
 bool readMotion(easyplace::Motion& out)
 {
     const auto fail = [](std::wstring why) { std::lock_guard lock(g_mutex); g_motionFailure = std::move(why); return false; };
@@ -200,13 +239,14 @@ bool schedule(Request request)
     if (g_disabled || g_request || g_executing || !request.gameMode || !finite(request.look)
         || request.gameMode != GameData::instance().gameMode()) {
         static unsigned said = 0;
-        if (said++ < 8) log().warn(L"LookPlacement: {} was not scheduled (disabled {}, busy {}, game mode {})",
+        if (said++ < 8) notice::failOnce("LookPlacement.schedule", std::format(L"LookPlacement: {} was not scheduled (disabled {}, busy {}, game mode {})",
             toUtf16(request.owner), g_disabled, g_request.has_value() || g_executing,
-            request.gameMode != nullptr && request.gameMode == GameData::instance().gameMode() ? L"ok" : L"mismatch");
+            request.gameMode != nullptr && request.gameMode == GameData::instance().gameMode() ? L"ok" : L"mismatch"), "Placement rotation request stopped: it could not be scheduled");
         return false;
     }
     g_at = GetTickCount64(); g_generation = blockwrite::regionGeneration(); g_sent = false;
     record(request, L"scheduled");
+    g_discard = false;
     g_request = std::move(request);
     return true;
 }
@@ -223,8 +263,9 @@ void onPacketSend(void* packet)
         return;
     }
     g_lastSentKnown = false;
+    if (g_discard) return;
     if (g_generation != blockwrite::regionGeneration() || g_request->gameMode != GameData::instance().gameMode()) {
-        record(*g_request, L"world changed"); g_request.reset(); g_sent = false; return;
+        record(*g_request, L"world changed"); g_discard = true; g_sent = false; return;
     }
     flexible::Look real, packetLook;
     auto* bytes = static_cast<std::byte*>(packet);
@@ -240,43 +281,49 @@ void onPacketSend(void* packet)
     const auto look = g_request->look;
     float vector[3]{};
     debuglines::viewVector(look.pitch, look.yaw, vector);
+    if (!rotateMove(bytes, look.yaw - packetLook.yaw)) return;
     if (!memory::writeGuarded(bytes + kPacketPitch, &look.pitch, sizeof(float))
         || !memory::writeGuarded(bytes + kPacketYaw, &look.yaw, sizeof(float))
         || !memory::writeGuarded(bytes + kPacketHeadYaw, &look.yaw, sizeof(float))
         || !memory::writeGuarded(bytes + kInteractPitch, &look.pitch, sizeof(float))
         || !memory::writeGuarded(bytes + kInteractYaw, &look.yaw, sizeof(float))
         || !memory::writeGuarded(bytes + kViewVector, vector, sizeof(vector))) { failPacket(); return; }
-    rotateMove(bytes, look.yaw - packetLook.yaw);
     if (!g_sent) record(*g_request, L"rotation sent");
     g_sent = true; g_lastSent = look; g_lastSentKnown = true;
 }
 void pump()
 {
     std::optional<Request> request;
+    bool discarded = false;
     {
         std::lock_guard lock(g_mutex);
         if (!g_request) return;
         if (g_generation != blockwrite::regionGeneration() || g_request->gameMode != GameData::instance().gameMode()) {
-            record(*g_request, L"world changed"); g_request.reset(); g_sent = false; return;
+            record(*g_request, L"world changed");
+            g_discard = true;
         }
-        if (!g_sent) {
-            if (GetTickCount64() - g_at >= 500) { record(*g_request, L"timed out waiting for PlayerAuthInput"); g_request.reset(); }
-            return;
+        if (!g_discard && !g_sent) {
+            if (GetTickCount64() - g_at < 500) return;
+            record(*g_request, L"timed out waiting for PlayerAuthInput");
+            g_discard = true;
         }
+        discarded = g_discard;
         request = std::move(g_request); g_request.reset(); g_sent = false; g_executing = true;
     }
-    bool placed = false;
-    if (!request->stillValid || request->stillValid()) {
+    bool placed = false, attempted = false;
+    if (!discarded && (!request->stillValid || request->stillValid())) {
         ScopedLook look(request->look);
-        if (look.ok()) placed = hooks::callOriginalBuildBlock(request->gameMode, request->pos, request->face, request->click, 0, false);
+        attempted = look.ok();
+        if (attempted) placed = hooks::callOriginalBuildBlock(request->gameMode, request->pos, request->face, request->click, 0, false);
     }
+    if (request->done) request->done(attempted, placed);
     std::lock_guard lock(g_mutex);
-    record(*request, placed ? L"placed" : L"discarded or placement failed"); g_executing = false;
+    record(*request, placed ? L"placed" : attempted ? L"refused by the game" : L"discarded"); g_executing = false;
 }
 void cancel()
 {
     std::lock_guard lock(g_mutex);
     if (g_request) record(*g_request, L"cancelled");
-    g_request.reset(); g_sent = false;
+    g_discard = true; g_sent = false;
 }
 }

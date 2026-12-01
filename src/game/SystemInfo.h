@@ -17,7 +17,6 @@ bool memoryUsage(Memory& out);
 struct Display {
     int width;
     int height;
-    int refreshHz;
     double refreshRate;
     char driver[32];
     char adapter[128];

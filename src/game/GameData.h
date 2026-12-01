@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "game/ReplyWait.h"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -28,12 +30,41 @@ public:
     bool hasPlayerView() const;
 
     unsigned long long msSinceView() const;
+
+    struct Moment {
+        std::uint64_t frame = 0;
+        unsigned long long ms = 0;
+    };
+    void noteFrame();
+    Moment now() const;
+    bool elapsed(const Moment& at, std::uint64_t frames, unsigned long long ms) const;
+    static constexpr std::uint64_t kViewLiveFrames = 10;
+    static constexpr std::uint64_t kViewGoneFrames = 30;
+    static constexpr std::uint64_t framesFor(unsigned long long ms) { return ms / 33; }
+    bool uiPassed(unsigned long long atMs, std::uint64_t atFrame, unsigned long long ms) const;
+    bool viewLost(std::uint64_t frames, unsigned long long ms) const;
+    bool viewResumedAfter(std::uint64_t frames, unsigned long long ms) const;
+    std::uint64_t viewGapFrames() const { return m_viewGapFrames.load(std::memory_order_relaxed); }
     void noteClientSession();
     unsigned long long msSinceClientSession() const;
+    bool clientSessionLost(std::uint64_t frames, unsigned long long ms) const;
+    void noteServerTick() { m_serverTicks.fetch_add(1, std::memory_order_relaxed); }
+    std::uint64_t serverTicks() const { return m_serverTicks.load(std::memory_order_relaxed); }
+
+    void notePacketReceived();
+    std::uint64_t serverAliveMs() const { return m_serverClock.aliveMs(); }
+    replywait::Mark replyMark() const;
+    bool replyOverdue(const replywait::Mark& from, unsigned long long minMs) const;
+
+    void noteContainerOpened() { m_containerOpens.fetch_add(1, std::memory_order_acq_rel); }
+    void noteContainerContent(int containerId);
+    unsigned long long containerContentArrivedAt() const;
+    std::uint64_t inventoryContents() const { return m_inventoryContents.load(std::memory_order_acquire); }
 
     void setGameMode(void* gameMode);
     void* gameMode() const;
     void setPlayerGameModeOffset(std::size_t offset);
+    std::size_t playerGameModeOffset() const { return m_playerGameModeOffset.load(std::memory_order_relaxed); }
 
     void setPlayer(void* player);
     void* player() const;
@@ -61,7 +92,8 @@ public:
     bool rawPlayerPos(float& outX, float& outY, float& outZ) const;
 
     bool hasLivePlayer() const;
-    bool findPlayerFromClient(void* clientInstance);
+    bool adoptLocalPlayer(void* candidate);
+    bool plausibleLocalPlayer(void* candidate) const;
 
     bool adoptPlayerFromEntity(void* entityContext);
 
@@ -77,12 +109,12 @@ public:
 
 private:
     GameData() = default;
+    void adoptPlayer(void* player);
 
     mutable std::mutex m_mutex;
     PlayerView m_view;
     bool m_valid = false;
 
-    std::atomic<void*> m_gameMode{nullptr};
     std::atomic<void*> m_droppedGameMode{nullptr};
     std::atomic<std::size_t> m_playerGameModeOffset{0};
 
@@ -94,7 +126,18 @@ private:
     std::atomic<unsigned long long> m_playerSerial{0};
     std::atomic<unsigned long long> m_adoptAt{0};
     std::atomic<unsigned long long> m_viewAt{0};
+    std::atomic<std::uint64_t> m_viewFrame{0};
+    std::atomic<std::uint64_t> m_viewGapFrames{0};
+    std::atomic<unsigned long long> m_viewGapMs{0};
+    std::atomic<std::uint64_t> m_frames{0};
     std::atomic<unsigned long long> m_clientSessionAt{0};
+    std::atomic<std::uint64_t> m_clientSessionFrame{0};
+    std::atomic<std::uint64_t> m_serverTicks{0};
+    replywait::Clock m_serverClock;
+    std::atomic<std::uint64_t> m_containerOpens{0};
+    std::atomic<std::uint64_t> m_containerContentOf{0};
+    std::atomic<unsigned long long> m_containerContentMs{0};
+    std::atomic<std::uint64_t> m_inventoryContents{0};
     std::atomic<const void*> m_tickLevels[2]{};
     std::atomic<unsigned long long> m_tickLevelAt[2]{};
     std::atomic<unsigned long long> m_tickLevelSince[2]{};

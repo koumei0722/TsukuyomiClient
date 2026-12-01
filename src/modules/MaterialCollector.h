@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/ModText.h"
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -7,9 +8,10 @@
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 #include "game/ContainerUi.h"
+#include "game/ReplyWait.h"
 
 namespace tsukuyomi {
 
@@ -20,8 +22,8 @@ public:
     void onScansReady();
     void shutdown();
 
-    void loadConfig(const nlohmann::json& section);
-    void saveConfig(nlohmann::json& section) const;
+    void loadConfig(const tsukuyomi::Json& section);
+    void saveConfig(tsukuyomi::Json& section) const;
     void watchConfigFile();
 
     bool enabled() const { return m_enabled.load(std::memory_order_relaxed); }
@@ -29,6 +31,12 @@ public:
         const bool next=!m_enabled.load();
         if (!next) m_stopRequested.store(true);
         m_enabled.store(next);
+    }
+
+    bool busyOn(const void* ctrl) const
+    {
+        return ctrl != nullptr && ctrl == m_ctrl
+               && (m_phase == Phase::Waiting || m_phase == Phase::Running || m_phase == Phase::Closing);
     }
 
     bool onSlotButton(std::uint32_t, int, const std::string&, int) override { return false; }
@@ -49,7 +57,7 @@ private:
     std::atomic<int> m_retainItemAmount{1};
     std::atomic<bool> m_takeShulkerBoxes{false};
     std::atomic<float> m_shulkerBoxFillThreshold{1.0F};
-    void readSettings(const nlohmann::json& section);
+    void readSettings(const tsukuyomi::Json& section);
     long long m_cfgStamp = 0;
     unsigned long long m_cfgCheckMs = 0;
     bool m_cfgWarned = false;
@@ -59,7 +67,9 @@ private:
     void* m_ctrl = nullptr;
     unsigned long long m_createdAt = 0;
     unsigned long long m_closingSince = 0;
+    replywait::Mark m_createdMark{}, m_closingMark{};
     int m_clicks = 0;
+    int m_pressed = 0;
 
     struct Want {
         std::string name;
@@ -75,6 +85,7 @@ private:
     int m_stage = 0;
     int m_looseNext = 0;
     struct Box {
+        std::string name;
         int index = 0;
         int amount = 0;
     };
@@ -91,8 +102,11 @@ private:
     struct Op {
         bool active = false;
         bool box = false;
+        std::string boxName;
         int boxAmount = 0;
         int index = -1;
+        int placed = 0;
+        bool partial = false;
         int before = 0;
         std::deque<Press> presses;
         bool aborted = false;
@@ -111,7 +125,7 @@ private:
     std::vector<std::pair<std::string, int>> playerSlots() const;
     void countAvailable(std::map<std::string, long long>& out) const;
     bool hasContents(const void* stack) const;
-    void say(const std::string& chat);
+    void say(modtext::Text chat);
 };
 
 }

@@ -2,7 +2,7 @@
 
 namespace tsukuyomi::gamemodewheel {
 
-enum class Purpose : int { GameMode = 1, Pause = 2 };
+enum class Purpose : int { GameMode = 1, Pause = 2, HudEdit = 3 };
 
 bool installHooks();
 

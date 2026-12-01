@@ -8,6 +8,7 @@ void clear();
 bool available();
 void markAvailable();
 
-void apply(void* amount);
+bool apply(void* amount);
+bool failed();
 
 }

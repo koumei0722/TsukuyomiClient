@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace tsukuyomi::bot::net {
@@ -30,17 +31,51 @@ void deactivate(std::uint8_t sub);
 void deactivateAll();
 int receive(ReceiveFn original, void* peer, void* out, void* context);
 Incoming takeIncoming();
+void setRecordingSubs(std::uint8_t mask);
+void setBlobTap(bool value);
+std::vector<std::string> takeBlobCopies();
 bool connected();
+std::uint64_t lastReceivedMs();
 bool sendRaw(const std::string&);
 using SendInternalFn = void(__fastcall*)(void* system, void* id, void* packet, const std::string* data);
 using SendFilter = bool (*)(std::uint16_t id, protocol::Bytes body);
 void setSendFilter(SendFilter filter);
+void armCommandCapture();
+std::optional<std::string> takeCommandCapture();
+bool commandCaptureArmed();
+void armCapture(std::uint16_t id);
+std::optional<std::string> takeCapture();
+void armCaptureAll();
+std::vector<std::pair<std::uint16_t, std::string>> takeCaptureAll();
+void beginScreenSends(void* owner);
+void endScreenSends();
+struct ScreenSend { void* owner; std::uint16_t id; std::string body; };
+std::vector<ScreenSend> takeScreenSends();
+std::vector<ScreenSend> takeScreenSendsOf(void* owner);
 void* sendInternalTarget();
+std::uint64_t gameSendCount();
 void sendInternal(SendInternalFn original, void* system, void* id, void* packet, const std::string* data);
 void schedule(std::string bytes, std::uint64_t delayMs);
 std::optional<possess::StartGameHead> mainStartGame();
 std::optional<possess::AuthInputHead> lastGameInput();
 std::int32_t gameRadius();
+std::int32_t requestedRadius();
+std::string gameRadiusRequest();
+void setRadiusOverride(std::int32_t chunks);
+void forgeRadius(std::int32_t chunks);
+std::int32_t serverRadius();
+bool mainViewPlain();
+using TerrainTapFn = void(*)(std::uint16_t id, const std::uint8_t* body, std::size_t size);
+void setTerrainTap(TerrainTapFn fn);
+using BlockEventTapFn = void(*)(const std::uint8_t* body, std::size_t size);
+void setBlockEventTap(BlockEventTapFn fn);
+void setCommandOutputTap(bool on);
+std::vector<std::string> takeCommandOutputs();
+bool commandOutputTapDropped();
+bool commandOutputTapActive();
+void trackLevelChunks(bool on);
+void dropArrivedLevelChunks(std::vector<std::tuple<int, int, int>>& keys);
+void forgetLevelChunks(const std::vector<std::tuple<int, int, int>>& keys);
 void setKeeperSelf(std::uint8_t sub, std::uint64_t runtimeId);
 std::optional<possess::Uuid> playerUuid(std::uint8_t sub, std::uint64_t runtimeId);
 std::optional<std::string> playerName(std::uint8_t sub, std::uint64_t runtimeId);
@@ -57,6 +92,7 @@ std::string gameLoginKey();
 std::string userRequest();
 std::string sentRequest();
 std::uint64_t loginCount();
+std::uint64_t playerWorld();
 void armMainSwap(std::string token, std::string key, const possess::Uuid& user, const possess::Uuid& bot, std::string nonce = {});
 void disarmMainSwap();
 std::optional<std::string> armedLoginNonce();

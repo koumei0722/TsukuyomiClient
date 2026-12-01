@@ -10,7 +10,7 @@
 
 namespace tsukuyomi::schematic {
 namespace {
-template<class T> bool read(const nlohmann::json& j, const char* key, T& value)
+template<class T> bool read(const tsukuyomi::Json& j, const char* key, T& value)
 {
     const auto at = j.find(key);
     if (at == j.end()) return true;
@@ -30,19 +30,19 @@ template<class T> bool read(const nlohmann::json& j, const char* key, T& value)
     value = at->get<T>();
     return true;
 }
-bool triple(const nlohmann::json& j, const char* key, int (&value)[3])
+bool triple(const tsukuyomi::Json& j, const char* key, int (&value)[3])
 {
     const auto at = j.find(key);
     if (at == j.end()) return true;
     if (!at->is_array() || at->size() != 3) return false;
     for (int i = 0; i < 3; ++i) {
-        if (!read(nlohmann::json{{"v", (*at)[i]}}, "v", value[i]) || value[i] < 0) return false;
+        if (!read(tsukuyomi::Json{{"v", (*at)[i]}}, "v", value[i]) || value[i] < 0) return false;
     }
     return true;
 }
 }
 
-nlohmann::json toJson(const PlacementSpec& p)
+tsukuyomi::Json toJson(const PlacementSpec& p)
 {
     return {{"id",p.id}, {"name",toUtf8(p.name)}, {"schematic",toUtf8(p.schematic)},
         {"x",p.x},{"y",p.y},{"z",p.z},{"rotation",p.rotation},{"mirror",static_cast<int>(p.mirror)},
@@ -50,7 +50,7 @@ nlohmann::json toJson(const PlacementSpec& p)
         {"grid",{{"enabled",p.grid.enabled},{"size",p.grid.size},
                  {"repeatNeg",p.grid.repeatNeg},{"repeatPos",p.grid.repeatPos}}}};
 }
-bool fromJson(const nlohmann::json& j, PlacementSpec& out)
+bool fromJson(const tsukuyomi::Json& j, PlacementSpec& out)
 try {
     if (!j.is_object()) return false;
     PlacementSpec p;
@@ -72,16 +72,16 @@ try {
     }
     out = std::move(p);
     return true;
-} catch (const nlohmann::json::exception&) { return false; }
+} catch (const tsukuyomi::Json::exception&) { return false; }
 
-nlohmann::json toJson(const PlacementFile& f)
+tsukuyomi::Json toJson(const PlacementFile& f)
 {
-    auto list = nlohmann::json::array();
+    auto list = tsukuyomi::Json::array();
     for (const auto& p : f.placements) list.push_back(toJson(p));
     return {{"version",1},{"world",{{"kind",f.kind},{"levelId",f.levelId},{"name",f.name}}},
         {"selected",f.selected},{"nextId",f.nextId},{"placements",std::move(list)}};
 }
-bool fromJson(const nlohmann::json& j, PlacementFile& out)
+bool fromJson(const tsukuyomi::Json& j, PlacementFile& out)
 try {
     PlacementFile f;
     int version = 1;
@@ -105,35 +105,39 @@ try {
     f.nextId = std::max<std::uint64_t>(1,f.nextId);
     out = std::move(f);
     return true;
-} catch (const nlohmann::json::exception&) { return false; }
-
-bool migrateLegacy(const nlohmann::json& legacy, PlacementFile& file, bool& migrated)
-{
-    if (migrated || !legacy.is_array()) return false;
-    for (const auto& j : legacy) {
-        bool visible = false;
-        std::string name;
-        if (!j.is_object() || !read(j,"visible",visible) || !visible || !read(j,"name",name) || name.empty()) continue;
-        auto item = j;
-        item.erase("rotation");
-        item["schematic"] = name;
-        PlacementSpec p;
-        int rotation = 0;
-        if (!fromJson(item,p) || !read(j,"rotation",rotation)) continue;
-        p.id = file.nextId++;
-        p.rotation = rotation::normalize(rotation);
-        p.color = static_cast<int>(file.placements.size() % 8);
-        file.placements.push_back(std::move(p));
-    }
-    if (!file.placements.empty()) file.selected = file.placements.front().id;
-    migrated = true;
-    return true;
-}
+} catch (const tsukuyomi::Json::exception&) { return false; }
 
 Box placementBox(const PlacementSpec& p, int sx, int sy, int sz)
 {
     const auto f = rotation::transformedFootprint(p.rotation,static_cast<int>(p.mirror),p.x,p.z,sx,sz);
     return {f.x0,p.y,f.z0,f.x1,p.y+sy,f.z1};
+}
+bool placementSpan(const PlacementSpec& p, int sx, int sy, int sz, int axis, std::int64_t& lo, std::int64_t& hi)
+{
+    if (axis < 0 || axis > 2 || sx <= 0 || sy <= 0 || sz <= 0) return false;
+    const Box b = placementBox(p,sx,sy,sz);
+    const int low[3]{b.x0,b.y0,b.z0}, high[3]{b.x1,b.y1,b.z1};
+    lo = low[axis]; hi = static_cast<std::int64_t>(high[axis])-1;
+    if (hi < lo) return false;
+    if (p.grid.enabled) {
+        const std::int64_t step = p.grid.size[axis] > 0 ? p.grid.size[axis] : static_cast<std::int64_t>(high[axis])-low[axis];
+        lo -= static_cast<std::int64_t>(std::max(0,p.grid.repeatNeg[axis]))*step;
+        hi += static_cast<std::int64_t>(std::max(0,p.grid.repeatPos[axis]))*step;
+    }
+    return true;
+}
+int stepWithin(int value, int delta, int bottom, int top)
+{
+    if (delta == 0 || bottom > top) return value;
+    const long long next = static_cast<long long>(value)+delta;
+    if (delta > 0) {
+        if (value < bottom) return bottom;
+        if (value >= top) return value;
+        return static_cast<int>(std::min<long long>(next,top));
+    }
+    if (value > top) return top;
+    if (value <= bottom) return value;
+    return static_cast<int>(std::max<long long>(next,bottom));
 }
 std::array<int, 3> CopyRange::origin(const std::array<int, 3>& base, const std::array<std::int64_t, 3>& index) const
 {

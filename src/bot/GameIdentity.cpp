@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "GameIdentity.h"
 #include "BotNet.h"
 #include "GameString.h"
@@ -73,15 +74,15 @@ bool assertGuarded(void* object, void* out, const std::string* contents)
 bool initialize()
 {
     auto* const site = net::site(Site::NetherNetIdentityCtorSite);
-    if (!site) { log().warn(L"Bot: the game's identity was not found - switching to a bot on its own connection is unavailable"); return false; }
+    if (!site) { (notice::failOnce("GameIdentity.nbD80", L"Bot: the game's identity was not found - switching to a bot on its own connection is unavailable", "Bot: the game's identity was not found - switching to a bot on its own connection is unavailable"), log().warn(L"Bot: the game's identity was not found - switching to a bot on its own connection is unavailable")); return false; }
     DWORD64 imageBase = 0;
     const auto* entry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(site), &imageBase, nullptr);
     std::int32_t rel = 0;
-    if (!entry || !memory::copyGuarded(site + 16, &rel, sizeof rel)) { log().warn(L"Bot: cannot read the game's identity constructor"); return false; }
+    if (!entry || !memory::copyGuarded(site + 16, &rel, sizeof rel)) { (notice::failOnce("GameIdentity.nbD84", L"Bot: cannot read the game's identity constructor", "Bot: cannot read the game's identity constructor"), log().warn(L"Bot: cannot read the game's identity constructor")); return false; }
     g_ctor = reinterpret_cast<std::byte*>(imageBase + entry->BeginAddress);
     g_vtable = site + 20 + rel;
     if (site - g_ctor != 0x20 || !memory::inGameModule(g_vtable)) {
-        log().warn(L"Bot: the game's identity constructor is not where expected (+{:#x})", static_cast<std::uintptr_t>(site - g_ctor));
+        (notice::failOnce("GameIdentity.nbD89", L"Bot: the game's identity constructor is not where expected", "Bot: the game's identity constructor is not where expected"), log().warn(L"Bot: the game's identity constructor is not where expected (+{:#x})", static_cast<std::uintptr_t>(site - g_ctor)));
         g_ctor = nullptr; return false;
     }
     return true;
@@ -95,6 +96,10 @@ void* onConstruct(CtorFn original, void* self, void* key, void* token)
     bool swapped = false;
     if (!swap.empty()) {
         swapped = net::assignToGameString(token, swap);
+        if (!swapped) {
+            notice::failOnce("GameIdentity.token", L"Bot: identity token cannot be replaced; construction cancelled", "Bot identity construction was cancelled");
+            return nullptr;
+        }
         log().info(L"Bot: the game's new WebRTC identity {} the bot's token", swapped ? L"uses" : L"could not take");
     }
     void* const result = original(self, key, token);

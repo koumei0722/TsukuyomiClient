@@ -20,13 +20,15 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
 
     float scaleProjection(float tangent) const;
+
+    float lookScale() const;
 
     bool zooming() const { return m_zooming.load(std::memory_order_acquire); }
 
@@ -43,7 +45,7 @@ private:
 
     static constexpr float kMinFactor = 1.25f;
     static constexpr float kMaxFactor = 30.0f;
-    static constexpr float kDefaultFactor = 4.0f;
+    static constexpr float kDefaultFactor = 10.0f;
 
     static constexpr float kFactorStep = 0.5f;
 
@@ -54,6 +56,8 @@ private:
     std::atomic<float> m_activeFactor{kDefaultFactor};
 
     std::atomic<bool> m_zooming{false};
+
+    std::atomic<bool> m_scaleSensitivity{false};
 
     int m_wheelLeftButton = -1;
     int m_wheelRightButton = -1;

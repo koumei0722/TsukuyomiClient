@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "ExtraConnection.h"
 #include "Base64.h"
 #include "Crypto.h"
@@ -55,16 +56,18 @@ bool ExtraConnection::send(const std::vector<std::string>& packets)
     return true;
 }
 
-void ExtraConnection::flush() { if (game_.isOpen()) game_.flush(); }
+void ExtraConnection::flush() {
+    if (game_.isOpen()) game_.flush();
+    if (phase_ != Phase::Idle && phase_ != Phase::Opening && phase_ != Phase::Closed && !game_.isOpen()) fail("game connection closed after a batch failure");
+}
 
 void ExtraConnection::onServerHandshake(protocol::Bytes body)
 {
     if (kind_ == Kind::RakNet) {
-        protocol::Reader r(body);
-        const auto token = r.string();
+        const auto token = gamecodec::readHandshake(body);
         const auto header = token ? jwt::readHeader(*token) : std::nullopt;
         const auto payload = token ? jwt::readPayload(*token) : std::nullopt;
-        const auto text = [](const std::optional<nlohmann::json>& json, const char* name) -> std::string {
+        const auto text = [](const std::optional<tsukuyomi::Json>& json, const char* name) -> std::string {
             return json && json->contains(name) && (*json)[name].is_string() ? (*json)[name].get<std::string>() : std::string();
         };
         const auto x5u = text(header, "x5u");
@@ -111,7 +114,10 @@ std::vector<std::string> ExtraConnection::pump(std::uint64_t nowMs)
         const auto packet = game_.receive();
         if (!packet) break;
         const auto header = protocol::readHeader(protocol::bytes(*packet));
-        if (!header) continue;
+        if (!header) {
+            notice::failCounted("ExtraConnection.header", "Bot: an extra-connection packet has an invalid header and was dropped");
+            continue;
+        }
         const auto body = protocol::bytes(*packet).subspan(header->bodyOffset);
         switch (header->id) {
         case 0x8f:
@@ -127,12 +133,14 @@ std::vector<std::string> ExtraConnection::pump(std::uint64_t nowMs)
             onServerHandshake(body);
             continue;
         case 0x9c: {
-            protocol::Reader r(body);
-            const auto type = r.varInt32(), severity = r.varInt32(), id = r.varInt32();
-            const auto context = r.string();
-            const std::string text = context ? *context : std::string("?");
-            log().warn(L"Bot: extra connection got PacketViolationWarning (type {}, severity {}, packet {}): {}", type.value_or(-1),
-                severity.value_or(-1), id.value_or(-1), std::wstring(text.begin(), text.end()));
+            const auto warning = gamecodec::readViolation(body);
+            const std::string text = warning ? warning->context : std::string("?");
+            static unsigned logs = 0;
+            if (logs < 16) {
+                ++logs;
+                log().warn(L"Bot: extra connection got PacketViolationWarning (type {}, severity {}, packet {}): {}", warning ? warning->type : -1,
+                    warning ? warning->severity : -1, warning ? warning->id : -1, std::wstring(text.begin(), text.end()));
+            }
             continue;
         }
         case 0x06:
@@ -143,14 +151,10 @@ std::vector<std::string> ExtraConnection::pump(std::uint64_t nowMs)
             phase_ = Phase::Ready;
             continue;
         default:
-            if (header->id < seenIds_.size() && !seenIds_[header->id] && loggedIds_ < 64) {
-                seenIds_[header->id] = true; ++loggedIds_;
-                log().info(L"Bot: extra connection received id {} (sub {}, {} bytes)", header->id, header->recipient, packet->size());
-            }
             upward.push_back(*packet);
         }
     }
-    if (phase_ != Phase::Closed) game_.flush();
+    if (phase_ != Phase::Closed) flush();
     return upward;
 }
 

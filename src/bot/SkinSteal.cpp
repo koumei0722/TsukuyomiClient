@@ -9,10 +9,11 @@
 #include <fstream>
 #include <iterator>
 #include <regex>
+#include <mutex>
 
 namespace tsukuyomi::bot::skin {
 namespace {
-using Json = nlohmann::json;
+using Json = tsukuyomi::Json;
 using Path = std::filesystem::path;
 constexpr std::size_t kMaxPlayers = 256;
 constexpr const char* kSourceKey = "stolen_from";
@@ -84,35 +85,11 @@ std::optional<Json> engineVersion(const std::string& text)
 }
 }
 
-std::optional<std::vector<PlayerListRow>> readPlayerList(protocol::Bytes body)
-{
-    protocol::Reader reader(body);
-    const auto count = reader.varUInt32();
-    if (!count || *count > reader.remaining() / 18) return std::nullopt;
-    std::vector<PlayerListRow> rows;
-    rows.reserve(*count);
-    for (std::uint32_t i = 0; i < *count; ++i) {
-        PlayerListRow row;
-        const auto variant = reader.varUInt32();
-        if (!variant || *variant > 1 || !reader.byte()) return std::nullopt;
-        row.add = *variant == 1;
-        for (auto& byte : row.uuid) { const auto value = reader.byte(); if (!value) return std::nullopt; byte = *value; }
-        if (row.add) {
-            const auto unique = reader.varInt64();
-            auto name = reader.string(), xuid = reader.string();
-            if (!unique || !name || !xuid || !reader.string() || !reader.string() || !reader.fixedBytes(4)) return std::nullopt;
-            auto skin = read(reader);
-            if (!skin || !reader.boolean() || !reader.boolean() || !reader.boolean() || !reader.fixedBytes(4)) return std::nullopt;
-            row.uniqueId = *unique; row.name = std::move(*name); row.xuid = std::move(*xuid); row.skin = std::move(*skin);
-        }
-        rows.push_back(std::move(row));
-    }
-    return rows;
-}
 bool SkinCatalog::observe(std::uint16_t id, protocol::Bytes body)
 {
     if (id == 0x3f) {
-        auto rows = readPlayerList(body);
+        std::size_t skipped = 0;
+        auto rows = readPlayerList(body, &skipped);
         if (!rows) return false;
         for (auto& row : *rows) {
             if (!row.add) {
@@ -124,7 +101,7 @@ bool SkinCatalog::observe(std::uint16_t id, protocol::Bytes body)
             entry.serial = ++serial_;
         }
         evict();
-        return true;
+        return skipped == 0;
     }
     if (id == 0x5d) {
         auto changed = readPlayerSkin(body);
@@ -142,10 +119,12 @@ void SkinCatalog::evict()
     while (players_.size() > kMaxPlayers) {
         auto victim = players_.end();
         for (auto it = players_.begin(); it != players_.end(); ++it) {
+            if (it->second.player.present) continue;
             if (victim == players_.end()) { victim = it; continue; }
             const auto key = [](const auto& entry) { return std::pair{entry.second.player.present, entry.second.serial}; };
             if (key(*it) < key(*victim)) victim = it;
         }
+        if (victim == players_.end()) break;
         players_.erase(victim);
     }
 }
@@ -212,6 +191,8 @@ bool writePng(const Path& file, const Image& image, std::string& error)
 
 SaveResult saveSkinPack(const Path& root, const std::string& name, const Skin& skin, const std::string& source)
 {
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
     SaveResult result;
     if (!validSkinName(name)) { result.error = "invalid skin name"; return result; }
     if (!hasImage(skin.image)) { result.error = "the skin has no image"; return result; }
@@ -226,20 +207,30 @@ SaveResult saveSkinPack(const Path& root, const std::string& name, const Skin& s
     if (std::filesystem::exists(result.dir, error)) {
         const auto old = readFile(result.dir / "skins.json");
         const auto data = old ? Json::parse(*old, nullptr, false) : Json();
-        bool leftover = !old;
-        for (std::filesystem::directory_iterator it(result.dir, error), end; leftover && !error && it != end; it.increment(error)) {
-            const auto file = lower(utf8(it->path().filename()));
-            leftover = file == "skin.png" || file == "skin.bin" || file == "cape.png" || file == "geometry.json" || file == "manifest.json" || file.ends_with(".tmp");
-        }
-        if (error) leftover = false;
-        if (!leftover && (!data.is_object() || !data.contains(kSourceKey))) {
+        if (!data.is_object() || !data.contains(kSourceKey) || !data[kSourceKey].is_string()) {
             result.error = "Tsukuyomi/skins/" + name + " already exists and was not made by steal";
             return result;
         }
+        for (const auto& item : std::filesystem::directory_iterator(result.dir, error)) {
+            const auto file = lower(utf8(item.path().filename()));
+            if (!item.is_regular_file(error) || (file != "skin.png" && file != "skin.bin" && file != "cape.png"
+                && file != "geometry.json" && file != "manifest.json" && file != "skins.json")) {
+                result.error = "existing skin pack contains other files"; return result;
+            }
+        }
+        if (error) { result.error = "cannot inspect existing skin pack"; return result; }
         result.replaced = true;
     }
-    std::filesystem::create_directories(result.dir, error);
-    if (error) { result.error = "cannot create Tsukuyomi/skins/" + name; return result; }
+    std::filesystem::create_directories(root, error);
+    const Path temporary = temporaryFor(result.dir);
+    if (error || !std::filesystem::create_directory(temporary, error)) { result.error = "cannot create temporary skin directory"; return result; }
+    struct Cleanup {
+        Path dir;
+        ~Cleanup() { if (!dir.empty()) { std::error_code ignored; std::filesystem::remove_all(dir, ignored); } }
+    } cleanup{temporary};
+    const Path stage = temporary / "new";
+    const Path backup = temporary / "old";
+    if (!std::filesystem::create_directory(stage, error)) { result.error = "cannot stage skin"; return result; }
 
     Json entry = {{"localization_name", name}, {"texture", "skin.png"}, {"type", "free"}};
     const auto patch = Json::parse(skin.resourcePatch, nullptr, false);
@@ -253,19 +244,19 @@ SaveResult saveSkinPack(const Path& root, const std::string& name, const Skin& s
     entry["geometry"] = result.geometryName;
 
     std::string reason;
-    if (!writePng(result.dir / "skin.png", skin.image, reason)) { result.error = reason; return result; }
+    if (!writePng(stage / "skin.png", skin.image, reason)) { result.error = reason; return result; }
     result.cape = hasImage(skin.cape);
     if (result.cape) {
-        if (!writePng(result.dir / "cape.png", skin.cape, reason)) { result.error = reason; return result; }
+        if (!writePng(stage / "cape.png", skin.cape, reason)) { result.error = reason; return result; }
         entry["cape"] = "cape.png";
     }
     result.fullSkin = skin.persona;
     if (result.fullSkin) {
-        if (!writeText(result.dir / "skin.bin", serialize(skin))) { result.error = "cannot write skin.bin"; return result; }
+        if (!writeText(stage / "skin.bin", serialize(skin))) { result.error = "cannot write skin.bin"; return result; }
         entry["tsukuyomi_full_skin"] = "skin.bin";
     }
     result.geometryFile = geometryDocument(skin.geometry);
-    if (result.geometryFile && !writeText(result.dir / "geometry.json", skin.geometry)) { result.error = "cannot write geometry.json"; return result; }
+    if (result.geometryFile && !writeText(stage / "geometry.json", skin.geometry)) { result.error = "cannot write geometry.json"; return result; }
     const auto version = engineVersion(skin.geometryEngineVersion);
     const bool manifest = version && skin.geometryEngineVersion != "1.14.0";
     if (manifest) {
@@ -273,16 +264,25 @@ SaveResult saveSkinPack(const Path& root, const std::string& name, const Skin& s
             {"format_version", 2},
             {"header", {{"name", name}, {"uuid", crypto::newUuid()}, {"version", {1, 0, 0}}, {"min_engine_version", *version}}},
             {"modules", Json::array({{{"type", "skin_pack"}, {"uuid", crypto::newUuid()}, {"version", {1, 0, 0}}}})}};
-        if (!writeText(result.dir / "manifest.json", data.dump(2) + "\n")) { result.error = "cannot write manifest.json"; return result; }
-    }
-    if (result.replaced) {
-        if (!result.cape) std::filesystem::remove(result.dir / "cape.png", error);
-        if (!skin.persona) std::filesystem::remove(result.dir / "skin.bin", error);
-        if (!result.geometryFile) std::filesystem::remove(result.dir / "geometry.json", error);
-        if (!manifest) std::filesystem::remove(result.dir / "manifest.json", error);
+        if (!writeText(stage / "manifest.json", data.dump(2) + "\n")) { result.error = "cannot write manifest.json"; return result; }
     }
     const Json pack = {{"serialize_name", name}, {"localization_name", name}, {kSourceKey, source}, {"skins", Json::array({entry})}};
-    if (!writeText(result.dir / "skins.json", pack.dump(2) + "\n")) { result.error = "cannot write skins.json"; return result; }
+    if (!writeText(stage / "skins.json", pack.dump(2) + "\n")) { result.error = "cannot write skins.json"; return result; }
+    if (result.replaced) {
+        std::filesystem::rename(result.dir, backup, error);
+        if (error) { result.error = "cannot move existing skin pack"; return result; }
+    }
+    std::filesystem::rename(stage, result.dir, error);
+    if (error) {
+        result.error = "cannot install skin pack";
+        if (result.replaced) {
+            std::filesystem::rename(backup, result.dir, error);
+            if (error) {
+                result.error += "; original skin pack kept at " + utf8(backup);
+                cleanup.dir.clear();
+            }
+        }
+    }
     return result;
 }
 }

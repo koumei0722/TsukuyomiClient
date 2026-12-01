@@ -112,6 +112,11 @@ try {
     out.sizeZ = static_cast<std::int32_t>(maxZ - minZ);
     const std::size_t volume = out.volume();
 
+    if (volume > out.blocks.max_size() || volume > UINT64_MAX / 4) {
+        result.why = "size is too large";
+        return result;
+    }
+
     for (const Region& r : list) {
         const std::size_t count = r.palette->list.size();
         if (count == 0) {
@@ -123,7 +128,7 @@ try {
         const auto cells = static_cast<unsigned long long>(r.sizeX) * static_cast<unsigned long long>(r.sizeY)
                            * static_cast<unsigned long long>(r.sizeZ);
         if (cells > (std::numeric_limits<unsigned long long>::max)() / static_cast<unsigned>(bits)
-            || r.states->numbers.size() < (cells * static_cast<unsigned>(bits) + 63) / 64) {
+            || r.states->numbers.size() < (cells * static_cast<unsigned>(bits) - 1) / 64 + 1) {
             result.why = "BlockStates shorter than the region";
             return result;
         }
@@ -136,7 +141,8 @@ try {
                                     ? (std::numeric_limits<std::uint64_t>::max)() : layers + margin;
         MEMORYSTATUSEX status{};
         status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status)) {
+        if (!GlobalMemoryStatusEx(&status)) { result.why = "could not query available memory"; return result; }
+        {
             result.availableMemory = status.ullAvailPhys;
             if (result.availableMemory < result.requiredMemory) {
                 result.why = "not enough free memory";
@@ -147,6 +153,7 @@ try {
 
     std::map<std::string, std::uint16_t> seat;
     std::map<std::string, std::size_t> unknown;
+    std::map<std::string, std::size_t> dropped;
     const auto seatOf = [&](structure::PaletteEntry&& entry) -> std::uint16_t {
         const std::string key = entry.key();
         const auto at = seat.find(key);
@@ -167,13 +174,18 @@ try {
             std::vector<std::pair<std::string, std::string>> properties;
             if (one && one->tag == nbt::Tag::Compound) {
                 if (const nbt::Value* const n = one->find("Name", nbt::Tag::String)) name = n->text;
-                if (const nbt::Value* const p = one->find("Properties", nbt::Tag::Compound)) {
-                    for (const auto& [key, value] : p->compound)
-                        if (value && value->tag == nbt::Tag::String) properties.emplace_back(key, value->text);
+                if (const nbt::Value* const p = one->find("Properties")) {
+                    if (p->tag != nbt::Tag::Compound) { result.why = "unreadable block properties"; return result; }
+                    for (const auto& [key, value] : p->compound) {
+                        if (!value || value->tag != nbt::Tag::String) { result.why = "unreadable block property"; return result; }
+                        properties.emplace_back(key, value->text);
+                    }
                 }
             }
+            if (name.empty()) { result.why = "unreadable block palette entry"; return result; }
             slot.air = isAir(name);
             javablocks::Converted converted = javablocks::toBedrock(name, properties);
+            for (const auto& property : converted.droppedPropertyNames) ++dropped[property];
             if (converted.known) {
                 slot.block = seatOf(std::move(converted.entry));
                 if (converted.waterlogged) {
@@ -237,13 +249,13 @@ try {
     out.blocks2 = std::move(water);
 
     if (!unknown.empty()) {
-        std::string note = "unknown Java blocks (" + std::to_string(unknownCells) + " cells):";
-        std::size_t shown = 0;
-        for (const auto& [name, count] : unknown) {
-            if (shown++ == 8) { note += " ..."; break; }
-            note += " " + name;
-        }
-        result.note = std::move(note);
+        result.note = "unknown Java blocks (" + std::to_string(unknownCells) + " cells; palette counts):";
+        for (const auto& [name, count] : unknown) result.note += " " + name + " x" + std::to_string(count);
+    }
+    if (!dropped.empty()) {
+        if (!result.note.empty()) result.note += "; ";
+        result.note += "dropped Java properties (palette counts):";
+        for (const auto& [name, count] : dropped) result.note += " " + name + " x" + std::to_string(count);
     }
     return result;
 }

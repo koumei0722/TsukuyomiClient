@@ -1,9 +1,21 @@
 #pragma once
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 namespace tsukuyomi::uiprobe {
+
+void watchPressedControl(const wchar_t* suffix, std::atomic<std::uintptr_t>* slot);
+bool controlNameEndsWith(std::uintptr_t control, const wchar_t* suffix);
+struct EditTextState {
+    std::uintptr_t box = 0;
+    std::uintptr_t elem = 0;
+    std::ptrdiff_t nameAt = 0;
+    unsigned long long missedAt = 0;
+};
+bool readEditText(std::uintptr_t box, std::string& out, EditTextState& state);
 
 void registerDefExtension(const char* space, const char* name, const std::string& frontJson,
                           const std::string& backJson);

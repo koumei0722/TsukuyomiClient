@@ -15,6 +15,9 @@ inline constexpr int kLayerCount = 6;
 
 inline constexpr int kPlayerLayer = 1;
 
+inline constexpr std::uint32_t kComponentType = 0x68B75D48;
+inline constexpr std::size_t kComponentSize = 0x5B8;
+
 inline constexpr ptrdiff_t kTypeOffset = 0x0;
 inline constexpr ptrdiff_t kValueOffset = 0x4;
 
@@ -37,6 +40,7 @@ std::byte* slotOf(std::byte* layered, int index);
 
 bool readBool(std::byte* layered, int index);
 bool setBool(std::byte* layered, int index, bool wanted);
+bool setBool(std::byte* layered, int index, bool wanted, bool* changed);
 
 bool readByte(const void* address, std::uint8_t& value);
 bool writeByte(void* address, std::uint8_t value);

@@ -1,7 +1,7 @@
 #pragma once
 #include "BotProtocol.h"
 #include "Possess.h"
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -29,9 +29,18 @@ struct Skin {
 std::string serialize(const Skin&);
 std::optional<Skin> read(protocol::Reader&);
 std::optional<Skin> readLegacy(protocol::Reader&);
-std::string playerSkinPacket(std::uint8_t sub, const possess::Uuid& uuid, const Skin&);
+struct PlayerListRow {
+    bool add = false;
+    possess::Uuid uuid{};
+    std::int64_t uniqueId = 0;
+    std::string name, xuid;
+    Skin skin;
+};
+std::optional<std::vector<PlayerListRow>> readPlayerList(protocol::Bytes body, std::size_t* skippedRows = nullptr);
 struct PlayerSkin { possess::Uuid uuid{}; Skin skin; std::string newName, oldName; };
 std::optional<PlayerSkin> readPlayerSkin(protocol::Bytes body);
-std::optional<Skin> fromClientData(const nlohmann::json& clientData);
+std::optional<Skin> fromClientData(const tsukuyomi::Json& clientData);
+std::string_view clientDataFailure();
+tsukuyomi::Json toClientData(const Skin&);
 Skin defaultSkin();
 }

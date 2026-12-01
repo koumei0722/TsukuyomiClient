@@ -21,8 +21,8 @@ public:
     void onScansReady() override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     bool onBuildBlock(void* gameMode, void* blockPos, unsigned char face, unsigned char extra,
                       bool simTick);
@@ -78,7 +78,6 @@ private:
     int m_useButton = -1;
     Hold m_hold;
     int m_budget = 0;
-    int m_maxPerTick = 0;
     std::atomic<unsigned long> m_gameThread{0};
     std::atomic<std::uint64_t> m_holdId{0};
     int m_holdLogs = 0;

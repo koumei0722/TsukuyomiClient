@@ -1,13 +1,13 @@
 #include "input/GameInput.h"
 
-#include <Windows.h>
+#include "game/LookPlacement.h"
 
 #include <atomic>
 
 namespace tsukuyomi::input {
 
 namespace {
-std::atomic<unsigned long long> g_sneakSeenMs{0};
+lookplace::InputStamp g_sneakSeen;
 std::atomic<std::uint64_t> g_sneakHoldUntilInput{0};
 std::atomic<std::uint64_t> g_sneakForcedSince{0};
 }
@@ -15,14 +15,13 @@ std::atomic<std::uint64_t> g_sneakForcedSince{0};
 void noteRawMoveBits(std::uint32_t bits)
 {
     if ((bits & kRawSneakBit) != 0) {
-        g_sneakSeenMs.store(GetTickCount64(), std::memory_order_release);
+        g_sneakSeen.mark();
     }
 }
 
-bool sneakHeldWithin(unsigned long long ms)
+bool sneakHeld()
 {
-    const unsigned long long at = g_sneakSeenMs.load(std::memory_order_acquire);
-    return at != 0 && GetTickCount64() - at <= ms;
+    return g_sneakSeen.within(kSneakHoldGraceInputs, kSneakHoldCapMs);
 }
 
 void holdSneakUntilInput(std::uint64_t inputs)

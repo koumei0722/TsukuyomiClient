@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "game/HolderTable.h"
+#include "game/ReplyWait.h"
 #include "game/ChatCommand.h"
-#include "game/ItemStackOps.h"
 #include "modules/Module.h"
 
 namespace tsukuyomi {
@@ -26,12 +26,13 @@ public:
 
     void onScansReady() override;
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onSetSelectedSlot(void* holder);
 
     void onPlayerViewUpdate();
+    std::string mainHandItemName() const;
 
     void noteDeliberateMove();
 
@@ -39,7 +40,9 @@ public:
     enum class PickResult { Selected, Pending, Missing, Unavailable, NoSlot };
     PickResult selectItem(const std::string& name, unsigned allowedSlots = 0x1FF);
     const void* heldStack() const;
-    bool itemMovePending() const { return m_externalSwap && m_outstanding.active; }
+    bool heldStackIdentity(const void* stack, std::int32_t& netId) const;
+    bool knownNotLocalPlayer(void* player) const;
+    bool itemMovePending() const;
     struct ClientInventory {
         std::byte* slots = nullptr;
         void* player = nullptr;
@@ -118,10 +121,11 @@ private:
     int countItem(const Inventory& inventory, void* item, std::uint16_t aux) const;
 
     int countUiItems(const Inventory& inventory, void* item, std::uint16_t aux) const;
+    mutable const wchar_t* m_countFailure = L"";
 
     int findSource(const Inventory& inventory, const SlotView& wanted, int keepSlot) const;
 
-    int applyRefill(Spot spot, int destSlot, int sourceSlot, bool durabilitySwap = false);
+    int applyRefill(Spot spot, int destSlot, int sourceSlot);
     int applyLegacyRefill(const Inventory& inventory, Spot spot, int destSlot, int sourceSlot);
 
     void checkDurability(const Inventory& inventory);
@@ -131,14 +135,6 @@ private:
     bool predictRefill(const Inventory& inventory, Spot spot, int destSlot, int sourceSlot);
 
     void notifyRefilled(void* container, int destSlot, int sourceSlot);
-
-    void serveOutstanding();
-
-    bool rollbackOutstanding();
-
-    bool outstandingStillValid() const;
-
-    void clearOutstanding();
 
     static constexpr int kSlotCount = 36;
     static constexpr int kHotbarSlots = 9;
@@ -155,8 +151,8 @@ private:
 
     static constexpr std::size_t kLocalPlayerVtableDisp = 3;
 
-    static constexpr ptrdiff_t kUiSlotsFirstOffset = 0xA58;
-    static constexpr ptrdiff_t kUiSlotsLastOffset = 0xA60;
+    static constexpr ptrdiff_t kUiSlotsFirstOffset = 0xA80;
+    static constexpr ptrdiff_t kUiSlotsLastOffset = 0xA88;
 
     static constexpr int kUiSlotLimit = 64;
 
@@ -209,8 +205,7 @@ private:
     HandState m_last[kSpotCount];
     mutable std::mutex m_excludedMutex;
     std::set<std::string> m_excluded;
-    chatcommand::Reply restockCommand(const std::vector<std::string>& args);
-    std::string mainHandItemName() const;
+    chatcommand::TextReply restockCommand(const std::vector<std::string>& args);
     Clock::time_point m_nextRefillAt[kSpotCount]{};
 
     Clock::time_point m_ignoreUntil[kSpotCount]{};
@@ -228,48 +223,31 @@ private:
 
         Clock::time_point at{};
         Clock::time_point giveUpAt{};
-
-        bool retry = false;
-        int attempts = 0;
-        bool waitContent = false;
-        std::uint32_t contentSerial = 0;
-        Clock::time_point contentDeadline{};
+        bool duringRefill = false;
     };
     Pending m_pending[kSpotCount];
 
-    struct Outstanding {
+    struct Refill {
         bool active = false;
-        bool hasBefore = false;
-        std::int32_t requestId = 0;
-        Spot spot = kSpotHand;
-        void* container = nullptr;
-        std::byte* source = nullptr;
-        int sourceSlot = -1;
         int destSlot = -1;
-        Clock::time_point giveUpAt{};
-        Pending retryAs;
-        std::uint32_t contentSerialAtSend = 0;
-        void* predItem = nullptr;
-        std::uint8_t predCount = 0;
-        bool durabilitySwap = false;
-        void* predSourceItem = nullptr;
-        std::uint8_t predSourceCount = 0;
-        std::int32_t predDestNet = 0;
-        std::int32_t predSourceNet = 0;
+        int sourceSlot = -1;
+        void* item = nullptr;
+        std::uint16_t aux = 0;
+        replywait::Mark quietSince{};
+        std::uint64_t contents = 0;
+        std::uint64_t contentFrame = 0;
+        bool stale = false;
     };
-    Outstanding m_outstanding;
-    bool m_externalSwap = false;
-
-    alignas(void*) std::byte m_before[ItemStackOps::kStackBytes]{};
-
-    static constexpr int kResponseWaitMs = 30000;
-
-    static constexpr int kRefusedRetryMs = 400;
-    static constexpr int kMaxRefusedRetries = 6;
-    static constexpr int kContentWaitMs = 20000;
-    static constexpr int kContentSettleMs = 1500;
-    static constexpr int kResultFailedToValidateSrcSlot = 49;
-    static constexpr int kResultFailedToValidateDstSlot = 50;
+    Refill m_refill[kSpotCount];
+    int m_refillRetries[kSpotCount]{};
+    int m_lastRefillSource[kSpotCount]{-1, -1};
+    replywait::Mark m_lastRefillMark[kSpotCount]{};
+    static constexpr int kRecentRefillMs = 5000;
+    std::uint64_t m_viewFrames = 0;
+    static constexpr int kServerQuietMs = 1000;
+    static constexpr int kConfirmFrames = 3;
+    static constexpr int kMaxRefillRetries = 2;
+    void updateRefills(const Inventory& inventory);
 
     static constexpr int kDefaultDurabilityThreshold = 10;
     static constexpr int kMinDurabilityThreshold = 1;
@@ -279,10 +257,8 @@ private:
     std::int32_t m_maxDamageSlot = 0;
     void* m_damageValue = nullptr;
     static constexpr int kDurabilityCooldownMs = 500;
-    static constexpr int kDurabilityRefusedMs = 2000;
     Clock::time_point m_nextDurabilityAt[kSpotCount]{};
     void* m_noReplacementItem[kSpotCount]{};
-    bool m_warnedNoSwapAction = false;
     bool m_warnedNoDurability = false;
 
     bool m_warnedNoRequest = false;

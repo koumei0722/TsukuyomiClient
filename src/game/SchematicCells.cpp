@@ -53,26 +53,6 @@ std::size_t CellPosHash::operator()(const CellPos& pos) const noexcept
     return hash;
 }
 
-std::vector<CellPos> regionChunks(const std::vector<Box>& boxes, std::size_t limit,
-                                  bool& truncated)
-{
-    std::vector<CellPos> out;
-    for (const Box& box : boxes) {
-        if (box.x0 >= box.x1 || box.y0 >= box.y1 || box.z0 >= box.z1) continue;
-        for (std::int32_t x = box.x0 >> 4; x <= ((box.x1 - 1) >> 4); ++x)
-            for (std::int32_t y = box.y0 >> 4; y <= ((box.y1 - 1) >> 4); ++y)
-                for (std::int32_t z = box.z0 >> 4; z <= ((box.z1 - 1) >> 4); ++z)
-                    out.push_back({x * 16, y * 16, z * 16});
-    }
-    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.x,a.y,a.z) < std::tie(b.x,b.y,b.z);
-    });
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    truncated = out.size() > limit;
-    if (truncated) out.resize(limit);
-    return out;
-}
-
 Loaded loadBlueprint(const std::filesystem::path& path)
 {
     auto got = structure::loadFile(path);
@@ -296,13 +276,30 @@ bool buildCells(const std::vector<Placement>& placements, CellSet& out,
             if (!source.copyCount) continue;
             source.box = copiesBox(source.baseBox,p.copies);
             for (const auto& entry : bp.palette) source.air.push_back(entry.name == kAirName ? 1 : 0);
-            bool unused = false;
-            const auto chunks = regionChunks({source.box}, (std::numeric_limits<std::size_t>::max)(), unused);
+            std::array<std::vector<int>, 3> axes;
+            const int low[]{source.baseBox.x0,source.baseBox.y0,source.baseBox.z0};
+            const int high[]{source.baseBox.x1,source.baseBox.y1,source.baseBox.z1};
+            for (int a = 0; a < 3; ++a) {
+                auto& axis = axes[a];
+                for (auto i = p.copies.first[a]; i <= p.copies.last[a]; ++i) {
+                    if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+                    const auto offset = i * p.copies.step[a];
+                    const auto start = (std::max)(static_cast<std::int64_t>(INT_MIN), low[a] + offset);
+                    const auto end = (std::min)(static_cast<std::int64_t>(INT_MAX), high[a] + offset);
+                    if (end <= start) continue;
+                    auto first = start >> 4;
+                    const auto last = (end - 1) >> 4;
+                    if (!axis.empty()) first = (std::max)(first, static_cast<std::int64_t>(axis.back()) + 1);
+                    for (auto c = first; c <= last; ++c) {
+                        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+                        axis.push_back(static_cast<int>(c));
+                    }
+                }
+            }
             const auto sourceIndex = static_cast<std::uint32_t>(out.sources.size());
-            for (const auto& chunk : chunks) {
+            for (int x : axes[0]) for (int y : axes[1]) for (int z : axes[2]) {
                 if (cancel && cancel->load(std::memory_order_relaxed)) return false;
-                const Box section = CellSet::chunkIntersection(source.box,chunk.x>>4,chunk.y>>4,chunk.z>>4);
-                if (copiesOverlapping(p.copies,source.baseBox,section).empty()) continue;
+                const CellPos chunk{x*16,y*16,z*16};
                 auto& candidates = out.sourcesByChunk[chunk];
                 for (const auto i : candidates)
                     if (nonempty(intersection(source.box,out.sources[i].box))) source.earlier.push_back(i);
@@ -316,9 +313,14 @@ bool buildCells(const std::vector<Placement>& placements, CellSet& out,
             out.sources.push_back(std::move(source));
         }
         out.region = unionBox(out.boxes);
-        bool truncated = false;
-        out.chunks = regionChunks(out.boxes, (std::numeric_limits<std::size_t>::max)(), truncated);
-        std::erase_if(out.chunks,[&](const auto& chunk) { return !out.sourcesByChunk.contains(chunk); });
+        out.chunks.reserve(out.sourcesByChunk.size());
+        for (const auto& entry : out.sourcesByChunk) {
+            if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+            out.chunks.push_back(entry.first);
+        }
+        std::sort(out.chunks.begin(), out.chunks.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.x,a.y,a.z) < std::tie(b.x,b.y,b.z);
+        });
         const bool grid = std::any_of(out.sources.begin(),out.sources.end(),[](const auto& source) { return source.copyCount > 1; });
         if (grid) {
             const bool overlaps = std::any_of(out.sources.begin(),out.sources.end(),[](const auto& source) {

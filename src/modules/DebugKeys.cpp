@@ -1,3 +1,7 @@
+#include "game/ChatCommand.h"
+#include <format>
+#include "game/ModTextDisplay.h"
+#include <atomic>
 #include "modules/DebugKeys.h"
 
 #include "config/Config.h"
@@ -80,9 +84,9 @@ bool pauseGameRaw(void* ci, GamePauseFn a, GamePauseFn b, bool pause)
     }
 }
 
-void debugMessage(std::string_view message)
+void debugMessage(const modtext::Text& message)
 {
-    clientchat::printLocal("§e§l[Debug]:§r " + std::string(message));
+    clientchat::printLocal("§e§l[Debug]:§r " + chatcommand::resolveLine(message));
 }
 
 bool putClipboardRaw(const std::string& utf8)
@@ -108,7 +112,9 @@ bool putClipboardRaw(const std::string& utf8)
         GlobalFree(memory);
         return false;
     }
-    if (!OpenClipboard(nullptr)) {
+    const HWND window = GetForegroundWindow();
+    DWORD process = 0;
+    if (!window || !GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId() || !OpenClipboard(window)) {
         GlobalFree(memory);
         return false;
     }
@@ -127,7 +133,12 @@ bool putClipboard(const std::string& utf8)
     }
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed)) {
-        log().warn(L"DebugKeys: clipboard write failed");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure130", L"DebugKeys: clipboard write failed", "DebugKeys: clipboard write failed");
+            }
+        } while (false);
     }
     return false;
 }
@@ -227,11 +238,16 @@ void warnTooltipOnce()
 {
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed)) {
-        log().warn(L"DebugKeys: advanced tooltip data could not be read or written");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.notice239", L"DebugKeys: advanced tooltip data could not be read or written", "DebugKeys: advanced tooltip data could not be read or written");
+            }
+        } while (false);
     }
 }
 
-std::vector<int> loadKey(const nlohmann::json& section, const char* name, int key)
+std::vector<int> loadKey(const tsukuyomi::Json& section, const char* name, int key)
 {
     std::vector<int> combo{VK_F3, key};
     if (const auto it = section.find(name); it != section.end() && it->is_array()) {
@@ -283,6 +299,10 @@ void DebugKeys::onScansReady()
     const std::byte* const profanity = scanner.address(Target::ProfanityFilterGetter);
     if (profanity != nullptr && memory::isReadable(profanity + 33, sizeof(m_profanityFilterId))) {
         std::memcpy(&m_profanityFilterId, profanity + 33, sizeof(m_profanityFilterId));
+    }
+    const std::byte* const smooth = scanner.address(Target::SmoothLightingGetter);
+    if (smooth != nullptr && memory::isReadable(smooth + 33, sizeof(m_smoothLightingId))) {
+        std::memcpy(&m_smoothLightingId, smooth + 33, sizeof(m_smoothLightingId));
     }
     m_viewPerspective = scanner.address(Target::ViewPerspective);
     m_clearMessages = scanner.address(Target::GuiDataClearMessages);
@@ -363,7 +383,7 @@ void DebugKeys::onUpdate()
 void DebugKeys::onPlayerViewUpdate()
 {
     const std::uint64_t viewNow = GetTickCount64();
-    if (m_lastViewAt != 0 && viewNow - m_lastViewAt > 1500) {
+    if (m_lastViewAt != 0 && GameData::instance().viewResumedAfter(GameData::kViewGoneFrames, 1500)) {
         m_pausedByKey.store(false, std::memory_order_release);
         m_hitBoxTrack.clear();
     }
@@ -386,7 +406,12 @@ void DebugKeys::onPlayerViewUpdate()
     if (m_perspectiveUnknownFrames == 300) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true)) {
-            log().warn(L"DebugKeys: the view perspective could not be read; your own hitbox is not drawn");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("DebugKeys.failure405", L"DebugKeys: the view perspective could not be read; your own hitbox is not drawn", "DebugKeys: the view perspective could not be read; your own hitbox is not drawn");
+                }
+            } while (false);
         }
     }
     if (!active()) {
@@ -408,24 +433,30 @@ void DebugKeys::onPlayerViewUpdate()
     const unsigned actions = m_actions.exchange(0, std::memory_order_acq_rel);
     if ((actions & kVersion) != 0) dumpVersion();
     if ((actions & kPause) != 0) togglePause();
-    if ((actions & kReload) != 0) debugMessage("Reloading UI definitions");
+    if ((actions & kReload) != 0) debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.reloadingUiDefinitions", "Reloading UI definitions"});
     if ((actions & kChunks) != 0) reloadChunks();
     if ((actions & kAdvanced) != 0) {
         const bool shown = !m_advancedShown.load(std::memory_order_relaxed);
         m_advancedShown.store(shown, std::memory_order_release);
-        debugMessage(shown ? "Advanced tooltips: shown" : "Advanced tooltips: hidden");
+        debugMessage(shown ? modtext::Text{"tsukuyomi.chat.debugKeys.advancedTooltipsShown",
+            "Advanced tooltips: shown"} : modtext::Text{"tsukuyomi.chat.debugKeys.advancedTooltipsHidden",
+            "Advanced tooltips: hidden"});
         uiprobe::markSettingsDirty();
     }
     if ((actions & kHitbox) != 0) {
         const bool shown = !m_hitboxesShown.load(std::memory_order_relaxed);
         m_hitboxesShown.store(shown, std::memory_order_release);
-        debugMessage(shown ? "Hitboxes: shown" : "Hitboxes: hidden");
+        debugMessage(shown ? modtext::Text{"tsukuyomi.chat.debugKeys.hitboxesShown",
+            "Hitboxes: shown"} : modtext::Text{"tsukuyomi.chat.debugKeys.hitboxesHidden",
+            "Hitboxes: hidden"});
         uiprobe::markSettingsDirty();
     }
     if ((actions & kChunkBorder) != 0) {
         const bool shown = !m_chunkBordersShown.load(std::memory_order_relaxed);
         m_chunkBordersShown.store(shown, std::memory_order_release);
-        debugMessage(shown ? "Chunk borders: shown" : "Chunk borders: hidden");
+        debugMessage(shown ? modtext::Text{"tsukuyomi.chat.debugKeys.chunkBordersShown",
+            "Chunk borders: shown"} : modtext::Text{"tsukuyomi.chat.debugKeys.chunkBordersHidden",
+            "Chunk borders: hidden"});
         uiprobe::markSettingsDirty();
     }
     if ((actions & kClearChat) != 0) clearChat();
@@ -514,16 +545,31 @@ void DebugKeys::clearChat()
 {
     void* ci = hooks::gameClientInstance();
     if (ci == nullptr || m_guiDataField == 0 || m_clearMessages == nullptr
-        || !memory::isReadable(static_cast<std::byte*>(ci) + m_guiDataField, sizeof(void*))) return;
+        || !memory::isReadable(static_cast<std::byte*>(ci) + m_guiDataField, sizeof(void*))) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugKeys.clearChat", L"DebugKeys: clear chat stopped because the chat function or GuiData could not be read.", "DebugKeys: clear chat stopped because the chat function or GuiData could not be read.");
+            }
+        } while (false); return; }
     if (!clearChatRaw(ci, m_guiDataField, reinterpret_cast<ClearMessagesFn>(m_clearMessages))) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"DebugKeys: GuiData::clearMessages failed");
+        if (!warned.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure547", L"DebugKeys: GuiData::clearMessages failed", "DebugKeys: GuiData::clearMessages failed");
+            }
+        } while (false);
         return;
     }
     bool changed = false;
     if (m_profanityFilterId == 0 || !flipOptionAndBack(m_profanityFilterId, changed)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"DebugKeys: could not refresh the HUD chat (profanity filter option)");
+        if (!warned.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure556", L"DebugKeys: could not refresh the HUD chat (profanity filter option)", "DebugKeys: could not refresh the HUD chat (profanity filter option)");
+            }
+        } while (false);
     }
 }
 
@@ -531,13 +577,23 @@ void DebugKeys::setGamePaused(bool wanted)
 {
     void* ci = hooks::gameClientInstance();
     if (ci == nullptr || m_pauseGameA == nullptr || m_pauseGameB == nullptr
-        || !memory::isReadable(static_cast<std::byte*>(ci) + 8, sizeof(void*))) return;
+        || !memory::isReadable(static_cast<std::byte*>(ci) + 8, sizeof(void*))) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugKeys.pause", L"DebugKeys: pausing stopped because the game pause functions or client could not be read.", "DebugKeys: pausing stopped because the game pause functions or client could not be read.");
+            }
+        } while (false); return; }
     if (pauseGameRaw(ci, reinterpret_cast<GamePauseFn>(m_pauseGameA),
                      reinterpret_cast<GamePauseFn>(m_pauseGameB), wanted)) {
         m_pausedByKey.store(wanted, std::memory_order_release);
     } else {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"DebugKeys: pause model control is unavailable");
+        if (!warned.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure570", L"DebugKeys: pause model control is unavailable", "DebugKeys: pause model control is unavailable");
+            }
+        } while (false);
     }
 }
 
@@ -545,8 +601,13 @@ void DebugKeys::pauseWithScreen()
 {
     if (writes::blocked("DebugScreen:gameModeWheel") || !gamemodewheel::open(gamemodewheel::Purpose::Pause)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"DebugKeys: F3+Esc could not open its screen; the game is not paused");
-        debugMessage("Could not pause the game");
+        if (!warned.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure579", L"DebugKeys: F3+Esc could not open its screen; the game is not paused", "DebugKeys: F3+Esc could not open its screen; the game is not paused");
+            }
+        } while (false);
+        debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.couldNotPauseGame", "Could not pause the game"});
         return;
     }
     m_pauseWheelClosed.store(false, std::memory_order_release);
@@ -561,7 +622,12 @@ void DebugKeys::changeMode(int mode)
     bool handled = false;
     if (!gamecommand::run(text, handled)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"DebugKeys: could not run the game mode command");
+        if (!warned.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure595", L"DebugKeys: could not run the game mode command", "DebugKeys: could not run the game mode command");
+            }
+        } while (false);
     }
 }
 
@@ -592,22 +658,32 @@ void DebugKeys::onItemHoverText(const void* stack, void* out)
     std::int32_t color = 0;
     const std::int32_t dye = containerui::nbtInt(stack, "customColor", color)
                                  ? static_cast<std::int32_t>(static_cast<std::uint32_t>(color) & 0xFFFFFFu) : -1;
-    original += advancedtooltip::suffix(id, max, damage, dye, containerui::nbtTagCount(stack));
+    original += advancedtooltip::suffix(id, max, damage, dye, containerui::nbtTagCount(stack), &modtext::display);
     if (!gamestring::assign(out, original)) warnTooltipOnce();
 }
 
 void DebugKeys::copyLocation()
 {
     debugworld::Sample world{};
-    if (!debugworld::read(world) || !world.hasDimension) return;
+    if (!debugworld::read(world) || !world.hasDimension) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("DebugKeys.copyLocation", L"DebugKeys: copying location stopped because the dimension could not be read.", "DebugKeys: copying location stopped because the dimension could not be read.");
+        }
+    } while (false); return; }
     GameData& game = GameData::instance();
     float x = 0.0f, y = 0.0f, z = 0.0f;
-    if (!game.playerBoxFeet(x, y, z) || !game.hasPlayerView()) return;
+    if (!game.playerBoxFeet(x, y, z) || !game.hasPlayerView()) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("DebugKeys.copyPosition", L"DebugKeys: copying location stopped because the player position or view could not be read.", "DebugKeys: copying location stopped because the player position or view could not be read.");
+        }
+    } while (false); return; }
     const PlayerView view = game.playerView();
     const std::string command = debugkeys::locationCommand(world.dimensionId, x, y, z,
                                                              view.yaw, view.pitch);
     if (!command.empty() && putClipboard(command)) {
-        debugMessage("Copied location to clipboard");
+        debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.copiedLocationClipboard", "Copied location to clipboard"});
     }
 }
 
@@ -615,50 +691,77 @@ void DebugKeys::dumpVersion()
 {
     dbgtext::Sample sample{};
     DebugScreen::instance().fillVersionInfo(sample);
-    debugMessage("Client version info:");
-    if (sample.gameVersion.available) debugMessage("Minecraft: " + std::string(sample.gameVersion.value));
+    debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.clientVersionInfo", "Client version info:"});
+    if (sample.gameVersion.available) debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.minecraft",
+        "Minecraft: %s", {std::string(sample.gameVersion.value)}});
     if (sample.modName.available && sample.launchedVersion.available) {
-        debugMessage(std::string(sample.modName.value) + ": " + sample.launchedVersion.value);
+        debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.details",
+            "%s: %s", {std::string(sample.modName.value), std::string(sample.launchedVersion.value)}});
     }
-    if (sample.serverBrand.available) debugMessage("Server: " + std::string(sample.serverBrand.value));
+    if (sample.serverBrand.available) debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.server",
+        "Server: %s", {std::string(sample.serverBrand.value)}});
 }
 
 void DebugKeys::copyData()
 {
     debugworld::Sample world{};
-    if (!debugworld::read(world)) return;
+    if (!debugworld::read(world)) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("DebugKeys.copyData", L"DebugKeys: copying block or entity data stopped because the world could not be read.", "DebugKeys: copying block or entity data stopped because the world could not be read.");
+        }
+    } while (false); return; }
     std::string command;
-    const char* message = nullptr;
+    modtext::Text message;
     if (world.hasTarget) {
         std::array<std::string_view, debugworld::kMaxStates> states{};
         const int count = std::clamp(world.targetStateCount, 0, debugworld::kMaxStates);
         for (int i = 0; i < count; ++i) states[i] = world.targetStates[i];
         command = debugkeys::setblockCommand(world.targetX, world.targetY, world.targetZ,
                                              world.targetName, std::span(states.data(), count));
-        message = "Copied client-side block data to clipboard";
+        message = {"tsukuyomi.chat.debugKeys.copiedBlock", "Copied client-side block data to clipboard"};
     } else if (world.hasEntityTarget && world.hasEntityHit) {
         command = debugkeys::summonCommand(world.entityName, world.entityHitX, world.entityHitY,
                                            world.entityHitZ);
-        message = "Copied client-side entity data to clipboard";
+        message = {"tsukuyomi.chat.debugKeys.copiedEntity", "Copied client-side entity data to clipboard"};
     }
-    if (!command.empty() && putClipboard(command)) debugMessage(message);
+    if (!command.empty()) {
+        if (putClipboard(command)) debugMessage(message);
+        else { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugKeys.clipboard", L"DebugKeys: copying data stopped because the clipboard could not be written.", "DebugKeys: copying data stopped because the clipboard could not be written.");
+            }
+        } while (false); }
+    }
 }
 
 void DebugKeys::togglePause()
 {
     if (m_clientOptionsSlot == 0 || m_optionLookupSlot == 0 || m_pauseOptionId == 0
-        || m_boolOptionSet == nullptr) return;
+        || m_boolOptionSet == nullptr) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("DebugKeys.pauseOption", L"DebugKeys: the pause option could not be changed because its fields are unavailable.", "DebugKeys: the pause option could not be changed because its fields are unavailable.");
+            }
+        } while (false); return; }
     void* options = nullptr;
     bool before = false, after = false;
     if (!setBoolOptionRaw(hooks::gameClientInstance(), m_clientOptionsSlot, m_optionLookupSlot,
-                          m_pauseOptionId, m_boolOptionSet, -1, options, before, after)) return;
+                          m_pauseOptionId, m_boolOptionSet, -1, options, before, after)) { do {
+                              static std::atomic_bool nbFixedTold{false};
+                              if (!nbFixedTold.exchange(true)) {
+                                  notice::failOnce("DebugKeys.pauseOptionWrite", L"DebugKeys: the pause option could not be changed because its game setter failed.", "DebugKeys: the pause option could not be changed because its game setter failed.");
+                              }
+                          } while (false); return; }
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed)) {
         log().info(L"DebugKeys: pause option Options={} read={} wrote={}", options, before, after);
     }
     if (before != after) {
-        debugMessage(after ? "Pause menu on focus lost: enabled"
-                           : "Pause menu on focus lost: disabled");
+        debugMessage(after ? modtext::Text{"tsukuyomi.chat.debugKeys.pauseMenuFocusLostEnabled",
+            "Pause menu on focus lost: enabled"} : modtext::Text{"tsukuyomi.chat.debugKeys.pauseMenuFocusLostDisabled",
+            "Pause menu on focus lost: disabled"});
     }
 }
 
@@ -675,10 +778,15 @@ void DebugKeys::reloadChunks()
         return;
     }
     if (!chunkresend::start()) {
-        log().warn(L"DebugKeys: F3+A could not reach the player or the client's chunks; nothing was asked");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.failure715", L"DebugKeys: F3+A could not reach the player or the client's chunks; nothing was asked", "DebugKeys: F3+A could not reach the player or the client's chunks; nothing was asked");
+            }
+        } while (false);
         return;
     }
-    debugMessage("Reloading all chunks");
+    debugMessage(modtext::Text{"tsukuyomi.chat.debugKeys.reloadingAllChunks", "Reloading all chunks"});
 }
 
 bool DebugKeys::flipOptionAndBack(std::int32_t optionId, bool& changed)
@@ -700,6 +808,13 @@ bool DebugKeys::flipOptionAndBack(std::int32_t optionId, bool& changed)
     return back && restored == original;
 }
 
+bool DebugKeys::rebuildChunkMeshes(bool& changed)
+{
+    changed = false;
+    if (m_smoothLightingId == 0) return false;
+    return flipOptionAndBack(m_smoothLightingId, changed);
+}
+
 void DebugKeys::onEnabledChanged(bool on)
 {
     applyReloadKey();
@@ -716,7 +831,12 @@ void DebugKeys::shutdown()
     if (m_pausedByKey.load(std::memory_order_acquire)) {
         m_actions.fetch_or(kGamePause, std::memory_order_release);
         for (int i = 0; i < 50 && m_pausedByKey.load(std::memory_order_acquire); ++i) Sleep(10);
-        if (m_pausedByKey.load(std::memory_order_acquire)) log().warn(L"DebugKeys: game is still paused at unload");
+        if (m_pausedByKey.load(std::memory_order_acquire)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("DebugKeys.notice766", L"DebugKeys: game is still paused at unload", "DebugKeys: game is still paused at unload");
+            }
+        } while (false);
     }
     worldmesh::setDebugLines(worldmesh::LineSource::DebugKeys, {});
     m_selectedMode.store(-1, std::memory_order_relaxed);
@@ -725,7 +845,7 @@ void DebugKeys::shutdown()
     m_samplePending.store(0, std::memory_order_relaxed);
 }
 
-void DebugKeys::loadKeys(const nlohmann::json& section)
+void DebugKeys::loadKeys(const tsukuyomi::Json& section)
 {
     m_locationKey.set(loadKey(section, "locationKeys", 'C'));
     m_versionKey.set(loadKey(section, "versionKeys", 'V'));
@@ -750,7 +870,7 @@ void DebugKeys::loadKeys(const nlohmann::json& section)
     m_chunkBordersShown.store(readFlag("showChunkBorders"), std::memory_order_release);
 }
 
-void DebugKeys::saveKeys(nlohmann::json& section) const
+void DebugKeys::saveKeys(tsukuyomi::Json& section) const
 {
     section["locationKeys"] = m_locationKey.combo();
     section["versionKeys"] = m_versionKey.combo();

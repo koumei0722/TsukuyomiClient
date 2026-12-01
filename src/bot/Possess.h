@@ -20,14 +20,11 @@ struct Ids {
     bool uuids = false;
 };
 
-std::optional<std::string> rewrite(std::string_view packet, const Ids& ids, std::uint8_t recipient, std::uint8_t sender,
-                                   std::int64_t tickDelta);
-
 struct AuthInputHead { float pitch = 0, yaw = 0; protocol::Vec3 position; std::uint64_t tick = 0; };
 std::optional<AuthInputHead> readAuthInputHead(protocol::Bytes body);
 
 struct StartGameHead { std::int64_t uniqueId = 0; std::uint64_t runtimeId = 0; std::int32_t gameMode = 0; protocol::Vec3 position; float pitch = 0, yaw = 0;
-                       std::optional<std::int32_t> dimension; };
+                       std::optional<std::int32_t> dimension; std::uint64_t seed = 0; };
 std::optional<StartGameHead> readStartGameHead(protocol::Bytes body);
 
 class StateKeeper {
@@ -46,6 +43,8 @@ private:
         std::uint64_t runtimeId = 0;
         std::uint16_t spawnId = 0;
         std::string spawn;
+        Uuid uuid{};
+        std::string name;
     };
     std::uint64_t selfRuntime_ = 0;
     std::map<std::int64_t, Entity> entities_;

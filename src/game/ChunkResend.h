@@ -21,4 +21,8 @@ struct PendingChunk {
 };
 bool askPending(PendingChunk* chunks, std::size_t count, int budget);
 
+bool askColumn(void* chunk, std::int32_t chunkX, std::int32_t chunkZ);
+
+bool reopenSubChunk(std::uint8_t* sub);
+
 }

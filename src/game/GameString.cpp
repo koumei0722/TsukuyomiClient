@@ -13,6 +13,7 @@ namespace tsukuyomi::gamestring {
 namespace {
 
 using AllocFn = void*(__fastcall*)(void* allocator, std::size_t size);
+constexpr std::uint64_t kMaxWriteCap = std::uint64_t{64} << 20;
 void** g_allocatorAt = nullptr;
 DeleteFn g_gameDelete = nullptr;
 
@@ -65,12 +66,21 @@ bool available()
 
 bool read(void* str, std::string& text)
 {
+    return readUpTo(str, text, 0x100000);
+}
+
+bool readUpTo(void* str, std::string& text, std::uint64_t maxCap, std::uint64_t* sizeOut, std::uint64_t* capOut)
+{
+    if (sizeOut) *sizeOut = 0;
+    if (capOut) *capOut = 0;
     if (str == nullptr) return false;
     auto* const s = static_cast<std::byte*>(str);
     std::uint64_t size = 0;
     std::uint64_t cap = 0;
-    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8)
-        || size > cap || cap > 0x100000) return false;
+    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8)) return false;
+    if (sizeOut) *sizeOut = size;
+    if (capOut) *capOut = cap;
+    if (size > cap || cap > maxCap) return false;
     const char* data = reinterpret_cast<const char*>(s);
     if (cap >= 16 && !readGuarded(s, &data, 8)) return false;
     if (data == nullptr) return false;
@@ -80,11 +90,11 @@ bool read(void* str, std::string& text)
 
 bool assign(void* str, std::string_view text)
 {
-    if (str == nullptr || !available()) return false;
+    if (str == nullptr || !available() || text.size() > kMaxWriteCap || !memory::isWritable(str, 32)) return false;
     auto* const s = static_cast<std::byte*>(str);
     std::uint64_t size = 0;
     std::uint64_t cap = 0;
-    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8) || size > cap || cap > 0x100000) {
+    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8) || size > cap || cap > kMaxWriteCap) {
         return false;
     }
     const std::size_t n = text.size();
@@ -103,28 +113,19 @@ bool assign(void* str, std::string_view text)
         return true;
     }
     const std::uint64_t newCap = std::max<std::uint64_t>(static_cast<std::uint64_t>(n) | 0xF, 0x16);
-    if (newCap + 1 >= 0x1000) {
-        return false;
-    }
-    char* const fresh = static_cast<char*>(allocGameGuarded(newCap + 1));
-    if (fresh == nullptr) {
-        return false;
+    if (newCap > kMaxWriteCap) return false;
+    const bool large = newCap + 1 >= 0x1000;
+    const auto allocated = static_cast<std::size_t>(newCap + 1 + (large ? 0x27 : 0));
+    void* const raw = allocGameGuarded(allocated);
+    if (!raw) return false;
+    char* fresh = static_cast<char*>(raw);
+    if (large) {
+        fresh = reinterpret_cast<char*>((reinterpret_cast<std::uintptr_t>(raw) + 0x27) & ~std::uintptr_t{0x1f});
+        std::memcpy(fresh - 8, &raw, 8);
     }
     std::memcpy(fresh, text.data(), n);
     fresh[n] = 0;
-    if (cap >= 16) {
-        void* old = nullptr;
-        if (readGuarded(s, &old, 8) && old != nullptr) {
-            if (cap + 1 < 0x1000) {
-                deleteGameGuarded(old, cap + 1);
-            } else {
-                void* real = nullptr;
-                if (readGuarded(static_cast<std::byte*>(old) - 8, &real, 8) && real != nullptr) {
-                    deleteGameGuarded(real, cap + 1 + 0x27);
-                }
-            }
-        }
-    }
+    if (!release(str)) { deleteGameGuarded(raw, allocated); return false; }
     void* const freshPtr = fresh;
     const std::uint64_t newSize = n;
     std::memcpy(s, &freshPtr, 8);
@@ -139,7 +140,7 @@ bool release(void* str)
     auto* const s = static_cast<std::byte*>(str);
     std::uint64_t size = 0;
     std::uint64_t cap = 0;
-    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8) || size > cap || cap > 0x100000) {
+    if (!readGuarded(s + 0x10, &size, 8) || !readGuarded(s + 0x18, &cap, 8) || size > cap || cap > kMaxWriteCap) {
         return false;
     }
     if (cap >= 16) {

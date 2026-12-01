@@ -137,14 +137,14 @@ const void* transformedBlock(const void* block, int quarters, int mirror, bool* 
     }
     const Scanner& scanner = Scanner::instance();
     if (!scanner.found(Target::BlockTransform)) {
-        return block;
+        return nullptr;
     }
     if (!memory::isReadable(block, 0x128)) {
-        return block;
+        return nullptr;
     }
     const void* const legacy = readPointer(block, 0x68);
     if (legacy == nullptr || !memory::isReadable(legacy, 0x330)) {
-        return block;
+        return nullptr;
     }
     const auto fn = reinterpret_cast<TransformBlockFn>(scanner.address(Target::BlockTransform));
     bool faulted = false;
@@ -157,15 +157,39 @@ const void* transformedBlock(const void* block, int quarters, int mirror, bool* 
                        reinterpret_cast<std::uintptr_t>(block),
                        turn * 90);
         }
-        return block;
+        return nullptr;
     }
     if (turned == nullptr || !memory::isReadable(turned, 0x70)) {
-        return block;
+        return nullptr;
     }
     if (ok != nullptr) {
         *ok = true;
     }
     return turned;
+}
+
+bool allStates(std::vector<const void*>& out)
+{
+    constexpr std::ptrdiff_t kLegacyStates = 0x228;
+    Table table;
+    if (!resolve({}, table)) {
+        return false;
+    }
+    for (const auto& [name, block] : table) {
+        const void* const legacy = readPointer(block, kBlockLegacyAt);
+        const auto* const begin = static_cast<const void* const*>(readPointer(legacy, kLegacyStates));
+        const auto* const end = static_cast<const void* const*>(readPointer(legacy, kLegacyStates + 8));
+        if (begin == nullptr || end == nullptr || end < begin || end - begin > 65536) {
+            continue;
+        }
+        for (const auto* at = begin; at != end; ++at) {
+            const void* state = nullptr;
+            if (safeCopy(&state, at, sizeof(state)) && state != nullptr) {
+                out.push_back(state);
+            }
+        }
+    }
+    return true;
 }
 
 std::size_t lastEntryCount()
@@ -179,7 +203,12 @@ bool resolve(const std::vector<std::string>& wanted, Table& out)
 
     const void* const global = tableGlobal();
     if (global == nullptr) {
-        log().warn(L"BlockRegistry: the block table signature did not match");
+        do {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BlockRegistry.failure261", L"BlockRegistry: the block table signature did not match", "BlockRegistry: the block table signature did not match");
+            }
+        } while (false);
         return false;
     }
 
@@ -188,11 +217,21 @@ bool resolve(const std::vector<std::string>& wanted, Table& out)
     if (!safeCopy(&head, global, sizeof(head))
         || !safeCopy(&declared, reinterpret_cast<const std::uint8_t*>(global) + 8,
                      sizeof(declared))) {
-        log().warn(L"BlockRegistry: could not read the block table");
+        do {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BlockRegistry.failure270", L"BlockRegistry: could not read the block table", "BlockRegistry: could not read the block table");
+            }
+        } while (false);
         return false;
     }
     if (head == nullptr || declared < kMinEntries || declared > kMaxEntries) {
-        log().warn(L"BlockRegistry: the block table looks wrong ({} entries)", declared);
+        do {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BlockRegistry.failure275", std::format(L"BlockRegistry: the block table looks wrong ({} entries)", declared), "BlockRegistry: the block table looks wrong");
+            }
+        } while (false);
         return false;
     }
 
@@ -280,6 +319,32 @@ struct StateSlot {
 
 using StateValueNameFn = void*(__fastcall*)(const void*, void*, unsigned int);
 
+nbt::Tag tagKind(const void* tag)
+{
+    const void* tagVtable = nullptr;
+    const void* getId = nullptr;
+    std::uint8_t code[3] = {};
+    if (tag == nullptr || !safeCopy(&tagVtable, tag, sizeof(tagVtable)) || tagVtable == nullptr
+        || !safeCopy(&getId, static_cast<const std::uint8_t*>(tagVtable) + 0x28, sizeof(getId)) || getId == nullptr
+        || !safeCopy(code, getId, sizeof(code)) || code[0] != 0xB0 || code[2] != 0xC3) {
+        return nbt::Tag::End;
+    }
+    switch (code[1]) {
+    case 1: return nbt::Tag::Byte;
+    case 3: return nbt::Tag::Int;
+    case 8: return nbt::Tag::String;
+    default: return nbt::Tag::End;
+    }
+}
+
+bool callStateValue(StateValueNameFn fn, const void* desc, std::uint8_t* holder, unsigned int value)
+{
+    __try {
+        fn(desc, holder, value);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 bool stateValueName(const void* desc, unsigned int value, std::string& out)
 {
     out.clear();
@@ -297,11 +362,15 @@ bool stateValueName(const void* desc, unsigned int value, std::string& out)
         return false;
     }
     alignas(8) std::uint8_t holder[0x20] = {};
-    fn(desc, holder, value);
+    if (!callStateValue(fn, desc, holder, value)) return false;
 
     const void* tag = nullptr;
     std::memcpy(&tag, holder, sizeof(tag));
     if (tag == nullptr || !memory::isReadable(tag, 0x28)) {
+        return false;
+    }
+    const nbt::Tag kind = tagKind(tag);
+    if (kind != nbt::Tag::String) {
         return false;
     }
     return readStdString(static_cast<const std::uint8_t*>(tag) + 0x08, out);
@@ -319,23 +388,10 @@ nbt::Tag stateValueTagType(const void* desc, unsigned int value)
         return nbt::Tag::End;
     }
     alignas(8) std::uint8_t holder[0x20] = {};
-    fn(desc, holder, value);
+    if (!callStateValue(fn, desc, holder, value)) return nbt::Tag::End;
     const void* tag = nullptr;
     std::memcpy(&tag, holder, sizeof(tag));
-    const void* tagVtable = nullptr;
-    const void* getId = nullptr;
-    std::uint8_t code[3] = {};
-    if (tag == nullptr || !safeCopy(&tagVtable, tag, sizeof(tagVtable)) || tagVtable == nullptr
-        || !safeCopy(&getId, static_cast<const std::uint8_t*>(tagVtable) + 0x28, sizeof(getId)) || getId == nullptr
-        || !safeCopy(code, getId, sizeof(code)) || code[0] != 0xB0 || code[2] != 0xC3) {
-        return nbt::Tag::End;
-    }
-    switch (code[1]) {
-    case 1: return nbt::Tag::Byte;
-    case 3: return nbt::Tag::Int;
-    case 8: return nbt::Tag::String;
-    default: return nbt::Tag::End;
-    }
+    return tagKind(tag);
 }
 
 std::vector<std::string> readStateValueNames(const void* desc, std::uint32_t count)
@@ -393,9 +449,11 @@ std::vector<StateSlot> readStateSlots(const void* legacy, bool* complete = nullp
                 slot.desc = desc;
             }
             if (!slot.name.empty() && slot.values > 0 && slot.mask != 0) {
-                slot.names = readStateValueNames(slot.desc, slot.values);
                 slot.tag = stateValueTagType(slot.desc, 0);
-                if (!slot.names.empty() && slot.tag != nbt::Tag::String) slot.tag = nbt::Tag::End;
+                if (slot.tag == nbt::Tag::String) {
+                    slot.names = readStateValueNames(slot.desc, slot.values);
+                    if (slot.names.size() != slot.values) valid = false;
+                } else if (slot.tag == nbt::Tag::End) valid = false;
                 out.push_back(std::move(slot));
             } else valid=false;
         }
@@ -406,26 +464,6 @@ std::vector<StateSlot> readStateSlots(const void* legacy, bool* complete = nullp
     return out;
 }
 
-}
-
-std::string stateNamesOf(const void* block)
-{
-    if (block == nullptr || !memory::isReadable(block, 0x128)) {
-        return {};
-    }
-    const void* const legacy = readPointer(block, 0x68);
-    if (legacy == nullptr || !memory::isReadable(legacy, 0x248)) {
-        return {};
-    }
-    std::string out;
-    for (const StateSlot& one : readStateSlots(legacy)) {
-        if (out.size() > 400) {
-            out += "...";
-            break;
-        }
-        out += one.name + "(" + std::to_string(one.values) + ") ";
-    }
-    return out;
 }
 
 namespace {
@@ -439,7 +477,6 @@ struct CachedStateSlots {
     bool complete=false;
 };
 std::unordered_map<const void*, CachedStateSlots> g_legacySlots;
-std::vector<const void*> g_forgottenLegacies;
 
 const CachedStateSlots& cachedStateSlots(const void* legacy)
 {
@@ -473,15 +510,6 @@ bool nameOfBlock(const void* block, char* out, std::size_t cap)
             }
         }
         g_legacyNamesReady = true;
-        if (!g_forgottenLegacies.empty()) {
-            std::size_t same = 0;
-            for (const void* key : g_forgottenLegacies) same += g_legacyNames.count(key);
-            static unsigned said = 0;
-            if (said++ < 4)
-                log().info(L"Blocks: rebuilt the block name table for the new world ({} kinds, {} of {} old BlockLegacy addresses are still there)",
-                           g_legacyNames.size(), same, g_forgottenLegacies.size());
-            g_forgottenLegacies.clear();
-        }
     }
     const auto found = g_legacyNames.find(legacy);
     if (found == g_legacyNames.end()) {
@@ -495,10 +523,6 @@ void forgetWorldLookups()
 {
     {
         std::lock_guard<std::mutex> lock(g_blockLookupMutex);
-        if (g_legacyNamesReady) {
-            g_forgottenLegacies.clear();
-            for (const auto& [key, name] : g_legacyNames) g_forgottenLegacies.push_back(key);
-        }
         g_legacyNames.clear();
         g_legacyNamesReady = false;
         g_legacySlots.clear();
@@ -521,17 +545,22 @@ int statesOfBlock(const void* block, char out[][kStateTextBytes], int maxStates)
     }
     std::lock_guard<std::mutex> lock(g_blockLookupMutex);
     const auto& slots=cachedStateSlots(legacy);
+    if (!slots.complete) return 0;
     int rows = 0;
     for (const StateSlot& slot : slots.slots) {
         if (rows >= maxStates) {
             break;
         }
         const std::uint32_t value = slot.mask != 0 ? ((index & slot.mask) >> slot.shift) : 0;
+        if (value >= slot.values) return 0;
         if (!slot.names.empty() && value < slot.names.size()) {
             std::snprintf(out[rows], kStateTextBytes, "%s: %s", slot.name.c_str(),
                           slot.names[value].c_str());
         } else {
-            std::snprintf(out[rows], kStateTextBytes, "%s: %u", slot.name.c_str(), value);
+            if (slot.tag != nbt::Tag::Byte && slot.tag != nbt::Tag::Int) return 0;
+            if (slot.tag == nbt::Tag::Byte && slot.values == 2)
+                std::snprintf(out[rows], kStateTextBytes, "%s: %s", slot.name.c_str(), value ? "true" : "false");
+            else std::snprintf(out[rows], kStateTextBytes, "%s: %u", slot.name.c_str(), value);
         }
         ++rows;
     }
@@ -691,33 +720,35 @@ const void* stateVariant(const void* block, const std::vector<WantedState>& want
                          std::size_t* missing)
 {
     if (missing != nullptr) {
-        *missing = 0;
+        *missing = want.size();
     }
-    if (block == nullptr || want.empty() || !memory::isReadable(block, 0x128)) {
-        return block;
-    }
+    if (block == nullptr || !memory::isReadable(block, 0x128)) return nullptr;
+    if (want.empty()) { if (missing) *missing = 0; return block; }
     const void* const legacy = readPointer(block, 0x68);
     if (legacy == nullptr || !memory::isReadable(legacy, 0x248)) {
-        return block;
+        return nullptr;
     }
-    const std::vector<StateSlot> slots = readStateSlots(legacy);
+    bool complete = false;
+    const std::vector<StateSlot> slots = readStateSlots(legacy, &complete);
+    if (!complete) return nullptr;
     if (slots.empty()) {
         if (missing != nullptr) {
             *missing = want.size();
         }
-        return block;
+        return nullptr;
     }
 
     std::uint16_t index = 0;
     if (!safeCopy(&index, static_cast<const std::uint8_t*>(block) + 0x120, sizeof(index))) {
-        return block;
+        return nullptr;
     }
 
     std::size_t unresolved = 0;
     for (const WantedState& one : want) {
         const auto found = std::find_if(slots.begin(), slots.end(),
                                         [&](const StateSlot& s) { return s.name == one.name; });
-        if (found == slots.end()) {
+        if (found == slots.end()
+            || (one.isText ? found->tag != nbt::Tag::String : (found->tag != nbt::Tag::Byte && found->tag != nbt::Tag::Int))) {
             ++unresolved;
             continue;
         }
@@ -745,28 +776,29 @@ const void* stateVariant(const void* block, const std::vector<WantedState>& want
         *missing = unresolved;
     }
 
+    if (unresolved != 0) return nullptr;
     const void* const begin = readPointer(legacy, 0x228);
     const void* const end = readPointer(legacy, 0x230);
     if (begin == nullptr || end <= begin) {
-        return block;
+        return nullptr;
     }
     const std::size_t count = static_cast<std::size_t>(
         static_cast<const std::uint8_t*>(end) - static_cast<const std::uint8_t*>(begin))
         / sizeof(void*);
     if (index >= count) {
-        return block;
+        return nullptr;
     }
     const void* picked = nullptr;
     if (!safeCopy(&picked, static_cast<const std::uint8_t*>(begin) + index * sizeof(void*),
                   sizeof(picked))
         || picked == nullptr) {
-        return block;
+        return nullptr;
     }
+    if (missing) *missing = 0;
     return picked;
 }
 
 namespace {
-std::atomic<const void*> g_air{nullptr};
 std::atomic<unsigned long> g_simThread{0};
 }
 
@@ -848,10 +880,12 @@ bool calibrateItemIds()
     }
     if (images.size() < 3 || large == 0) {
         g_itemIdState.store(2, std::memory_order_release);
-        log().warn(L"BlockRegistry: not enough samples to calibrate the icon id ({} samples / "
-                   L"{} above 255) - the material list will have no icons",
-                   images.size(),
-                   large);
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BlockRegistry.iconSamples", L"BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.", "BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.");
+            }
+        }
         return false;
     }
     std::vector<const std::uint8_t*> pointers;
@@ -872,11 +906,12 @@ bool calibrateItemIds()
                                                 kLegacySearchTo, 2);
     if (offset < 0) {
         g_itemIdState.store(2, std::memory_order_release);
-        log().warn(L"BlockRegistry: could not pin down the icon id field ({} samples / result "
-                   L"{}: -1 = nothing matched, -2 = more than one) - the material list will "
-                   L"have no icons",
-                   images.size(),
-                   offset);
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BlockRegistry.iconField", L"BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.", "BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.");
+            }
+        }
         return false;
     }
     g_legacyIdOffset.store(offset, std::memory_order_relaxed);
@@ -1128,6 +1163,11 @@ bool calibrateStackSizes()
 
 }
 
+void* currentItemRegistry()
+{
+    return itemRegistryPtr();
+}
+
 std::vector<std::string> registeredItemNames()
 {
     std::vector<std::string> names;
@@ -1285,16 +1325,6 @@ const void* legacyOfFast(const void* block)
         slot.writing.clear(std::memory_order_release);
     }
     return answer;
-}
-
-void setAirBlock(const void* air)
-{
-    g_air.store(air, std::memory_order_release);
-}
-
-const void* airBlock()
-{
-    return g_air.load(std::memory_order_acquire);
 }
 
 void setSimThread(unsigned long id)

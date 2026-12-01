@@ -20,7 +20,9 @@ struct Result {
     bool padChanged = false;
     bool error = false;
 };
-Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& args);
+using Translate = std::string(*)(std::string_view key, std::string_view pattern,
+                                 const std::vector<std::string>& params);
+Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& args, Translate translate = nullptr);
 struct SettingInfo { std::string name; std::vector<std::string> values; MenuItemKind kind; TextInputKind textInput = TextInputKind::Integer; };
 struct ModuleInfo { std::string name; std::vector<SettingInfo> settings; };
 std::vector<ModuleInfo> buildIndex(const std::vector<MenuItem>& tree);

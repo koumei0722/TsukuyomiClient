@@ -6,6 +6,9 @@
 namespace tsukuyomi::blockwrite {
 
 void noteRenderRegion(void* region);
+void setRenderLoopSkipped(bool skipped);
+bool renderLoopSkipped();
+void notePlayerRegion(void* region);
 void* renderRegion();
 std::uint64_t regionGeneration();
 std::uint64_t worldGeneration();

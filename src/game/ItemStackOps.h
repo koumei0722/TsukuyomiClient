@@ -25,10 +25,18 @@ public:
 
     void destroyClone(void* dst);
 
-    bool assignFrom(void* dst, const void* src);
+    bool assignBaseFrom(void* dst, const void* src);
+    bool assignBaseIntoOwned(void* dst, const void* src);
+    static constexpr std::size_t kBaseBytes = 0x80;
+
+    bool canMake();
+    bool makeEmpty(void* dst, std::size_t size);
+    bool destroyMade(void* dst);
 
 private:
     ItemStackOps() = default;
+
+    bool assignBaseChecked(void* dst, const void* src);
 
     using CopyCtorFn = void(__fastcall*)(void* dst, const void* src);
     using AssignFn = void(__fastcall*)(void* dst, const void* src);
@@ -52,6 +60,7 @@ private:
     bool m_scansReady = false;
     bool m_warnedMissing = false;
     bool m_warnedTag = false;
+    bool m_partialSwap = false;
 };
 
 }

@@ -1,9 +1,11 @@
 #include "render/Overlay.h"
 
 #include "core/Logger.h"
+#include "core/Notice.h"
 #include "hooks/HookManager.h"
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -22,10 +24,6 @@ PresentFn g_present = nullptr;
 
 std::atomic<bool> g_active{true};
 std::atomic<int> g_drawing{0};
-
-std::atomic<HWND> g_outputWindow{nullptr};
-std::atomic<float> g_viewWidth{0.0f};
-std::atomic<float> g_viewHeight{0.0f};
 
 std::atomic<bool> g_loggedPresent{false};
 std::atomic<bool> g_sawD3D12{false};
@@ -80,11 +78,6 @@ void notePresent(IDXGISwapChain* swapChain)
                 }
                 s_checkedIsGame.store(isGame, std::memory_order_release);
                 s_checkedWindow.store(desc.OutputWindow, std::memory_order_release);
-            }
-            if (isGame) {
-                g_outputWindow.store(desc.OutputWindow, std::memory_order_relaxed);
-                g_viewWidth.store(static_cast<float>(desc.BufferDesc.Width), std::memory_order_relaxed);
-                g_viewHeight.store(static_cast<float>(desc.BufferDesc.Height), std::memory_order_relaxed);
             }
         }
     }
@@ -167,51 +160,13 @@ private:
     HWND m_window = nullptr;
 };
 
-bool captureTargets(void*& present)
+void* presentFromProbe(IDXGIFactory2* factory, IUnknown* device)
 {
-    const HMODULE d3d12Module = GetModuleHandleW(L"d3d12.dll");
-    const HMODULE dxgiModule = GetModuleHandleW(L"dxgi.dll");
-    if (d3d12Module == nullptr || dxgiModule == nullptr) {
-        log().warn(L"Overlay: d3d12.dll or dxgi.dll is not loaded yet");
-        return false;
-    }
-
-    const auto createDevice12 = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(
-        GetProcAddress(d3d12Module, "D3D12CreateDevice"));
-    const auto createFactory = reinterpret_cast<HRESULT(__stdcall*)(REFIID, void**)>(
-        GetProcAddress(dxgiModule, "CreateDXGIFactory1"));
-    if (createDevice12 == nullptr || createFactory == nullptr) {
-        log().error(L"Overlay: could not resolve the D3D12 / DXGI entry points");
-        return false;
-    }
-
-    ComPtr<ID3D12Device> device;
-    if (FAILED(createDevice12(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
-        log().error(L"Overlay: could not create a probe device");
-        return false;
-    }
-
-    D3D12_COMMAND_QUEUE_DESC queueDesc{};
-    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-
-    ComPtr<ID3D12CommandQueue> queue;
-    if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)))) {
-        log().error(L"Overlay: could not create a probe command queue");
-        return false;
-    }
-
     ProbeWindow window;
     if (!window.create()) {
         log().error(L"Overlay: could not create the probe window");
-        return false;
+        return nullptr;
     }
-
-    ComPtr<IDXGIFactory2> factory;
-    if (FAILED(createFactory(IID_PPV_ARGS(&factory)))) {
-        log().error(L"Overlay: could not create a DXGI factory");
-        return false;
-    }
-
     DXGI_SWAP_CHAIN_DESC1 swapDesc{};
     swapDesc.Width = 64;
     swapDesc.Height = 64;
@@ -220,47 +175,106 @@ bool captureTargets(void*& present)
     swapDesc.BufferCount = 2;
     swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     swapDesc.SampleDesc.Count = 1;
-
     ComPtr<IDXGISwapChain1> swapChain;
-    if (FAILED(factory->CreateSwapChainForHwnd(queue.Get(), window.handle(), &swapDesc, nullptr,
-                                               nullptr, &swapChain))) {
-        log().error(L"Overlay: could not create a probe swap chain");
-        return false;
+    if (FAILED(factory->CreateSwapChainForHwnd(device, window.handle(), &swapDesc, nullptr, nullptr, &swapChain))) {
+        return nullptr;
     }
-
-    present = vtableEntry(swapChain.Get(), kPresentIndex);
-
-    return present != nullptr;
+    return vtableEntry(swapChain.Get(), kPresentIndex);
 }
 
+void* presentFromD3D12(IDXGIFactory2* factory)
+{
+    const HMODULE d3d12Module = GetModuleHandleW(L"d3d12.dll");
+    if (d3d12Module == nullptr) {
+        return nullptr;
+    }
+    const auto createDevice = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12Module, "D3D12CreateDevice"));
+    ComPtr<ID3D12Device> device;
+    if (createDevice == nullptr || FAILED(createDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+        return nullptr;
+    }
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> queue;
+    if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)))) {
+        return nullptr;
+    }
+    return presentFromProbe(factory, queue.Get());
+}
+
+void* presentFromD3D11(IDXGIFactory2* factory)
+{
+    HMODULE d3d11Module = GetModuleHandleW(L"d3d11.dll");
+    if (d3d11Module == nullptr) {
+        d3d11Module = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    if (d3d11Module == nullptr) {
+        return nullptr;
+    }
+    const auto createDevice = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(d3d11Module, "D3D11CreateDevice"));
+    ComPtr<ID3D11Device> device;
+    for (const D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+        if (createDevice != nullptr
+            && SUCCEEDED(createDevice(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr))) {
+            return presentFromProbe(factory, device.Get());
+        }
+    }
+    return nullptr;
+}
+
+bool captureTargets(void*& present)
+{
+    const HMODULE dxgiModule = GetModuleHandleW(L"dxgi.dll");
+    if (dxgiModule == nullptr) {
+        log().warn(L"Overlay: dxgi.dll is not loaded yet");
+        return false;
+    }
+    const auto createFactory = reinterpret_cast<HRESULT(__stdcall*)(REFIID, void**)>(
+        GetProcAddress(dxgiModule, "CreateDXGIFactory1"));
+    ComPtr<IDXGIFactory2> factory;
+    if (createFactory == nullptr || FAILED(createFactory(IID_PPV_ARGS(&factory)))) {
+        log().error(L"Overlay: could not create a DXGI factory");
+        return false;
+    }
+    present = presentFromD3D12(factory.Get());
+    const wchar_t* probe = L"D3D12";
+    if (present == nullptr) {
+        present = presentFromD3D11(factory.Get());
+        probe = L"D3D11";
+    }
+    if (present == nullptr) {
+        log().error(L"Overlay: could not create a probe swap chain (D3D12 nor D3D11)");
+        return false;
+    }
+    log().info(L"Overlay: Present taken from a {} probe swap chain", probe);
+    return true;
+}
+
+}
+
+bool graphicsModulesLoaded()
+{
+    return GetModuleHandleW(L"dxgi.dll") != nullptr;
 }
 
 bool installOverlayHooks()
 {
     void* present = nullptr;
     if (!captureTargets(present)) {
-        log().warn(L"Overlay: the Present hooks are unavailable");
+        notice::failOnce("Overlay.presentTargets", L"Overlay: Present targets are unavailable; the F3 graphics API line is not shown", "Present hooks are unavailable; the F3 graphics API line is not shown");
         return false;
     }
 
     HookManager& hooks = HookManager::instance();
 
-    return hooks.create(present, &detourPresent, reinterpret_cast<void**>(&g_present), L"Present");
+    const bool installed = hooks.create(present, &detourPresent, reinterpret_cast<void**>(&g_present), L"Present");
+    if (!installed) notice::failOnce("Overlay.presentInstall", L"Overlay: Present hook could not be installed; the F3 graphics API line is not shown", "Present hook could not be installed; the F3 graphics API line is not shown");
+    return installed;
 }
 
 bool sawD3D12()
 {
     return g_sawD3D12.load(std::memory_order_relaxed);
-}
-
-Viewport overlayViewport()
-{
-    Viewport view;
-    view.window = g_outputWindow.load(std::memory_order_relaxed);
-    view.width = g_viewWidth.load(std::memory_order_relaxed);
-    view.height = g_viewHeight.load(std::memory_order_relaxed);
-    view.valid = view.window != nullptr && view.width > 0.0f && view.height > 0.0f;
-    return view;
 }
 
 void shutdownOverlay()

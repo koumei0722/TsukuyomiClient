@@ -1,3 +1,6 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/LocatorBar.h"
 
 #include "core/Logger.h"
@@ -149,15 +152,17 @@ void LocatorBar::onScansReady()
          && m_activeField < kActorIdField && readBytes(defaultColor, m_defaultColor, sizeof(m_defaultColor));
     uidraw::resolve();
     if (!ok) {
-        log().warn(L"LocatorBar: NOT usable (renderer or waypoint fields not found)");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure164", L"LocatorBar: NOT usable (renderer or waypoint fields not found)", "LocatorBar: NOT usable (renderer or waypoint fields not found)");
+            }
+        } while (false);
         return;
     }
     prepareFaceDirectory();
     m_ready.store(true, std::memory_order_relaxed);
-    log().info(L"LocatorBar: ready (local player slot {:#x}, waypoints +{:#x}, active +{:#x}, position +{:#x}, "
-               L"color +{:#x}/+{:#x}; faces from {})",
-               m_localPlayerSlot, m_listField, m_activeField, m_positionField, m_colorField, m_hasColorField,
-               m_faceDirectory.empty() ? L"(none)" : m_faceDirectory.wstring());
+    log().info(L"LocatorBar: ready (player faces {})", m_faceDirectory.empty() ? L"not found" : L"found");
 }
 
 void LocatorBar::shutdown()
@@ -175,7 +180,12 @@ void LocatorBar::prepareFaceDirectory()
     const auto dir = paths::dataDir() / "heads";
     std::filesystem::create_directories(dir, error);
     if (error) {
-        log().warn(L"LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure193", L"LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots", "LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots");
+            }
+        } while (false);
         return;
     }
     m_faceDirectory = dir;
@@ -196,7 +206,12 @@ std::string LocatorBar::facePathFor(const std::uint8_t* rgba, int side)
             if (!out) {
                 if (!m_faceWriteLogged) {
                     m_faceWriteLogged = true;
-                    log().warn(L"LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot");
+                    do {
+                        static std::atomic_bool nbTold{false};
+                        if (!nbTold.exchange(true)) {
+                            notice::failOnce("LocatorBar.failure216", L"LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot", "LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot");
+                        }
+                    } while (false);
                 }
                 return {};
             }
@@ -234,8 +249,13 @@ void LocatorBar::onPlayerViewUpdate()
         }
         if ((m_playersField == 0 || m_fetchActor == nullptr) && !m_levelLogged) {
             m_levelLogged = true;
-            log().warn(L"LocatorBar: the Level getters have an unexpected shape (players {}, fetch {}); faces are not shown",
-                       m_playersField != 0, m_fetchActor != nullptr);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("LocatorBar.notice260", std::format(L"LocatorBar: the Level getters have an unexpected shape (players {}, fetch {}); faces are not shown",
+                       m_playersField != 0, m_fetchActor != nullptr), "LocatorBar: the Level getters have an unexpected shape; faces are not shown");
+                }
+            } while (false);
         }
     }
     const void* map = nullptr;
@@ -256,7 +276,7 @@ void LocatorBar::onPlayerViewUpdate()
                 person.facePath = facePathFor(face, side);
             }
         }
-        if (raw[i].skin != nullptr) faces.emplace(raw[i].skin, person.facePath);
+        if (!person.facePath.empty()) faces.emplace(raw[i].skin, person.facePath);
         const void* const actor = m_fetchActor != nullptr ? fetchActorGuarded(level, m_fetchActor, raw[i].actorId) : nullptr;
         person.loaded = memory::plausiblePointer(actor)
                         && GameData::rawPosOf(actor, person.position[0], person.position[1], person.position[2]);
@@ -286,7 +306,12 @@ void LocatorBar::onRender(RenderFn original, void* self, void* ctx, void* client
                 if (walked >= kListWalkGuard) {
                     if (!m_loggedListGuard) {
                         m_loggedListGuard = true;
-                        log().warn(L"LocatorBar: the waypoint list did not end after {} entries; left the rest", walked);
+                        do {
+                            static std::atomic_bool nbTold{false};
+                            if (!nbTold.exchange(true)) {
+                                notice::failOnce("LocatorBar.failure310", std::format(L"LocatorBar: the waypoint list did not end after {} entries; left the rest", walked), "LocatorBar: the waypoint list was too long; the rest was left out");
+                            }
+                        } while (false);
                     }
                     break;
                 }
@@ -335,7 +360,12 @@ void LocatorBar::onRender(RenderFn original, void* self, void* ctx, void* client
     } catch(const std::bad_alloc&) {
         restoreSlots();
         m_inRender=false;
-        if (!m_drawBroken.exchange(true)) log().error(L"LocatorBar: could not allocate waypoint records; left vanilla");
+        if (!m_drawBroken.exchange(true)) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure360", L"LocatorBar: could not allocate waypoint records; left vanilla", "LocatorBar: could not allocate waypoint records; left vanilla");
+            }
+        } while (false);
     }
     m_placed.clear();
     original(self, ctx, client, owner, pass, area);
@@ -355,7 +385,12 @@ void LocatorBar::restoreSlots()
                  && writeGuarded(slot.waypoint + m_activeField, &slot.active, 1) && ok;
         }
         if (!ok && !m_drawBroken.exchange(true)) {
-            log().error(L"LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("LocatorBar.failure380", L"LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla", "LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla");
+                }
+            } while (false);
         }
         slot = Slot{};
     }
@@ -391,7 +426,12 @@ void LocatorBar::drawPlaced(void* ctx, void* client)
         if (!slot.facePath.empty() && !drawFace(ctx, slot, slot.rect[0], slot.rect[1], slot.rect[2], slot.rect[3],
                                                 slot.alpha * colorAlpha * mul) && !m_loggedFaceFail) {
             m_loggedFaceFail = true;
-            log().warn(L"LocatorBar: a face could not be drawn (its waypoint is left empty this frame)");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("LocatorBar.failure421", L"LocatorBar: a face could not be drawn (its waypoint is left empty this frame)", "LocatorBar: a face could not be drawn (its waypoint is left empty this frame)");
+                }
+            } while (false);
         }
         if (slot.distance >= 0) drawDistance(ctx, client, slot, slot.rect[0], slot.rect[1], slot.rect[2], slot.rect[3], slot.alpha * mul);
     }
@@ -404,7 +444,12 @@ bool LocatorBar::drawFace(void* ctx, const Slot& slot, float x, float y, float w
     bool empty = false;
     if (!uidraw::imageQueueEmptyGuarded(ctx, empty)) return false;
     if (!empty) {
-        if (!m_loggedBusy) { m_loggedBusy = true; log().warn(L"LocatorBar: the UI image queue was not empty; a dot was left vanilla once"); }
+        if (!m_loggedBusy) { m_loggedBusy = true; do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure437", L"LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed", "LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed");
+            }
+        } while (false); }
         return false;
     }
     uidraw::ResourceLocation location;
@@ -425,7 +470,12 @@ bool LocatorBar::drawFace(void* ctx, const Slot& slot, float x, float y, float w
         if (!uidraw::releaseTextureGuarded(texture)) ok = false;
     }
     if (!uidraw::writeShaderColorGuarded(ctx, saved) && !m_drawBroken.exchange(true)) {
-        log().error(L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure459", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
+            }
+        } while (false);
         return false;
     }
     if (ok && !m_loggedDraw) {
@@ -468,7 +518,12 @@ bool LocatorBar::drawDistance(void* ctx, void* client, const Slot& slot, float x
         if (!uidraw::fontHandleDtorGuarded(handle)) ok = false;
     }
     if (!uidraw::writeShaderColorGuarded(ctx, saved) && !m_drawBroken.exchange(true)) {
-        log().error(L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("LocatorBar.failure505", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
+            }
+        } while (false);
         return false;
     }
     return ok;

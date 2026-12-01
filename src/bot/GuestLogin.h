@@ -12,7 +12,7 @@ namespace tsukuyomi::bot::guest {
 class Login;
 class Host;
 using Sign = std::function<std::optional<std::vector<std::uint8_t>>(const std::string&, const std::string&)>;
-std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign);
+std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign, std::uint8_t seat);
 std::optional<Login> fromHost(const Host& host, const std::string& name);
 
 class Login {
@@ -22,7 +22,7 @@ public:
     bool empty() const { return bytes_.empty(); }
 private:
     explicit Login(std::string bytes) : bytes_(std::move(bytes)) {}
-    friend std::optional<Login> fromGame(const std::string&, const Sign&);
+    friend std::optional<Login> fromGame(const std::string&, const Sign&, std::uint8_t);
     friend std::optional<Login> fromHost(const Host&, const std::string&);
     std::string bytes_;
 };

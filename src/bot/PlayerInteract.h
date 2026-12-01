@@ -18,9 +18,11 @@ void setEnabled(bool enabled);
 struct Request {
     void* actor = nullptr;
     std::uint64_t runtimeId = 0;
+    bool sneaking = false;
 };
 std::optional<Request> takeRequest();
 bool stillValid(const Request& request);
 std::optional<BotSession::InventorySnapshot> snapshot(void* actor);
+bool visitStacks(void* actor, void (*visitor)(void* context, int slot, const void* stack), void* context);
 
 }

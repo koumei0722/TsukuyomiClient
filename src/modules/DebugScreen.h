@@ -21,8 +21,8 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
@@ -92,9 +92,9 @@ private:
     std::atomic<unsigned> m_keySampleRequests{0};
     std::atomic<unsigned> m_keySampleReady{0};
     std::atomic<std::uint64_t> m_keySampleGeneration{0};
-    std::atomic<bool> m_hideCoords{false};
-    std::atomic<bool> m_hideDays{false};
-    std::atomic<bool> m_chatBottom{false};
+    std::atomic<bool> m_hideCoords{true};
+    std::atomic<bool> m_hideDays{true};
+    std::atomic<bool> m_chatBottom{true};
     bool m_enabledWasInConfig = false;
 
     static std::atomic<std::uint64_t> s_frames;
@@ -133,7 +133,6 @@ private:
     std::atomic<std::uint32_t> m_mainThreadId{0};
     std::atomic<bool> m_allowDbRead{false};
     bool m_loggedDbFound = false, m_loggedDbMissing = false, m_loggedManifestUnreadable = false;
-    bool m_loggedMultipleManifestHandles = false;
     char m_lines[dbgscreen::kElementCount][dbgscreen::kMaxRowsPerElement][dbgtext::kLineBytes]{};
     dbgscreen::Contribution m_items[dbgscreen::kElementCount]{};
     dbgscreen::Arranged m_arranged{};

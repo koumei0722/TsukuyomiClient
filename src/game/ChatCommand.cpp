@@ -15,12 +15,13 @@
 #include "game/ChatCommandParse.h"
 #include "game/ClientChat.h"
 #include "game/CommandSyntax.h"
+#include "game/GameCommand.h"
 
 namespace tsukuyomi::chatcommand {
 namespace {
 struct Command {
     std::vector<std::string> names;
-    std::string usage;
+    modtext::Text usage;
     RawHandler handler;
     SuggestionFilter filter;
     bool handlesNoArgs = false;
@@ -39,11 +40,19 @@ std::optional<Command> findCommand(const std::string& name)
 }
 std::mutex g_queueMutex;
 std::vector<std::string> g_queue;
-std::vector<std::string> g_notices;
 bool g_overflowLogged = false;
 int g_loggedCommands = 0;
-int g_loggedReplies = 0;
+constexpr std::size_t kMaxReplies = 128;
+struct PendingReply {
+    modtext::Text line;
+    bool error;
+    std::vector<modtext::Text> suffix;
+};
+std::vector<PendingReply> g_pendingReplies;
+std::vector<PendingReply> g_notices;
+std::size_t g_droppedReplies = 0;
 std::atomic<bool> g_completingTk{false};
+thread_local bool t_passThrough = false;
 std::mutex g_completionMutex;
 std::vector<std::string> g_completionWords;
 std::size_t g_completionArgument = 0;
@@ -79,18 +88,35 @@ bool lengthGuarded(const void* args, std::size_t& length)
     }
 }
 
-void reply(const std::string& line, bool error = false)
+void queueReply(PendingReply pending)
 {
-    const std::string text = error ? "\xC2\xA7" "c" + line
-                                   : "\xC2\xA7" "b[Tsukuyomi]" "\xC2\xA7" "r " + line;
-    if (!clientchat::printLocal(text) && g_loggedReplies < 200) {
-        ++g_loggedReplies;
-        log().info(L"ChatCommands: {}", toUtf16(text));
-    }
+    std::lock_guard lock(g_queueMutex);
+    if (g_pendingReplies.size() < kMaxReplies) g_pendingReplies.push_back(std::move(pending));
+    else ++g_droppedReplies;
+}
+
+void reply(PendingReply pending)
+{
+    std::string text = (pending.error ? "\xC2\xA7" "c" : clientchat::kChatPrefix) + resolveLine(pending.line);
+    for (const auto& part : pending.suffix) text += resolveLine(part);
+    if (!clientchat::printLocal(text)) queueReply(std::move(pending));
+}
+
+void reply(modtext::Text line, bool error = false)
+{
+    reply({std::move(line), error, {}});
 }
 }
 
-void registerModuleCommand(std::vector<std::string> names, std::string usage, Handler handler,
+Reply TextReply::resolve() const
+{
+    Reply out{{}, error};
+    out.lines.reserve(lines.size());
+    for (const auto& line : lines) out.lines.push_back(resolveLine(line));
+    return out;
+}
+
+void registerModuleCommand(std::vector<std::string> names, modtext::Text usage, Handler handler,
                            SuggestionFilter filter)
 {
     registerRawCommand(std::move(names), std::move(usage),
@@ -98,7 +124,7 @@ void registerModuleCommand(std::vector<std::string> names, std::string usage, Ha
         std::move(filter));
 }
 
-void registerRawCommand(std::vector<std::string> names, std::string usage, RawHandler handler,
+void registerRawCommand(std::vector<std::string> names, modtext::Text usage, RawHandler handler,
                         SuggestionFilter filter, bool handlesNoArgs)
 {
     std::lock_guard lock(g_commandsMutex);
@@ -107,7 +133,7 @@ void registerRawCommand(std::vector<std::string> names, std::string usage, RawHa
 
 bool intercept(const void* args, std::int32_t* out)
 {
-    if (args == nullptr) return false;
+    if (args == nullptr || t_passThrough) return false;
     std::size_t length = 0;
     if (!lengthGuarded(args, length)) return false;
     std::string text(length, '\0');
@@ -120,9 +146,12 @@ bool intercept(const void* args, std::int32_t* out)
             if (out != nullptr) *out = 0;
             return true;
         }
-        if (checked == commandsyntax::Result::Unavailable)
-            notice::failOnce("ChatCommand.syntax", L"ChatCommand: /tk syntax checking is unavailable",
-                             "Syntax checking for /tk is unavailable");
+        if (checked == commandsyntax::Result::Unavailable) {
+            queueReply({{"tsukuyomi.cmd.tk.parserUnavailable",
+                        "/tk was not run: the game's command parser is unavailable (see Tsukuyomi.log)"}, true, {}});
+            if (out != nullptr) *out = 0;
+            return true;
+        }
     }
     {
         std::lock_guard lock(g_queueMutex);
@@ -134,6 +163,19 @@ bool intercept(const void* args, std::int32_t* out)
     }
     if (out != nullptr) *out = 0;
     return true;
+}
+
+bool sendToServer(const std::string& text)
+{
+    t_passThrough = true;
+    bool handled = false;
+    const bool ran = gamecommand::run(text, handled);
+    t_passThrough = false;
+    if (g_loggedCommands < 200) {
+        ++g_loggedCommands;
+        log().info(L"ChatCommands: sent {} to the server ({})", toUtf16(text), ran ? L"ok" : L"failed");
+    }
+    return ran;
 }
 
 void noteCompletionText(const void* text)
@@ -164,9 +206,15 @@ void noteCompletionText(const void* text)
 bool allowTsukuyomiSuggestion(const void* suggestion)
 {
     std::size_t length = 0;
-    if (suggestion == nullptr || !lengthGuarded(suggestion, length) || length == 0 || length >= 256) return true;
+    const auto unreadable = [] {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) log().error(L"ChatCommands: completion candidate text unreadable; candidate left unchanged");
+        return true;
+    };
+    if (suggestion == nullptr || !lengthGuarded(suggestion, length) || length >= 256) return unreadable();
+    if (length == 0) return true;
     std::string text(length, ' ');
-    if (!copyGuarded(suggestion, text.data(), length)) return true;
+    if (!copyGuarded(suggestion, text.data(), length)) return unreadable();
     if (text.starts_with("minecraft:")) return false;
     std::lock_guard lock(g_completionMutex);
     if (g_completionWords.size() >= 2) {
@@ -183,35 +231,45 @@ bool completingTsukuyomiArguments()
     return g_completingTk.load(std::memory_order_relaxed);
 }
 
-void postNotice(std::string line)
+void postNotice(modtext::Text line, std::vector<modtext::Text> suffix)
 {
     std::lock_guard lock(g_queueMutex);
-    if (g_notices.size() < 8) g_notices.push_back(std::move(line));
+    if (g_notices.size() < kMaxReplies) g_notices.push_back({std::move(line), false, std::move(suffix)});
+    else ++g_droppedReplies;
 }
 
 void pump()
 {
     std::vector<std::string> queued;
-    std::vector<std::string> notices;
+    std::vector<PendingReply> notices;
+    std::vector<PendingReply> replies;
+    std::size_t dropped = 0;
     {
         std::lock_guard lock(g_queueMutex);
         queued.swap(g_queue);
         notices.swap(g_notices);
+        replies.swap(g_pendingReplies);
+        dropped = std::exchange(g_droppedReplies, 0);
     }
-    for (const auto& line : notices) reply(line);
+    if (dropped != 0) {
+        static unsigned logs = 0;
+        if (logs++ < 8) log().error(L"ChatCommands: reply queue overflow dropped {} messages", dropped);
+    }
+    for (auto& pending : replies) reply(std::move(pending));
+    for (auto& pending : notices) reply(std::move(pending));
     for (const auto& command : queued) {
+        const auto tokens = words(command);
         if (g_loggedCommands < 200) {
             ++g_loggedCommands;
-            log().info(L"ChatCommands: received {}", toUtf16(command));
+            log().info(L"ChatCommands: received /tk {}", tokens.size() > 1 ? toUtf16(tokens[1]) : std::wstring());
         }
-        const auto tokens = words(command);
         if (tokens.size() > 2 && tokens[1] == "help") {
-            reply("Usage: /tk [help]", true);
+            reply({"tsukuyomi.cmd.tk.usage", "Usage: /tk [help]"}, true);
             continue;
         }
         if (tokens.size() == 1 || tokens[1] == "help") {
-            reply("/tk help");
-            std::vector<std::string> usages;
+            reply(modtext::Text{"tsukuyomi.cmd.tk.help", "/tk help"});
+            std::vector<modtext::Text> usages;
             {
                 std::lock_guard lock(g_commandsMutex);
                 for (std::size_t i = 0; i < g_commands.size() && i < 11; ++i) usages.push_back(g_commands[i].usage);
@@ -221,13 +279,13 @@ void pump()
         }
         const std::optional<Command> found = findCommand(tokens[1]);
         if (!found) {
-            reply("Unknown command: " + command + " (try /tk help)", true);
+            reply({"tsukuyomi.cmd.tk.unknownCommand", "Unknown command: %s (try /tk help)", {command}}, true);
             continue;
         }
         const std::vector<std::string> args(tokens.begin() + 2, tokens.end());
         const auto rawTokens = rawWords(command);
         const std::vector<std::string> rawArgs(rawTokens.begin() + 2, rawTokens.end());
-        const auto response = args.empty() && !found->handlesNoArgs ? Reply{{found->usage}, true}
+        const auto response = args.empty() && !found->handlesNoArgs ? TextReply{{found->usage}, true}
                                                                   : found->handler(args, rawArgs);
         for (std::size_t i = 0; i < response.lines.size() && i < 24; ++i) reply(response.lines[i], response.error);
     }

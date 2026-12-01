@@ -1,3 +1,4 @@
+#include <atomic>
 #include "modules/ItemScroller.h"
 
 #include "core/Logger.h"
@@ -7,6 +8,7 @@
 #include "game/ContainerUi.h"
 #include "game/TradeUi.h"
 #include "hooks/Detours.h"
+#include "modules/TradeUnlock.h"
 
 #include <Windows.h>
 
@@ -23,6 +25,8 @@ namespace tsukuyomi {
 
 namespace {
 namespace cui = containerui;
+std::recursive_mutex favoritesMutex;
+std::map<std::pair<int, int>, itemscrollerlogic::Ingredient> gainItems;
 constexpr char kTradeResult[] = "trade2_result_item";
 constexpr int kMaxTiers = 8;
 constexpr int kMaxOffersPerTier = 64;
@@ -62,36 +66,25 @@ void ItemScroller::refreshVillagerKey()
     }
     m_tradeCtrl = ctrl;
     m_villagerKey.clear();
-    std::string all;
-    for (int tier = 0; tier < kMaxTiers; ++tier) {
-        for (int i = 0; i < kMaxOffersPerTier; ++i) {
-            const void* o = tradeui::offer(ctrl, tier, i);
-            if (o == nullptr) {
-                break;
+    std::int64_t id = 0;
+    if (!tradeui::traderId(ctrl, id)) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("ItemScroller.traderId", L"ItemScroller: villager-specific favorites stopped because the trader ID could not be read.", "ItemScroller: villager-specific favorites stopped because the trader ID could not be read.");
             }
-            all += globalTradeKeyOf(o);
-            all += ';';
-        }
-    }
-    std::uint64_t h = 0xCBF29CE484222325ULL;
-    for (unsigned char c : all) {
-        h ^= c;
-        h *= 0x100000001B3ULL;
+        } while (false);
+        return;
     }
     char buf[20]{};
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-    m_villagerKey = all.empty() ? std::string() : std::string(buf);
-    std::int64_t id = 0;
-    const bool byId = tradeui::traderId(ctrl, id);
-    if (byId) {
-        std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(id));
-        m_villagerKey = std::string("id:") + buf;
-    }
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(id));
+    m_villagerKey = std::string("id:") + buf;
 
 }
 
 bool ItemScroller::villagerHasOwnFavorites()
 {
+    if (m_villagerKey.empty()) return false;
     if (!m_favoritesLoaded) {
         loadFavorites();
     }
@@ -171,6 +164,7 @@ bool ItemScroller::rowFavGlobalIdle(int tier, int index)
 
 void ItemScroller::toggleFavorite(int tier, int index, bool global)
 {
+    const std::lock_guard lock(favoritesMutex);
     if (!m_favoritesLoaded) {
         loadFavorites();
     }
@@ -179,6 +173,8 @@ void ItemScroller::toggleFavorite(int tier, int index, bool global)
     if (o == nullptr) {
         return;
     }
+    if (!global && m_villagerKey.empty()) return;
+    if (m_favoritesUnreadable) return;
     const std::string key = globalTradeKeyOf(o);
     std::set<std::string>& set = global ? m_globalFavorites : m_villagerFavorites[m_villagerKey];
     const bool now = (set.erase(key) == 0);
@@ -203,48 +199,85 @@ std::wstring ItemScroller::favoritesFilePath() const
 
 void ItemScroller::loadFavorites()
 {
+    const std::lock_guard lock(favoritesMutex);
     m_favoritesLoaded = true;
     std::ifstream in{std::filesystem::path(favoritesFilePath())};
-    if (!in) return;
-    nlohmann::json root;
-    try {
-        in >> root;
-    } catch (const nlohmann::json::exception&) {
-        log().warn(L"ItemScroller: the villager favorites file could not be read");
+    if (!in) {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::path(favoritesFilePath()), ec) || ec) {
+            m_favoritesUnreadable = true;
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("ItemScroller.favoritesRead", L"ItemScroller: favorites are unreadable; the file will not be overwritten.", "ItemScroller: favorites are unreadable; the file will not be overwritten.");
+                }
+            } while (false);
+        }
         return;
     }
-    if (!itemscrollerlogic::readFavorites(root, m_globalFavorites, m_villagerFavorites)) {
-        log().warn(L"ItemScroller: the villager favorites file has invalid field types");
+    tsukuyomi::Json root;
+    try {
+        in >> root;
+    } catch (const tsukuyomi::Json::exception&) {
+        m_favoritesUnreadable = true;
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ItemScrollerTrade.failure255", L"ItemScroller: the villager favorites file could not be read", "ItemScroller: the villager favorites file could not be read");
+            }
+        } while (false);
+        return;
+    }
+    const auto readableList = [](const tsukuyomi::Json& value) {
+        return value.is_array() && std::all_of(value.begin(), value.end(), [](const auto& key) { return key.is_string(); });
+    };
+    bool readable = root.is_object();
+    if (const auto keys = root.find("global"); keys != root.end()) readable = readable && readableList(*keys);
+    if (const auto villagers = root.find("villagers"); villagers != root.end()) {
+        readable = readable && villagers->is_object();
+        if (villagers->is_object()) for (const auto& keys : *villagers) readable = readable && readableList(keys);
+    }
+    if (!readable || !itemscrollerlogic::readFavorites(root, m_globalFavorites, m_villagerFavorites)) {
+        m_favoritesUnreadable = true;
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ItemScrollerTrade.failure260", L"ItemScroller: the villager favorites file has invalid field types", "ItemScroller: the villager favorites file has invalid field types");
+            }
+        } while (false);
     }
 }
 
 void ItemScroller::saveFavorites() const
 {
-    if (!m_favoritesDirty) {
+    const std::lock_guard lock(favoritesMutex);
+    if (m_favoritesUnreadable || !m_favoritesDirty) {
         return;
     }
-    nlohmann::json root;
-    root["global"] = nlohmann::json::array();
+    tsukuyomi::Json root;
+    root["global"] = tsukuyomi::Json::array();
     for (const std::string& k : m_globalFavorites) {
         root["global"].push_back(k);
     }
-    root["villagers"] = nlohmann::json::object();
+    root["villagers"] = tsukuyomi::Json::object();
     for (const auto& [villager, keys] : m_villagerFavorites) {
         if (keys.empty() || villager.empty()) {
             continue;
         }
-        nlohmann::json list = nlohmann::json::array();
+        tsukuyomi::Json list = tsukuyomi::Json::array();
         for (const std::string& k : keys) {
             list.push_back(k);
         }
         root["villagers"][villager] = std::move(list);
     }
-    std::ofstream out(std::filesystem::path(favoritesFilePath()), std::ios::binary | std::ios::trunc);
-    if (out) {
-        out << root.dump(2);
-        out.flush();
-        out.close();
-        if (out.good()) m_favoritesDirty = false;
+    if (itemscrollerlogic::saveJson(favoritesFilePath(), root)) m_favoritesDirty = false;
+    if (m_favoritesDirty) {
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.favoritesWrite", L"ItemScroller: favorites could not be saved; the next save will retry.", "ItemScroller: favorites could not be saved; the next save will retry.");
+            }
+        }
     }
 }
 
@@ -261,11 +294,17 @@ void ItemScroller::onTradeSecondary(int tier, int index)
 
 int ItemScroller::tradeTierLimit(void* ctrl) const
 {
-    if (m_unlockSent >= 0) {
+    if (TradeUnlock::instance().unlocked()) {
         return kMaxTiers;
     }
     const int current = tradeui::currentTier(ctrl);
-    return current >= 0 ? current : kMaxTiers;
+    if (current < 0) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("ItemScroller.currentTier", L"ItemScroller: favorite trades, list and tier stopped because the current tier could not be read.", "ItemScroller: favorite trades, list and tier stopped because the current tier could not be read.");
+        }
+    } while (false); }
+    return current;
 }
 
 int ItemScroller::tradeFavorites()
@@ -286,7 +325,19 @@ int ItemScroller::tradeFavorites()
             if (!isFavorite(tier, i)) {
                 continue;
             }
-            if (tradeui::offerSoldOut(o) || !tradeui::tradePossible(ctrl, o)) {
+            const auto soldOut = tradeui::offerSoldOut(o);
+            const auto possible = tradeui::tradePossible(ctrl, o);
+            if (!soldOut || !possible) {
+                m_tradeJobs.clear();
+                do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("ItemScroller.tradeState", L"ItemScroller: automatic trading stopped because affordability or stock could not be read.", "ItemScroller: automatic trading stopped because affordability or stock could not be read.");
+                    }
+                } while (false);
+                return 0;
+            }
+            if (*soldOut || !*possible) {
                 ++skipped;
                 continue;
             }
@@ -336,7 +387,29 @@ void ItemScroller::tradeTick()
     const void* shown = stackOf(result);
     const bool ready = !cui::isEmpty(shown) && cui::itemName(shown) == cui::itemName(sell);
     if (job.phase == 0) {
-        tradeui::selectTrade(ctrl, job.tier, job.index);
+        const auto soldOut = tradeui::offerSoldOut(o);
+        const auto possible = tradeui::tradePossible(ctrl, o);
+        if (!soldOut || !possible) {
+            m_tradeJobs.clear();
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("ItemScroller.tradeState", L"ItemScroller: automatic trading stopped because affordability or stock could not be read.", "ItemScroller: automatic trading stopped because affordability or stock could not be read.");
+                }
+            } while (false);
+            return;
+        }
+        if (*soldOut || !*possible) { m_tradeJobs.erase(m_tradeJobs.begin()); return; }
+        if (!tradeui::selectTrade(ctrl, job.tier, job.index)) {
+            m_tradeJobs.clear();
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("ItemScroller.tradeSelect", L"ItemScroller: automatic trading stopped because the trade could not be selected.", "ItemScroller: automatic trading stopped because the trade could not be selected.");
+                }
+            } while (false);
+            return;
+        }
         job.phase = 1;
         job.wait = 0;
         return;
@@ -363,7 +436,14 @@ void ItemScroller::tradeTick()
 
 void ItemScroller::tradeScreenTick(bool offstack)
 {
-    if (!isTradeScreen() || !tradeui::available()) {
+    if (!isTradeScreen()) return;
+    if (!tradeui::available()) {
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.tradeUnavailable", L"ItemScroller: automatic trading is unavailable because required trade functions could not be resolved.", "ItemScroller: automatic trading is unavailable because required trade functions could not be resolved.");
+            }
+        }
         return;
     }
     refreshVillagerKey();
@@ -526,9 +606,8 @@ void ItemScroller::updateTradeOrder(void* ctrl)
     if (ctrl == nullptr) {
         return;
     }
-    const std::string sig = std::format("{}|{}|{}{}{}{}{}", m_villagerKey, m_favVersion, enabled(),
-                                        true, m_villagerTradeUnlockAllTiers,
-                                        true, true);
+    const std::string sig = std::format("{}|{}|{}{}", m_villagerKey, m_favVersion, enabled(),
+                                        TradeUnlock::instance().unlocked());
     if (sig == m_orderSig && m_favTierSet && ++m_orderTicks < 30) {
         return;
     }
@@ -546,15 +625,6 @@ void ItemScroller::updateTradeOrder(void* ctrl)
         }
         counts.push_back(n);
         tiers = tier + 1;
-    }
-    const int unlock = (enabled() && m_villagerTradeUnlockAllTiers && tiers > 0)
-                           ? tiers - 1
-                           : -1;
-    if (unlock != m_unlockSent) {
-        tradeui::setUnlockTier(unlock);
-        m_unlockSent = unlock;
-        cui::requestRefresh();
-
     }
     std::vector<std::pair<int, int>> fav;
     if (enabled() && tradeui::favoriteTierAvailable()) {
@@ -616,11 +686,31 @@ void ItemScroller::autoTradeTick(void* ctrl)
         }
         const int queued = tradeFavorites();
         m_autoTradeGains.clear();
+        gainItems.clear();
         if (m_villagerTradeOnOpenThrowResults) {
             for (const TradeJob& j : m_tradeJobs) {
                 const void* const o = tradeui::offer(ctrl, j.tier, j.index);
-                m_autoTradeGains.push_back(
-                    GainBase{j.tier, j.index, o != nullptr ? countItemInPlayer(tradeui::offerSell(o)) : 0});
+                if (!o) continue;
+                const Ingredient item = ingredientOf(tradeui::offerSell(o));
+                if (item.empty() || !item.tagKnown) continue;
+                int before = 0;
+                bool known = true;
+                for (const Slot& slot : slotsOf(Group::Player)) {
+                    const void* stack = stackOf(slot);
+                    if (!stack) {
+                        notice::failOnce("ItemScroller.tradeInventory", L"ItemScroller: could not identify the inventory before trading.", "Trade results will be kept.");
+                        known = false;
+                        break;
+                    }
+                    if (cui::isEmpty(stack)) continue;
+                    const Ingredient candidate = ingredientOf(stack);
+                    if (!candidate.tagKnown || candidate.empty()) { known = false; break; }
+                    if (candidate.same(item)) before += cui::countOf(stack);
+                }
+                if (known) {
+                    gainItems[{j.tier, j.index}] = item;
+                    m_autoTradeGains.push_back(GainBase{j.tier, j.index, before});
+                }
             }
         }
         if (queued == 0) {
@@ -655,8 +745,7 @@ void ItemScroller::autoTradeTick(void* ctrl)
 void ItemScroller::startThrowResults(void* ctrl)
 {
     struct Want {
-        std::string name;
-        int aux = 0;
+        Ingredient item;
         int count = 0;
     };
     auto wants = std::make_shared<std::vector<Want>>();
@@ -670,20 +759,21 @@ void ItemScroller::startThrowResults(void* ctrl)
         if (cui::isEmpty(sell)) {
             continue;
         }
-        const std::string name = cui::itemName(sell);
-        const int aux = cui::auxOf(sell);
-        if (!seen.insert(name + "|" + std::to_string(aux)).second) {
-            continue;
+        const auto baseline = gainItems.find({g.tier, g.index});
+        const Ingredient item = ingredientOf(sell);
+        if (baseline == gainItems.end() || !item.same(baseline->second)) continue;
+        if (!seen.insert(std::format("{}|{}|{}", item.name, item.aux, item.tag)).second) continue;
+        int gained = -g.before;
+        for (const Slot& slot : slotsOf(Group::Player)) {
+            const void* stack = stackOf(slot);
+            if (matchesIngredient(stack, item)) gained += cui::countOf(stack);
         }
-        const int gained = countItemInPlayer(sell) - g.before;
-        if (gained > 0) {
-            wants->push_back(Want{name, aux, gained});
-        }
+        if (gained > 0) wants->push_back(Want{item, gained});
     }
     if (!wants->empty()) {
         std::wstring text;
         for (const Want& w : *wants) {
-            text += std::format(L" {} x{}", toUtf16(w.name), w.count);
+            text += std::format(L" {} x{}", toUtf16(w.item.name), w.count);
         }
         log().info(L"ItemScroller: throwing the auto trade results away:{}", text.empty() ? L" (nothing gained)" : text);
     }
@@ -697,7 +787,7 @@ void ItemScroller::startThrowResults(void* ctrl)
                 int have = 0;
                 for (const Slot& s : slotsOf(Group::Player)) {
                     const void* const st = stackOf(s);
-                    if (!cui::isEmpty(st) && cui::itemName(st) == w.name && cui::auxOf(st) == w.aux) {
+                    if (matchesIngredient(st, w.item)) {
                         found = s;
                         have = cui::countOf(st);
                         break;
@@ -752,6 +842,12 @@ void ItemScroller::onPlayerViewUpdate()
     }
     m_offstackTickMs = now;
     if (!hooks::tickOffstackScreen()) {
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.tradeTick", L"ItemScroller: automatic trading stopped because ticking the trade screen failed.", "ItemScroller: automatic trading stopped because ticking the trade screen failed.");
+            }
+        }
         hooks::releaseOffstackScreen(L"the trade screen tick faulted");
         return;
     }
@@ -785,22 +881,22 @@ void ItemScroller::onOffstackTradeReleased()
 std::string ItemScroller::favoriteStarJson()
 {
     auto mark = [](const char* name, const char* texture, int x, const char* binding, int layer) {
-        nlohmann::json m = {{"type", "image"},
+        tsukuyomi::Json m = {{"type", "image"},
                             {"texture", texture},
                             {"size", {8, 8}},
                             {"anchor_from", "top_left"},
                             {"anchor_to", "top_left"},
                             {"offset", {x, 1}},
                             {"layer", layer},
-                            {"bindings", nlohmann::json::array({
+                            {"bindings", tsukuyomi::Json::array({
                                              {{"binding_type", "collection_details"}},
                                              {{"binding_name", binding},
                                               {"binding_name_override", "#visible"},
                                               {"binding_condition", "always"}},
                                          })}};
-        return nlohmann::json{{name, m}};
+        return tsukuyomi::Json{{name, m}};
     };
-    return nlohmann::json::array({
+    return tsukuyomi::Json::array({
                                      mark("tk_is_fav_star", "textures/ui/filledStar", 1, "#tk_is_fav_v", 30),
                                      mark("tk_is_fav_star_g", "textures/ui/filledStarFocus", 1, "#tk_is_fav_g", 30),
                                      mark("tk_is_fav_star_gx", "textures/ui/emptyStar", 1, "#tk_is_fav_gx", 30),
@@ -817,7 +913,12 @@ void ItemScroller::registerTradeUi(void* ctrl)
         static bool said = false;
         if (!said) {
             said = true;
-            log().warn(L"ItemScroller: the favorite marks could not be bound (trade rows)");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ItemScrollerTrade.failure981", L"ItemScroller: the favorite marks could not be bound (trade rows)", "ItemScroller: the favorite marks could not be bound (trade rows)");
+                }
+            } while (false);
         }
     }
 }

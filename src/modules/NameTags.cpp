@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/NameTags.h"
 
 #include "config/Config.h"
@@ -6,6 +8,7 @@
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "game/BlockWrite.h"
+#include "game/ContainerUi.h"
 #include "game/NameTagPlatform.h"
 #include "game/PlayerListMemory.h"
 #include "memory/Memory.h"
@@ -175,10 +178,10 @@ void NameTags::onScansReady()
         std::byte* const at = site + kPatches[i].offset;
         const auto* const b = reinterpret_cast<const unsigned char*>(at);
         if (!siteMatches(kPatches[i].site, b)) {
-            notice::failOnce((patchName(i) + ".verify").c_str(),
+            notice::failOnce(patchName(i) + ".verify",
                              std::wstring(L"NameTags: the branch for ") + kPatches[i].label
                                  + L" did not match; that part is off",
-                             "NameTags: a name tag branch was not found (that part is off)");
+                             modtext::Text{"tsukuyomi.notice.nameTagsBranch", "NameTags: a name tag branch was not found (that part is off)", {}});
             continue;
         }
         switch (kPatches[i].site) {
@@ -273,6 +276,11 @@ void NameTags::samplePlatforms()
         ok = count >= 0;
     }
     if (ok) {
+
+        if (m_sampleFails != 0) {
+            log().info(L"NameTags: the player list became readable after {} failed sample(s)", m_sampleFails);
+            m_sampleFails = 0;
+        }
         known.reserve(static_cast<std::size_t>(count));
         for (int i = 0; i < count; ++i) {
             if (nametag::platformLabel(raw[i].platform).empty()) {
@@ -283,9 +291,17 @@ void NameTags::samplePlatforms()
                 known.push_back({actor, raw[i].platform});
             }
         }
-    } else if (!m_sampleFailLogged) {
+    } else if (!containerui::hudBuiltInCurrentWorld()) {
+
+        m_sampleFails = 0;
+    } else if (++m_sampleFails == kSampleFailNotice && !m_sampleFailLogged) {
         m_sampleFailLogged = true;
-        log().warn(L"NameTags: the player list was unreadable; platforms are not shown until it can be read");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("NameTags.failure299", L"NameTags: the player list was unreadable for 10 samples in a row; platforms are not shown until it can be read", "NameTags: the player list was unreadable; platforms are not shown until it can be read");
+            }
+        } while (false);
     }
     std::lock_guard lock(m_knownMutex);
     m_known = std::move(known);
@@ -390,14 +406,14 @@ bool NameTags::writeBlocked() const
     return Module::writeBlocked() || (itemBlocked(kAlwaysKey) && itemBlocked(kPlatformKey));
 }
 
-void NameTags::loadConfig(const nlohmann::json& section)
+void NameTags::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_alwaysShow.store(Config::getBool(section, kAlwaysKey, true), std::memory_order_relaxed);
     m_showPlatform.store(Config::getBool(section, kPlatformKey, true), std::memory_order_relaxed);
 }
 
-void NameTags::saveConfig(nlohmann::json& section) const
+void NameTags::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section[kAlwaysKey] = m_alwaysShow.load(std::memory_order_relaxed);

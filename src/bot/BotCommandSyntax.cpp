@@ -3,29 +3,42 @@
 #include <charconv>
 #include <cmath>
 #include <iterator>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::bot::syntax {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-const char* const kUsages[][2] = {
-    {"login", "/tk bot login"},
-    {"status", "/tk bot status"},
-    {"accounts", "/tk bot accounts"},
-    {"logout", "/tk bot logout <name>"},
-    {"join", "/tk bot join <name> <0-3> [true|false] (0 = the Xbox account <name>, 1-3 = a bot in that seat of <name>;"
-             " your gamertag = your account)"},
-    {"leave", "/tk bot leave <name> <0-3>"},
-    {"leaveall", "/tk bot leaveall"},
-    {"switch", "/tk bot switch [<name> <0-3>]"},
-    {"walk", "/tk bot walk <name> <0-3> <x y z> [path|straight] | walk <name> <0-3> follow"},
-    {"stop", "/tk bot stop <name> <0-3>"},
-    {"build", "/tk bot build <name> <0-3> <x y z> <down|up|north|south|west|east>"},
-    {"eat", "/tk bot eat <name> <0-3>"},
-    {"use", "/tk bot use <name> <0-3>"},
-    {"hotbar", "/tk bot hotbar <name> <0-3> <1-9>"},
-    {"inventory", "/tk bot inventory <name> <0-3>"},
+struct Usage {
+    const char* verb;
+    const char* key;
+    const char* line;
 };
+constexpr Usage kUsages[] = {
+    {"login", "tsukuyomi.cmd.bot.usageLogin", "/tk bot login"},
+    {"status", "tsukuyomi.cmd.bot.usageStatus", "/tk bot status"},
+    {"accounts", "tsukuyomi.cmd.bot.usageAccounts", "/tk bot accounts"},
+    {"logout", "tsukuyomi.cmd.bot.usageLogout", "/tk bot logout <name>"},
+    {"join", "tsukuyomi.cmd.bot.usageJoin", "/tk bot join <name> <0-3> [default|invincible|replay] (0 = the Xbox account <name>, 1-3 = a bot in that seat of <name>;"
+             " your gamertag = your account)"},
+    {"leave", "tsukuyomi.cmd.bot.usageLeave", "/tk bot leave <name> <0-3>"},
+    {"leaveall", "tsukuyomi.cmd.bot.usageLeaveall", "/tk bot leaveall"},
+    {"switch", "tsukuyomi.cmd.bot.usageSwitch", "/tk bot switch [<name> <0-3>]"},
+    {"walk", "tsukuyomi.cmd.bot.usageWalk", "/tk bot walk <name> <0-3> <x y z> [path|straight] | walk <name> <0-3> follow"},
+    {"stop", "tsukuyomi.cmd.bot.usageStop", "/tk bot stop <name> <0-3> (also stops loader and craft)"},
+    {"build", "tsukuyomi.cmd.bot.usageBuild", "/tk bot build <name> <0-3> <x y z> <down|up|north|south|west|east>"},
+    {"eat", "tsukuyomi.cmd.bot.usageEat", "/tk bot eat <name> <0-3>"},
+    {"use", "tsukuyomi.cmd.bot.usageUse", "/tk bot use <name> <0-3>"},
+    {"hotbar", "tsukuyomi.cmd.bot.usageHotbar", "/tk bot hotbar <name> <0-3> <1-9>"},
+    {"inventory", "tsukuyomi.cmd.bot.usageInventory", "/tk bot inventory <name> <0-3>"},
+    {"enderchest", "tsukuyomi.cmd.bot.usageEnderchest", "/tk bot enderchest <name> <0-3> (the bot opens the nearest ender chest the server accepts; sneak + right-click"
+                   " or sneak + Inventory in the menu does the same)"},
+    {"loader", "tsukuyomi.cmd.bot.usageLoader", "/tk bot loader <name> <0-3> <x y z> [item] [leaveone] (keeps putting the item, or everything it has, into the container;"
+                " leaveone leaves 1 in each slot; /tk bot stop to stop)"},
+    {"craft", "tsukuyomi.cmd.bot.usageCraft", "/tk bot craft <name> <0-3> <recipe 1-144> [leaveone] (keeps mass crafting ItemScroller's recipe and dropping the results, in its"
+              " 2x2 grid if the recipe fits, otherwise at the nearest crafting table the server accepts; leaveone leaves 1 in each slot;"
+              " /tk bot stop to stop)"},
+};
+bool leaveOneWord(const Word& word) { return !word.quoted && word.text == kLeaveOne; }
 std::optional<std::int32_t> integer(const Word& word)
 {
     if (word.quoted || word.text.empty()) return std::nullopt;
@@ -38,10 +51,11 @@ std::optional<std::int32_t> integer(const Word& word)
     return value;
 }
 bool is(const Word& word, const char* text) { return !word.quoted && word.text == text; }
-std::optional<bool> boolean(const Word& word)
+std::optional<JoinMode> joinMode(const Word& word)
 {
-    if (is(word, "true")) return true;
-    if (is(word, "false")) return false;
+    if (is(word, "default")) return JoinMode::Default;
+    if (is(word, "invincible")) return JoinMode::Invincible;
+    if (is(word, "replay")) return JoinMode::Replay;
     return std::nullopt;
 }
 std::optional<double> number(std::string_view text, bool& isInteger)
@@ -64,8 +78,19 @@ bool withTarget(const std::vector<Word>& words, Command& command, Rest rest)
     return rest(command, std::size_t{3});
 }
 }
-const char* const kSummary = "/tk bot login|status|accounts|logout|join|leave|leaveall|switch|walk|stop|build|eat|use|hotbar|inventory"
-                             " (/tk bot <command> shows its form)";
+const displaytext::Literal kSummary{
+    "tsukuyomi.cmd.bot.usage", "/tk bot login|status|accounts|logout|join|leave|leaveall|switch|walk|stop|build|eat|use|hotbar|inventory"
+    "|enderchest|loader|craft (/tk bot <command> shows its form)"
+};
+std::string itemId(const std::string& word)
+{
+    std::string id;
+    for (const char c : word) id.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    if (id.empty() || id.front() == ':' || id.back() == ':' || std::count(id.begin(), id.end(), ':') > 1) return {};
+    for (const char c : id)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-')) return {};
+    return id.find(':') == std::string::npos ? "minecraft:" + id : id;
+}
 std::optional<std::vector<Word>> toWords(const std::vector<std::string>& args)
 {
     std::vector<Word> words;
@@ -73,7 +98,7 @@ std::optional<std::vector<Word>> toWords(const std::vector<std::string>& args)
     for (const auto& arg : args) {
         Word word{arg, arg, false};
         if (arg.starts_with('"')) {
-            const auto parsed = nlohmann::json::parse(arg, nullptr, false);
+            const auto parsed = tsukuyomi::Json::parse(arg, nullptr, false);
             if (!parsed.is_string()) return std::nullopt;
             word.value = parsed.get<std::string>();
             word.quoted = true;
@@ -143,17 +168,31 @@ protocol::Vec3 resolve(const Position& position, const Origin& origin)
     const auto p = place(position, origin, true);
     return {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
 }
-std::array<std::int32_t, 3> resolveBlock(const Position& position, const Origin& origin)
+std::optional<std::array<std::int32_t, 3>> resolveBlock(const Position& position, const Origin& origin)
 {
     const auto p = place(position, origin, false);
-    return {static_cast<std::int32_t>(std::floor(p[0])), static_cast<std::int32_t>(std::floor(p[1])), static_cast<std::int32_t>(std::floor(p[2]))};
+    std::array<std::int32_t, 3> block{};
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const double value = std::floor(p[i]);
+        if (!std::isfinite(value) || value < INT32_MIN || value > INT32_MAX) return std::nullopt;
+        block[i] = static_cast<std::int32_t>(value);
+    }
+    return block;
 }
 std::vector<std::string> usage(const std::string& verb)
 {
-    for (const auto& [word, line] : kUsages)
+    for (const auto& [word, key, line] : kUsages)
         if (verb == word) return {line};
     std::vector<std::string> lines;
-    for (const auto& [word, line] : kUsages) lines.emplace_back(line);
+    for (const auto& [word, key, line] : kUsages) lines.emplace_back(line);
+    return lines;
+}
+std::vector<modtext::Text> usageTexts(const std::string& verb)
+{
+    for (const auto& usage : kUsages)
+        if (verb == usage.verb) return {{usage.key, usage.line, {}}};
+    std::vector<modtext::Text> lines;
+    for (const auto& usage : kUsages) lines.push_back({usage.key, usage.line, {}});
     return lines;
 }
 Parsed parse(const std::vector<Word>& words)
@@ -194,9 +233,9 @@ Parsed parse(const std::vector<Word>& words)
     if (verb == "join") {
         const bool parsed = withTarget(words, command, [&](Command& c, std::size_t at) {
             if (at == n) return true;
-            const auto flag = at + 1 == n ? boolean(words[at]) : std::nullopt;
-            if (!flag) return false;
-            c.classic = *flag;
+            const auto mode = at + 1 == n ? joinMode(words[at]) : std::nullopt;
+            if (!mode) return false;
+            c.joinMode = *mode;
             return true;
         });
         if (!parsed) return fail();
@@ -253,8 +292,36 @@ Parsed parse(const std::vector<Word>& words)
         });
         return parsed ? ok(command) : fail();
     }
-    if (verb == "stop" || verb == "eat" || verb == "use" || verb == "inventory") {
-        command.verb = verb == "stop" ? Verb::Stop : verb == "eat" ? Verb::Eat : verb == "use" ? Verb::Use : Verb::Inventory;
+    if (verb == "loader") {
+        command.verb = Verb::Loader;
+        const bool parsed = withTarget(words, command, [&](Command& c, std::size_t at) {
+            const auto used = readPosition(words, at, c.position);
+            if (!used) return false;
+            at += *used;
+            std::size_t end = n;
+            if (end > at && leaveOneWord(words[end - 1])) { c.leaveOne = true; --end; }
+            if (at == end) return true;
+            if (at + 1 != end) return false;
+            c.item = itemId(words[at].value);
+            return !c.item.empty();
+        });
+        return parsed ? ok(command) : fail();
+    }
+    if (verb == "craft") {
+        command.verb = Verb::Craft;
+        const bool parsed = withTarget(words, command, [&](Command& c, std::size_t at) {
+            if (at + 2 == n && leaveOneWord(words[at + 1])) c.leaveOne = true;
+            else if (at + 1 != n) return false;
+            const auto recipe = integer(words[at]);
+            if (!recipe) return false;
+            c.recipe = *recipe;
+            return true;
+        });
+        return parsed ? ok(command) : fail();
+    }
+    if (verb == "stop" || verb == "eat" || verb == "use" || verb == "inventory" || verb == "enderchest") {
+        command.verb = verb == "stop" ? Verb::Stop : verb == "eat" ? Verb::Eat : verb == "use" ? Verb::Use
+                     : verb == "inventory" ? Verb::Inventory : Verb::EnderChest;
         if (!withTarget(words, command, [&](Command&, std::size_t at) { return at == n; })) return fail();
         return ok(command);
     }

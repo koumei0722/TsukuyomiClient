@@ -38,9 +38,12 @@ const Dictionary& blocks() { static const Dictionary d(jedata::kBedrockKeys); re
 }
 std::uint8_t stateFlags(int state)
 { return state >= 0 && state < jedata::kStateCount ? jedata::kStateFlags[state] : 0; }
+int lightEmission(int state) { return state >= 0 && state < jedata::kStateCount ? jedata::kStateLight[state] & 15 : 0; }
+int lightDampening(int state) { return state >= 0 && state < jedata::kStateCount ? jedata::kStateLight[state] >> 4 : 15; }
+bool skylightPassesDown(int state) { return state >= 0 && state < jedata::kStateCount && (jedata::kStateSkyDown[state >> 3] >> (state & 7)) & 1; }
 int blockEntityType(int state) { return pairValue(jedata::kBlockEntityPairs, state); }
 int waterlogged(int state) { return pairValue(jedata::kWaterloggedPairs, state); }
-int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string, std::string>>& states)
+int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string, std::string>>& states, bool* substituted)
 {
     auto sorted = states;
     std::sort(sorted.begin(), sorted.end());
@@ -49,6 +52,7 @@ int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string
         if (suffix.size() > 1) suffix += ',';
         suffix += key + "=" + value;
     }
+    if (substituted) *substituted = false;
     const auto& d = blocks();
     int value = d.exact(std::string(name) + suffix, jedata::kBedrockKeyStates);
     if (value >= 0) return value;
@@ -61,11 +65,16 @@ int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string
         value = d.exact(std::string(alias) + suffix, jedata::kBedrockKeyStates);
         if (value >= 0) return value;
     }
+    if (substituted) *substituted = true;
     const auto prefix = std::string(name) + "|";
     std::vector<std::string> tokens;
     for (const auto& [key, val] : sorted) tokens.push_back(key + "=" + val);
     int bestScore = -1;
+    int onlyState = -1;
+    bool singleState = true;
     for (auto i = d.lower(prefix); i < d.keys.size() && d.keys[i].starts_with(prefix); ++i) {
+        if (onlyState < 0) onlyState = jedata::kBedrockKeyStates[i];
+        else if (onlyState != jedata::kBedrockKeyStates[i]) singleState = false;
         int score = 0;
         auto tail = d.keys[i].substr(prefix.size());
         while (!tail.empty()) {
@@ -77,11 +86,15 @@ int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string
         }
         if (score > bestScore) { bestScore = score; value = jedata::kBedrockKeyStates[i]; }
     }
-    if (bestScore >= 0) return value;
+    if (bestScore >= 0) {
+        if (singleState && substituted) *substituted = false;
+        return value;
+    }
     static const Dictionary names(jedata::kBedrockNames);
     value = names.exact(name, jedata::kBedrockNameStates);
     return value >= 0 ? value : jedata::kStoneState;
 }
+int biomeOfNumeric(int bedrockId) { return bedrockId >= 0 && bedrockId < 65536 ? pairValue(jedata::kBedrockBiomeNumeric, bedrockId) : -1; }
 int biomeOf(std::string_view name)
 {
     static const Dictionary d(jedata::kBedrockBiomes);

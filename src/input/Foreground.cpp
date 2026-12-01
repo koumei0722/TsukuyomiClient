@@ -1,5 +1,7 @@
 #include "input/Foreground.h"
 
+#include "game/PointerGrab.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -51,10 +53,8 @@ bool measureForeground()
 bool measureGameplay()
 {
     if (!isGameForeground()) return false;
-    CURSORINFO info{};
-    info.cbSize = sizeof(info);
-    if (GetCursorInfo(&info) == 0) return false;
-    return (info.flags & CURSOR_SHOWING) == 0;
+    bool known = false;
+    return pointergrab::grabbed(known);
 }
 
 }

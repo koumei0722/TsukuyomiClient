@@ -2,13 +2,13 @@
 
 #include <cstdio>
 #include <cstring>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::dbgscreen {
 
 namespace {
 
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 
 json named(const std::string& name, const json& body)
 {

@@ -106,7 +106,9 @@ bool effectRange(std::uintptr_t& begin, std::uintptr_t& end)
 {
     const void* const player = GameData::instance().player();
     if (player == nullptr) return false;
-    if (const void* const vtable = GameData::instance().playerVtable(); vtable != nullptr) {
+    const void* const vtable = GameData::instance().playerVtable();
+    if (vtable == nullptr) return false;
+    {
         const void* have = nullptr;
         if (!memory::copyGuarded(player, &have, sizeof(have)) || have != vtable) return false;
     }

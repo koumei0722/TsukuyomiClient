@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "GameConnection.h"
 #include "GameString.h"
 #include "BotNet.h"
@@ -92,6 +93,7 @@ struct Connection::Peer {
     void* inner = nullptr;
     void* innerControl = nullptr;
     Transport* transport = nullptr;
+    bool failed = false;
     struct Control { void* const* vtable; long uses; long weaks; } control;
 };
 namespace {
@@ -100,8 +102,11 @@ Peer* peerOf(u64 self) { return reinterpret_cast<Peer*>(self); }
 u64 __fastcall peerDestroy(u64 self, u64, u64, u64) { return self; }
 u64 __fastcall peerSend(u64 self, u64 data, u64 reliability, u64)
 {
-    try { peerOf(self)->transport->sendBatch(*reinterpret_cast<const std::string*>(data), static_cast<int>(reliability & 0xff)); }
-    catch (...) {}
+    auto* const peer = peerOf(self);
+    if (peer->failed) return 0;
+    try { peer->failed = !peer->transport->sendBatch(*reinterpret_cast<const std::string*>(data), static_cast<int>(reliability & 0xff)); }
+    catch (...) { peer->failed = true; }
+    if (peer->failed) notice::failOnce("GameConnection.sendBatch", L"Bot: sendBatch failed; connection is being closed", "Bot connection closed: sending a batch failed");
     return 0;
 }
 u64 __fastcall peerStatus(u64, u64 out, u64, u64)
@@ -117,9 +122,12 @@ u64 __fastcall peerReceive(u64 self, u64 out, u64, u64)
         const auto batch = peerOf(self)->transport->receiveBatch();
         if (!batch) return 1;
         if (net::assignToGameString(reinterpret_cast<void*>(out), *batch)) return 0;
+        notice::failCounted("GameConnection.assignBatch", "Bot: a received batch could not be handed to the game");
         static std::atomic<int> logged{0};
-        if (logged.fetch_add(1) < 4) log().warn(L"Bot: cannot hand a {}-byte batch to the game's connection", batch->size());
-    } catch (...) {}
+        if (logged.fetch_add(1) < 4) (notice::failOnce("GameConnection.nbD136", L"Bot: a packet batch could not be handed to the game's connection", "Bot: a packet batch could not be handed to the game's connection"), log().warn(L"Bot: cannot hand a {}-byte batch to the game's connection", batch->size()));
+    } catch (...) {
+        notice::failCounted("GameConnection.receiveBatch", "Bot: batch receive faulted; batch dropped");
+    }
     return 1;
 }
 void* const kPeerTable[] = {
@@ -179,10 +187,7 @@ bool initialize()
         && g.sendSlot && g.updateSlot && g.updateSlot % 8 == 0 && flushSlot % 8 == 0 && flushSlot != g.updateSlot
         && g.nsArg6 < 0x1000 && g.nsArg7 < 0x1000 && g.nsArg5Ptr < 0x1000 && g.nsArg5Extra < 0x1000
         && g.compEnabled < 0x100 && g.compThreshold < 0x100 && g.compAlgorithm < 0x100 && g_protocol > 0;
-    if (!ok) { log().warn(L"Bot: cannot read the game's connection functions - bots on extra connections are unavailable"); return false; }
-    log().info(L"Bot: NetworkConnection size {:#x} id {:#x}; ns args +{:#x}/+{:#x}/+{:#x} +{:#x} +{:#x}; options +{:#x}; peer +{:#x} send {:#x} update {:#x}; compression +{:#x} ({:#x} {:#x} {:#x}); protocol {}",
-        g.size, g.idSize, g.nsArg5Ptr, g.nsArg5Ctrl, g.nsArg5Extra, g.nsArg6, g.nsArg7, g.options, g.peerOffset, g.sendSlot, g.updateSlot,
-        g.compressedPtr, g.compEnabled, g.compThreshold, g.compAlgorithm, g_protocol);
+    if (!ok) { (notice::failOnce("GameConnection.nbD202", L"Bot: cannot read the game's connection functions - bots on extra connections are unavailable", "Bot: cannot read the game's connection functions - bots on extra connections are unavailable"), log().warn(L"Bot: cannot read the game's connection functions - bots on extra connections are unavailable")); return false; }
     g_ready = true;
     return true;
 }
@@ -257,13 +262,24 @@ bool Connection::send(const std::string& packet)
 {
     if (!outer_) return false;
     const void* fn = slotOf(outer_, g.sendSlot);
-    return fn && call4(fn, reinterpret_cast<u64>(outer_), reinterpret_cast<u64>(&packet), 1, 0);
+    const bool ok = fn && call4(fn, reinterpret_cast<u64>(outer_), reinterpret_cast<u64>(&packet), 1, 0);
+    if (!ok || (peer_ && peer_->failed)) {
+        close();
+        notice::failOnce("GameConnection.send", L"Bot: packet send failed; connection closed", "Bot connection closed: packet send failed");
+        return false;
+    }
+    return true;
 }
 
 void Connection::flush()
 {
     if (!outer_) return;
-    if (const void* fn = slotOf(outer_, g.updateSlot)) call4(fn, reinterpret_cast<u64>(outer_), 0, 0, 0);
+    const void* fn = slotOf(outer_, g.updateSlot);
+    const bool ok = fn && call4(fn, reinterpret_cast<u64>(outer_), 0, 0, 0);
+    if (!ok || (peer_ && peer_->failed)) {
+        close();
+        notice::failOnce("GameConnection.flush", L"Bot: connection update failed; connection closed", "Bot connection closed: update failed");
+    }
 }
 
 std::optional<std::string> Connection::receive()
@@ -273,10 +289,16 @@ std::optional<std::string> Connection::receive()
     struct { u64 pointer = 0, control = 0; } timepoint;
     u64 result = 1;
     if (!call4(reinterpret_cast<const void*>(original), reinterpret_cast<u64>(outer_), reinterpret_cast<u64>(received_),
-               reinterpret_cast<u64>(&timepoint), 0, &result) || static_cast<int>(result) != 0)
+               reinterpret_cast<u64>(&timepoint), 0, &result)) {
+        notice::failCounted("GameConnection.receive", "Bot: the game connection could not receive a packet");
         return std::nullopt;
+    }
+    if (static_cast<int>(result) != 0) return std::nullopt;
     std::string packet;
-    if (!copyGameString(received_, packet) || packet.empty()) return std::nullopt;
+    if (!copyGameString(received_, packet) || packet.empty()) {
+        notice::failCounted("GameConnection.copyPacket", "Bot: a received packet is unreadable and was dropped");
+        return std::nullopt;
+    }
     return packet;
 }
 

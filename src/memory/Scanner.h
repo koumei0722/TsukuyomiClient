@@ -9,6 +9,8 @@
 
 namespace tsukuyomi {
 
+std::span<std::byte> moduleSection(const void* module, std::string_view name);
+
 struct ScanHit {
     std::byte* address = nullptr;
     size_t count = 0;
@@ -17,6 +19,14 @@ struct ScanHit {
 ScanHit scanRange(std::span<std::byte> range, std::string_view signature);
 
 ScanHit scanMainModule(std::string_view signature, std::string_view section = ".text");
+
+struct ScanRequest {
+    std::string_view signature;
+    ScanHit hit;
+};
+size_t scanMainModuleBatch(std::span<ScanRequest> requests);
+
+void saveScanCache();
 
 class Scanner {
 public:

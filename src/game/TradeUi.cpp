@@ -1,3 +1,5 @@
+#include <format>
+#include "core/Notice.h"
 #include "game/TradeUi.h"
 
 #include "core/Logger.h"
@@ -12,6 +14,7 @@
 #include <atomic>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 #include <vector>
 
 namespace tsukuyomi::tradeui {
@@ -53,9 +56,10 @@ JsonFromDoubleFn g_jsonFromDouble = nullptr;
 JsonAssignFn g_jsonAssign = nullptr;
 JsonDtorFn g_jsonDtor = nullptr;
 BagSetBoolFn g_bagSetBool = nullptr;
-bool g_ready = false;
-bool g_rowReady = false;
+std::atomic_bool g_ready{false};
+std::atomic_bool g_rowReady{false};
 
+std::recursive_mutex g_listenerMutex;
 Listener* g_listener = nullptr;
 
 int g_hoverTier = -1;
@@ -76,7 +80,7 @@ std::ptrdiff_t g_selTierFlag = -1;
 std::ptrdiff_t g_selIndexValue = -1;
 std::ptrdiff_t g_selIndexFlag = -1;
 TranslateFn g_translate = nullptr;
-bool g_favTierHooked = false;
+std::atomic_bool g_favTierHooked{false};
 using TradePossibleFn = bool(__fastcall*)(void* model, const void* offer);
 TradePossibleFn g_tradePossible = nullptr;
 std::ptrdiff_t g_offerUsesOffset = -1;
@@ -91,7 +95,12 @@ std::atomic<int> g_faults{0};
 void noteFault(const wchar_t* what)
 {
     if (g_faults.fetch_add(1) < 8) {
-        log().error(L"TradeUi: {} faulted (the game's layout may have changed)", what);
+        do {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("TradeUi.failure110", std::format(L"TradeUi: {} faulted (the game's layout may have changed)", what), "TradeUi: reading the trade screen faulted (the game's layout may have changed)");
+            }
+        } while (false);
     }
 }
 
@@ -423,7 +432,7 @@ void onScansReady()
     }
 
     const bool jsonOk = resolveJson(static_cast<const std::byte*>(hooks::uiBagSetFunction()));
-    g_ready = g_parse != nullptr && g_selTier != nullptr && g_selIndex != nullptr
+    const bool ready = g_parse != nullptr && g_selTier != nullptr && g_selIndex != nullptr
               && g_getOffer != nullptr && g_selectInvoke != nullptr && g_modelOffset > 0 && jsonOk;
 
     if (const std::byte* ctor = scanner.address(Target::Trade2Ctor)) {
@@ -501,17 +510,16 @@ void onScansReady()
             }
         }
     }
-    g_rowReady = g_ready && g_nestedBind != nullptr && g_registryOffset > 0 && g_bagSetBool != nullptr;
-    log().info(L"TradeUi: {} (model +{:#x}, rows {} registry +{:#x}, json {}, trader id +{:#x}/+{:#x}/+{:#x}, "
-               L"toggle {}, name label {:#x}..{:#x}, selection +{:#x}/+{:#x} +{:#x}/+{:#x})",
-               g_ready ? L"ready" : L"NOT usable", g_modelOffset, g_rowReady ? L"ok" : L"no",
-               g_registryOffset, jsonOk, g_offerOwnerPtr, g_offerOwnerCount, g_traderIdOffset,
-               g_toggleInvoke != nullptr,
-               g_nameLabelBegin != 0 ? g_nameLabelBegin - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0,
-               g_nameLabelEnd != 0 ? g_nameLabelEnd - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0,
-               g_selTierValue, g_selTierFlag, g_selIndexValue, g_selIndexFlag);
-    log().info(L"TradeUi: trade possible {}, offer uses +{:#x} / max uses +{:#x}", g_tradePossible != nullptr,
-               g_offerUsesOffset, g_offerMaxUsesOffset);
+    if (!ready) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("TradeUi.unavailable", L"TradeUi: automatic trading is unavailable because required functions or fields could not be resolved.", "TradeUi: automatic trading is unavailable because required functions or fields could not be resolved.");
+        }
+    } while (false); }
+    g_rowReady = ready && g_nestedBind != nullptr && g_registryOffset > 0 && g_bagSetBool != nullptr;
+    g_ready = ready;
+    log().info(L"TradeUi: {} (rows {}, json {}, toggle {})", g_ready ? L"ready" : L"NOT usable", g_rowReady ? L"ok" : L"no", jsonOk, g_toggleInvoke != nullptr);
+    log().info(L"TradeUi: trade possible {}", g_tradePossible != nullptr);
 }
 
 bool available()
@@ -521,6 +529,7 @@ bool available()
 
 void setListener(Listener* listener)
 {
+    std::lock_guard lock(g_listenerMutex);
     g_listener = listener;
 }
 
@@ -543,6 +552,7 @@ void onHoverInvoke(const void* bag)
 void onSecondaryInvoke(void* ctrl, const void* bag)
 {
     (void)ctrl;
+    std::lock_guard lock(g_listenerMutex);
     if (!g_ready || bag == nullptr || g_listener == nullptr) {
         return;
     }
@@ -614,32 +624,32 @@ bool readOfferIntsGuarded(const void* offer, int& uses, int& maxUses)
 }
 }
 
-bool tradePossible(void* ctrl, const void* offer)
+std::optional<bool> tradePossible(void* ctrl, const void* offer)
 {
     if (!g_ready || g_tradePossible == nullptr || ctrl == nullptr || offer == nullptr) {
-        return true;
+        return std::nullopt;
     }
     void* model = nullptr;
     if (!readPointerGuarded(static_cast<std::byte*>(ctrl) + g_modelOffset, model) || model == nullptr) {
-        return true;
+        return std::nullopt;
     }
-    bool result = true;
+    bool result = false;
     if (!tradePossibleGuarded(model, offer, result)) {
         noteFault(L"trade possible");
-        return true;
+        return std::nullopt;
     }
     return result;
 }
 
-bool offerSoldOut(const void* offer)
+std::optional<bool> offerSoldOut(const void* offer)
 {
     if (offer == nullptr || g_offerUsesOffset <= 0 || g_offerMaxUsesOffset <= 0) {
-        return false;
+        return std::nullopt;
     }
     int uses = 0;
     int maxUses = -1;
     if (!readOfferIntsGuarded(offer, uses, maxUses)) {
-        return false;
+        return std::nullopt;
     }
     return maxUses >= 0 && uses >= maxUses;
 }
@@ -683,6 +693,15 @@ const void* offerSell(const void* o)
 bool selectTrade(void* ctrl, int tier, int index)
 {
     if (!g_ready || ctrl == nullptr || offer(ctrl, tier, index) == nullptr) {
+        return false;
+    }
+    if (g_toggleInvoke == nullptr) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("TradeUi.toggle", L"TradeUi: automatic trading stopped because TradeToggleInvoke is unavailable.", "TradeUi: automatic trading stopped because TradeToggleInvoke is unavailable.");
+            }
+        } while (false);
         return false;
     }
     FakeBag bag{};
@@ -753,9 +772,20 @@ void setClientScreen(void* ctrl)
     }
 }
 
-void setUnlockTier(int maxTier)
+bool setUnlockTier(int maxTier)
 {
+    if (maxTier >= 0 && !g_ready) return false;
+    if (maxTier >= 0 && (g_nameLabelBegin == 0 || g_nameLabelEnd <= g_nameLabelBegin)) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("TradeUi.unlockRange", L"TradeUi: tier unlocking stopped because the name-label function range is unavailable.", "TradeUi: tier unlocking stopped because the name-label function range is unavailable.");
+            }
+        } while (false);
+        maxTier = -1;
+    }
     g_unlockTier.store(maxTier, std::memory_order_relaxed);
+    return maxTier >= 0;
 }
 
 void setCurrentTierOriginal(const void* original)
@@ -884,12 +914,14 @@ void setFavoriteTier(const std::vector<std::pair<int, int>>& favorites, const st
             }
         }
     }
+    auto rows = favorites;
+    auto counts = tierCounts;
     AcquireSRWLockExclusive(&g_viewLock);
-    g_favRows = favorites;
-    g_restRows = std::move(rest);
-    g_rawCounts = tierCounts;
-    ReleaseSRWLockExclusive(&g_viewLock);
+    g_favRows.swap(rows);
+    g_restRows.swap(rest);
+    g_rawCounts.swap(counts);
     g_viewActive.store(!favorites.empty(), std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_viewLock);
 }
 
 bool favoriteTierShown(const void* self)
@@ -938,19 +970,18 @@ void writeFavoriteTierName(void* ret)
     if (g_translate != nullptr && g_translate(ret, "xbox.profile.favorite")) {
         return;
     }
-    auto* const s = static_cast<unsigned char*>(ret);
-    std::memset(s, 0, 32);
-    constexpr char kText[] = "Favorites";
-    std::memcpy(s, kText, sizeof(kText) - 1);
-    const std::uint64_t size = sizeof(kText) - 1;
+    auto* const str = static_cast<unsigned char*>(ret);
+    if (!memory::isWritable(str, 32)) return;
+    std::memset(str, 0, 32);
     const std::uint64_t cap = 15;
-    std::memcpy(s + 0x10, &size, 8);
-    std::memcpy(s + 0x18, &cap, 8);
+    std::memcpy(str + 0x18, &cap, 8);
+    static std::atomic_bool told{false};
+    if (!told.exchange(true)) log().warn(L"TradeUi: favorite tier heading omitted because the translation is unavailable");
 }
 
 void afterSelParse(void* sel)
 {
-    if (!g_viewActive.load(std::memory_order_acquire) || t_noRemap > 0 || sel == nullptr || g_selTier == nullptr
+    if (!g_ready || !g_viewActive.load(std::memory_order_acquire) || t_noRemap > 0 || sel == nullptr || g_selTier == nullptr
         || g_selIndex == nullptr || g_selTierValue < 0 || g_selTierFlag < 0 || g_selIndexValue < 0
         || g_selIndexFlag < 0) {
         return;
@@ -983,8 +1014,15 @@ void setFavoriteTierHooked(bool hooked)
 
 bool favoriteTierAvailable()
 {
-    return g_favTierHooked && g_selTierValue >= 0 && g_selTierFlag >= 0 && g_selIndexValue >= 0
-           && g_selIndexFlag >= 0;
+    if (!g_ready) return false;
+    const bool ready = g_favTierHooked && g_selTierValue >= 0 && g_selTierFlag >= 0 && g_selIndexValue >= 0 && g_selIndexFlag >= 0;
+    if (!ready) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("TradeUi.favoriteTier", L"TradeUi: the favorites tier is unavailable because its hook or selection fields are missing.", "TradeUi: the favorites tier is unavailable because its hook or selection fields are missing.");
+        }
+    } while (false); }
+    return ready;
 }
 
 const void* resolveTierBinding(TierBinding which)
@@ -1004,6 +1042,7 @@ int overrideTier(void* owner, int value, const void* returnAddress)
     if (unlock < 0 || owner == nullptr || owner != g_clientOwner.load(std::memory_order_acquire)) {
         return value;
     }
+    if (g_nameLabelBegin == 0 || g_nameLabelEnd <= g_nameLabelBegin) return value;
     const auto ret = reinterpret_cast<std::uintptr_t>(returnAddress);
     if (g_nameLabelBegin != 0 && ret >= g_nameLabelBegin && ret < g_nameLabelEnd) {
         return value;
@@ -1014,6 +1053,12 @@ int overrideTier(void* owner, int value, const void* returnAddress)
 bool bindRowBool(void* ctrl, const char* name, RowBoolGetter fn)
 {
     if (!g_rowReady || ctrl == nullptr || name == nullptr || fn == nullptr) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("TradeUi.rowBinding", L"TradeUi: trade row binding stopped because the registry or binding functions are unavailable.", "TradeUi: trade row binding stopped because the registry or binding functions are unavailable.");
+            }
+        } while (false);
         return false;
     }
     int slot = -1;
@@ -1025,6 +1070,12 @@ bool bindRowBool(void* ctrl, const char* name, RowBoolGetter fn)
     }
     if (slot < 0) {
         if (g_rowSlotCount >= kMaxRowSlots) {
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("TradeUi.rowSlots", L"TradeUi: trade row binding stopped because no binding slots remain.", "TradeUi: trade row binding stopped because no binding slots remain.");
+                }
+            } while (false);
             return false;
         }
         slot = g_rowSlotCount++;

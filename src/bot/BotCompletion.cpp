@@ -1,4 +1,5 @@
 #include "BotCompletion.h"
+#include "BotCommandSyntax.h"
 #include <algorithm>
 
 namespace tsukuyomi::bot {
@@ -24,8 +25,7 @@ std::vector<std::string> accountEnumValues(const std::vector<std::string>& names
     result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;
 }
-void addCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumIndex, const std::vector<std::string>& accounts,
-                   std::optional<std::uint32_t> booleanIndex)
+void addCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumIndex, const std::vector<std::string>& accounts)
 {
     using chatcommand::CompletionParam;
     using chatcommand::ParamType;
@@ -46,10 +46,12 @@ void addCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumInde
     const auto walk = word("action", "TsukuyomiBotWalk", "walk");
     const auto follow = word("mode", "TsukuyomiBotWalkFollow", "follow");
     const CompletionParam walkMode{"mode", addEnum("TsukuyomiBotWalkMode", {"path", "straight"}), true};
-    const CompletionParam simple{"action", addEnum("TsukuyomiBotSimpleAction", {"stop", "eat", "use", "inventory"}), false};
+    const CompletionParam simple{"action", addEnum("TsukuyomiBotSimpleAction", {"stop", "eat", "use", "inventory", "enderchest"}), false};
     const auto build = word("action", "TsukuyomiBotBuild", "build");
     const CompletionParam face{"face", addEnum("TsukuyomiBotFace", {"down", "up", "north", "south", "west", "east"}), false};
     const auto hotbar = word("action", "TsukuyomiBotHotbar", "hotbar");
+    const auto loader = word("action", "TsukuyomiBotLoader", "loader");
+    const auto craft = word("action", "TsukuyomiBotCraft", "craft");
     const auto nameIndex = static_cast<std::uint32_t>(spec.softEnums.size());
     spec.softEnums.push_back({kAccountSoftEnum, accountEnumValues(accounts)});
     const CompletionParam name{"name", nameIndex, false, ParamType::SoftEnum};
@@ -57,11 +59,7 @@ void addCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumInde
     const CompletionParam position{"position", 0, false, ParamType::Position};
     const CompletionParam blockPosition{"position", 0, false, ParamType::BlockPosition};
     const CompletionParam slot{"slot", 0, false, ParamType::Int};
-    if (!booleanIndex)
-        for (std::size_t i = 0; i < spec.enums.size() && !booleanIndex; ++i)
-            if (spec.enums[i].name == "Boolean") booleanIndex = firstEnumIndex + static_cast<std::uint32_t>(i);
-    if (!booleanIndex) booleanIndex = addEnum("Boolean", {"true", "false"});
-    const CompletionParam classic{"classic", *booleanIndex, true};
+    const CompletionParam joinMode{"mode", addEnum("TsukuyomiBotJoinMode", {"default", "invincible", "replay"}), true};
 
     auto& o = spec.overloads;
     o.push_back({bot, plain});
@@ -69,11 +67,15 @@ void addCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumInde
     o.push_back({bot, leave, name, number});
     o.push_back({bot, switching});
     o.push_back({bot, switching, name, number});
-    o.push_back({bot, join, name, number, classic});
+    o.push_back({bot, join, name, number, joinMode});
     o.push_back({bot, walk, name, number, position, walkMode});
     o.push_back({bot, walk, name, number, follow});
     o.push_back({bot, build, name, number, blockPosition, face});
     o.push_back({bot, hotbar, name, number, slot});
+    const CompletionParam leaveOne{"option", addEnum("TsukuyomiBotLeaveOne", {syntax::kLeaveOne}), true};
+    o.push_back({bot, loader, name, number, blockPosition, {"item", 0, true, ParamType::String}, leaveOne});
+    const CompletionParam recipe{"recipe", 0, false, ParamType::Int};
+    o.push_back({bot, craft, name, number, recipe, leaveOne});
     o.push_back({bot, simple, name, number});
     const auto skin = word("skin", "TsukuyomiSkin", "skin");
     o.push_back({skin, word("action", "TsukuyomiSkinReload", "reload")});

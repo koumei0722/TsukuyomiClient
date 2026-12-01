@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "NetherNetLink.h"
 #include "Base64.h"
 #include "BotNet.h"
@@ -10,7 +11,7 @@
 #include <Windows.h>
 #include <cstring>
 #include <new>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <string_view>
 #include <vector>
 
@@ -205,7 +206,6 @@ void* const kIdentityTable[] = {reinterpret_cast<void*>(&idDestroy), reinterpret
                                 reinterpret_cast<void*>(&idDomain), reinterpret_cast<void*>(&idProtocol)};
 u64 __fastcall ctrlNothing(u64, u64, u64, u64, u64, u64, u64, u64) { return 0; }
 void* const kControlTable[] = {reinterpret_cast<void*>(&ctrlNothing), reinterpret_cast<void*>(&ctrlNothing), reinterpret_cast<void*>(&ctrlNothing)};
-constexpr char kDefaultDomain[] = "https://authorization.franchise.minecraft-services.net/";
 }
 
 bool initialize()
@@ -221,7 +221,7 @@ bool initialize()
     auto* const vtableSite = net::site(Site::HttpSignalingVtableSite);
     auto* const peerIdSite = net::site(Site::HttpSignalingPeerIdSite);
     if (!create || !peerSend || !flag || !signaling || !openSession || !availableSite || !readSite || !vtableSite || !peerIdSite) {
-        log().warn(L"Bot: a NetherNet signature is missing - bots on extra connections are unavailable");
+        (notice::failOnce("NetherNetLink.nbD248", L"Bot: a NetherNet signature is missing - bots on extra connections are unavailable", "Bot: a NetherNet signature is missing - bots on extra connections are unavailable"), log().warn(L"Bot: a NetherNet signature is missing - bots on extra connections are unavailable"));
         return false;
     }
     std::uint8_t b = 0;
@@ -261,11 +261,8 @@ bool initialize()
     ok = ok && g_peerSendFn && transportAgain == g.connectorTransport && g.peerRemote < 0x100 && g.peerRemote % 8 == 0
         && g.slotTrickleOn < 0x400 && g.slotTrickleOff < 0x400 && g.slotTrickleOn % 8 == 0 && g.slotTrickleOff % 8 == 0 && g.factoryA0 + 4 <= kFactorySize
         && g.factoryOptFlag < kFactorySize && g.factoryLan < kFactorySize && g.signalingPeerId > g.signalingIface && g.signalingPeerId < 0x400;
-    if (!ok) { log().warn(L"Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable"); return false; }
+    if (!ok) { (notice::failOnce("NetherNetLink.nbD290", L"Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable", "Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable"), log().warn(L"Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable")); return false; }
     log().info(L"Bot: network protocol {}", g_protocol);
-    log().info(L"Bot: NetherNet peer +{:#x}/+{:#x} transport +{:#x} slots send {:#x} avail {:#x} read {:#x} signaling {:#x} open {:#x} trickle +{:#x} ({:#x}/{:#x}) lan +{:#x}/{:#x} signaling iface +{:#x} peer id +{:#x}",
-        g.peerConnector, g.peerRemote, g.connectorTransport, g.slotSend, g.slotAvailable, g.slotRead, g.slotSignaling, g.slotOpen,
-        g.trickleFlag, g.slotTrickleOn, g.slotTrickleOff, g.factoryLan, g.slotLanOff, g.signalingIface, g.signalingPeerId);
     g_ready = true;
     return true;
 }
@@ -306,7 +303,6 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
                     if (a % 8 == 0 && a < 0x1000 && b == a + 8 && c == a + 8) g.signalingField = a;
                 }
         }
-        log().info(L"Bot: NetherNet transport signaling field +{:#x}", g.signalingField);
     }
     void* iface = nullptr; void* control = nullptr; std::uint8_t trickle = 0;
     const bool haveSignaling = gameCallbacks_ && g.signalingField
@@ -325,23 +321,40 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
         log().info(L"Bot: extra connection: the main connection's signaling is not HttpSignalingClient (vtable RVA {:#x})",
             memory::inGameModule(ifaceVtable) ? reinterpret_cast<std::uintptr_t>(ifaceVtable) - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0);
     std::uint8_t lan = 0;
-    if (const void* lanOff = slotOf(mainTransport, g.slotLanOff)) {
-        std::uint8_t code[0x20]{};
-        if (memory::copyGuarded(lanOff, code, sizeof code))
-            if (const auto at = findMasked(code, sizeof code, "80 B9 ? ? ? ? 01"); at >= 0) {
-                std::uint32_t field = 0; std::memcpy(&field, code + at + 2, 4);
-                if (field < 0x1000) readAt(static_cast<std::uint8_t*>(mainTransport) + field, lan);
-            }
+    bool haveLan = false;
+    std::uint8_t code[0x20]{};
+    const void* lanOff = slotOf(mainTransport, g.slotLanOff);
+    if (lanOff && memory::copyGuarded(lanOff, code, sizeof code)) {
+        for (const char* pattern : {"80 B9 ? ? ? ? 01", "31 C0 86 81 ? ? ? ? A8 01"}) {
+            const auto at = findMasked(code, sizeof code, pattern);
+            if (at < 0) continue;
+            std::uint32_t field = 0; std::memcpy(&field, code + at + (pattern[0] == '8' ? 2 : 4), 4);
+            if (field < 0x1000) haveLan = readAt(static_cast<std::uint8_t*>(mainTransport) + field, lan);
+            break;
+        }
+    }
+    if (!haveLan) {
+        std::wstring bytes;
+        for (const auto b : code) bytes += std::format(L" {:02x}", b);
+        log().warn(L"Bot: LAN signaling slot {:#x} at RVA {:#x}:{}", g.slotLanOff,
+            memory::inGameModule(lanOff) ? reinterpret_cast<std::uintptr_t>(lanOff) - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0, bytes);
+        error = "cannot read the LAN signaling flag";
+        notice::failOnce("NetherNetLink.lan", L"Bot: LAN signaling flag is unreadable; connection refused", "Bot connection refused: LAN signaling is unreadable");
+        return false;
     }
     gameIdentity_ = token.empty() && !key;
     if (gameIdentity_ && !gameidentity::held()) { error = "the game's identity is not available"; return false; }
     token_ = std::move(token); key_ = std::move(key);
     identity_ = std::make_unique<Identity>();
     identity_->vtable = kIdentityTable; identity_->owner = this;
-    identity_->domain = kDefaultDomain;
     const auto domainToken = gameIdentity_ ? gameidentity::token().value_or(std::string()) : token_;
     if (const auto payload = jwt::readPayload(domainToken); payload && payload->contains("iss") && (*payload)["iss"].is_string())
         identity_->domain = (*payload)["iss"].get<std::string>();
+    if (identity_->domain.empty()) {
+        error = "cannot read the identity issuer";
+        notice::failOnce("NetherNetLink.issuer", L"Bot: identity issuer is unreadable; connection refused", "Bot connection refused: identity issuer is unreadable");
+        return false;
+    }
     identity_->control = {kControlTable, 1, 1};
     callbacks_ = {kCallbackTable, this};
     const auto random = crypto::randomBytes(8);
@@ -371,8 +384,9 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
     if (shared[1]) release(shared[1]);
     if (!signalingOk) { error = "setting the signaling faulted (" + std::to_string(g_lastCode.load()) + ")"; close(); return false; }
     log().info(L"Bot: extra connection: signaling set");
-    if (const void* trickleSlot = slotOf(transport_, trickle == 1 ? g.slotTrickleOn : g.slotTrickleOff))
-        callGuarded(trickleSlot, reinterpret_cast<u64>(transport_), 0, 0, 0, 0, nullptr);
+    const void* trickleSlot = slotOf(transport_, trickle == 1 ? g.slotTrickleOn : g.slotTrickleOff);
+    if (!trickleSlot || !callGuarded(trickleSlot, reinterpret_cast<u64>(transport_), 0, 0, 0, 0, nullptr))
+        notice::failCounted("NetherNetLink.trickle", "Bot: the requested trickle signaling mode could not be applied");
     if (!g.readyKnown) {
         if (const void* openFn = slotOf(transport_, g.slotOpen)) {
             std::uint8_t code[0x1000]{};
@@ -386,7 +400,12 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
                 }
             }
         }
-        log().info(L"Bot: extra connection: transport readiness field {} (+{:#x} +{:#x} +{:#x})", g.readyKnown, g.readyS, g.readyX, g.readyY);
+    }
+    if (!g.readyKnown) {
+        error = "cannot locate the transport readiness fields";
+        close();
+        notice::failOnce("NetherNetLink.readiness", L"Bot: transport readiness fields unavailable; connection refused", "Bot connection refused: transport readiness is unknown");
+        return false;
     }
     createdAt_ = GetTickCount64();
     state_.store(State::Creating, std::memory_order_release);
@@ -406,8 +425,9 @@ void Link::tick()
 {
     if (state_.load(std::memory_order_acquire) != State::Creating) return;
     const auto waited = GetTickCount64() - createdAt_;
-    if (g.readyKnown ? !ready() : waited < 2000) {
-        if (waited > 10000) { { std::lock_guard lock(mutex_); closeReason_ = "the transport did not become ready"; } close(); }
+    if (!ready()) {
+        if (waited > 10000) { { std::lock_guard lock(mutex_); closeReason_ = "the transport did not become ready"; } close();
+            notice::failOnce("NetherNetLink.readyTimeout", L"Bot: transport did not become ready; connection closed", "Bot connection closed: transport did not become ready"); }
         return;
     }
     log().info(L"Bot: extra connection: transport ready after {} ms; opening the session", waited);
@@ -436,7 +456,7 @@ void Link::onOpened(std::uint64_t connectionId)
     log().info(L"Bot: extra connection opened (connection {:#x})", connectionId);
 }
 
-void Link::onEvent(int slot, std::uint64_t a2, std::uint64_t a3, std::uint64_t a4)
+void Link::onEvent(int slot, std::uint64_t, std::uint64_t a3, std::uint64_t a4)
 {
     if (slot == 5 && a3 == connectionId_ && state_.load(std::memory_order_acquire) == State::Open) {
         { std::lock_guard lock(mutex_); closeReason_ = "the NetherNet session closed (" + std::to_string(a4) + ")"; }
@@ -453,7 +473,7 @@ std::optional<std::string> Link::makeAssertion(const std::string& fingerprints) 
     const auto digest = crypto::sha384({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()});
     const auto signature = key_->signDigest(digest);
     if (signature.size() != 96) return std::nullopt;
-    const nlohmann::json assertion{{"fingerprints", header + ".." + base64::encodeUrl(signature)}, {"token", token_}};
+    const tsukuyomi::Json assertion{{"fingerprints", header + ".." + base64::encodeUrl(signature)}, {"token", token_}};
     return assertion.dump();
 }
 

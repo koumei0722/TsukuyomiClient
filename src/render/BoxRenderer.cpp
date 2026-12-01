@@ -2,6 +2,7 @@
 
 #include "core/Logger.h"
 #include "core/Notice.h"
+#include "game/ContainerUi.h"
 #include "memory/Memory.h"
 
 #include <Windows.h>
@@ -25,7 +26,7 @@ constexpr std::ptrdiff_t kCameraZ = 0x48;
 
 constexpr std::ptrdiff_t kSourceProj = 0x9c;
 constexpr std::ptrdiff_t kSourceView = kSourceProj + 0x40;
-constexpr unsigned long long kCameraBadNoticeMs = 10000;
+constexpr unsigned kCameraBadNoticeCalls = 600;
 
 bool finiteFloat(float v)
 {
@@ -98,7 +99,7 @@ struct Snapshot {
 };
 std::mutex g_camLock;
 Snapshot g_cam;
-std::atomic<unsigned long long> g_cameraBadSince{0};
+std::atomic<unsigned> g_cameraBadCalls{0};
 std::atomic<std::uintptr_t> g_cameraBadSource{0};
 
 std::mutex g_boxLock;
@@ -158,23 +159,23 @@ void noteCamera(void* cameraBase, void* source)
     float eye[3];
     static_assert(kCameraY == kCameraX + sizeof(float) && kCameraZ == kCameraY + sizeof(float));
     if (ok
-        && (!memory::copyGuarded(base + kCameraX, eye, sizeof(eye)) || !finiteFloat(eye[0]) || !finiteFloat(eye[1])
-            || !finiteFloat(eye[2]))) {
+        && (!memory::copyGuarded(base + kCameraX, eye, sizeof(eye)) || !std::isfinite(eye[0]) || !std::isfinite(eye[1])
+            || !std::isfinite(eye[2]))) {
         ok = false;
     }
 
     if (!ok) {
-        const unsigned long long now = GetTickCount64();
-        const unsigned long long since = g_cameraBadSince.load(std::memory_order_relaxed);
         const auto sourceAt = reinterpret_cast<std::uintptr_t>(source);
         const bool sameSource = g_cameraBadSource.exchange(sourceAt, std::memory_order_relaxed) == sourceAt;
-        if (since == 0 || !sameSource) {
-            g_cameraBadSince.store(now, std::memory_order_relaxed);
-        } else if (now - since >= kCameraBadNoticeMs) {
+        const bool hudUp = containerui::hudBuiltInCurrentWorld();
+        if (!sameSource || !hudUp) {
+            g_cameraBadCalls.store(0, std::memory_order_relaxed);
+        } else if (const unsigned calls = g_cameraBadCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+                   calls >= kCameraBadNoticeCalls) {
             notice::failOnce("BoxRenderer.camera",
-                             std::format(L"BoxRenderer: the camera matrices could not be read for {} ms (camera {:#x}, "
+                             std::format(L"BoxRenderer: the camera matrices could not be read for {} camera updates (camera {:#x}, "
                                          L"source {:#x} +{:#x}); boxes are not drawn",
-                                         now - since, reinterpret_cast<std::uintptr_t>(base),
+                                         calls, reinterpret_cast<std::uintptr_t>(base),
                                          reinterpret_cast<std::uintptr_t>(source),
                                          static_cast<std::uintptr_t>(kSourceProj)),
                              "Boxes are not drawn: the camera could not be read");
@@ -183,7 +184,7 @@ void noteCamera(void* cameraBase, void* source)
         g_cam.valid = false;
         return;
     }
-    g_cameraBadSince.store(0, std::memory_order_relaxed);
+    g_cameraBadCalls.store(0, std::memory_order_relaxed);
 
     Snapshot snap;
     snap.eye[0] = eye[0];

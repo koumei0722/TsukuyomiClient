@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/AppleSkin.h"
 
 #include "config/Config.h"
@@ -162,10 +164,7 @@ void AppleSkin::onScansReady()
     if (m_levelOffset <= 0 || m_levelOffset > 0x4000) m_levelOffset = -1;
     uidraw::resolve();
     prepareHud();
-    log().info(L"AppleSkin: getFood slot +{:#x} / attribute ids hunger {} saturation {} exhaustion {} / getEffect {} health {} / "
-               L"hunger icons +{:#x} / heart icons +{:#x} / difficulty {} rules {} / HUD {} tooltip {}",
-               m_getFoodSlot, ids[0], ids[1], ids[2], m_getEffect != nullptr, m_healthAttribute != nullptr,
-               m_hungerIcons, m_heartIcons, m_difficultySlot > 0, m_rulesSlot > 0, m_hudReady.load(), uidraw::api().textFieldsOk);
+    log().info(L"AppleSkin: attribute ids hunger {} saturation {} exhaustion {} / getEffect {} health {} / difficulty {} rules {} / HUD {} tooltip {}", ids[0], ids[1], ids[2], m_getEffect != nullptr, m_healthAttribute != nullptr, m_difficultySlot > 0, m_rulesSlot > 0, m_hudReady.load(), uidraw::api().textFieldsOk);
     m_ready.store(m_getFoodSlot > 0 && m_hungerAttribute != nullptr && m_saturationAttribute != nullptr
                       && m_exhaustionAttribute != nullptr,
                   std::memory_order_relaxed);
@@ -178,7 +177,6 @@ namespace cui = containerui;
 struct Setting { const char* key; const wchar_t* label; };
 constexpr Setting kSettings[] = {
     {"showFoodValuesInTooltip", L"Show food values in tooltip"},
-    {"showFoodValuesInTooltipAlways", L"Always show food values in tooltip"},
     {"showSaturationHudOverlay", L"Show saturation overlay"},
     {"showFoodValuesHudOverlay", L"Show hunger restored from held food"},
     {"showFoodExhaustionHudUnderlay", L"Show exhaustion underlay"},
@@ -303,7 +301,12 @@ void AppleSkin::prepareHud()
     as::Textures textures;
     for (int i = 0; i < 4; ++i) textures.saturation[i] = save(as::saturationPixels(i + 1), 9, 9);
     textures.exhaustion = save(as::exhaustionPixels(), as::kExhaustionWidth, 9);
-    if (failed) log().warn(L"AppleSkin: some HUD textures could not be written; those groups are hidden");
+    if (failed) do {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) {
+            notice::failOnce("AppleSkin.failure317", L"AppleSkin: some HUD textures could not be written; those groups are hidden", "AppleSkin: some HUD textures could not be written; those groups are hidden");
+        }
+    } while (false);
     const as::Layout layout = as::layoutJson(textures);
     uiprobe::registerDefExtension("hud", "centered_gui_elements_at_bottom_middle", layout.front, layout.back);
     cui::addHudObserver(&AppleSkin::onHudCreated);
@@ -317,14 +320,23 @@ bool AppleSkin::readFood(const void* stack, as::Food& food)
     if (m_getFoodSlot < 0 || !readPointer(stack, kStackItem, ref) || !readPointer(ref, 0, item)) return false;
     FoodValues values;
     const int kind = queryFoodGuarded(item, m_getFoodSlot, values);
-    if (kind < 0 && !m_loggedFoodFault.exchange(true)) log().warn(L"AppleSkin: getFood faulted; unreadable food is skipped");
+    if (kind < 0 && !m_loggedFoodFault.exchange(true)) do {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) {
+            notice::failOnce("AppleSkin.failure331", L"AppleSkin: getFood faulted; unreadable food is skipped", "AppleSkin: getFood faulted; unreadable food is skipped");
+        }
+    } while (false);
     if (kind != 1 || values.nutrition < -128 || values.nutrition > 127 || !std::isfinite(values.saturationModifier)
         || !std::isfinite(as::saturationGain(values)) || std::fabs(as::saturationGain(values)) > 3276.7f) return false;
     food = values;
     if (!effectsGuarded(values, food)) {
-        food.effectCount = 0;
-        food.rotten = false;
-        if (!m_loggedEffects.exchange(true)) log().warn(L"AppleSkin: legacy food effects could not be validated; effects are omitted");
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("AppleSkin.foodEffects", L"AppleSkin: this food tooltip was omitted because its effects could not be verified.", "AppleSkin: this food tooltip was omitted because its effects could not be verified.");
+            }
+        } while (false);
+        return false;
     }
     return true;
 }
@@ -368,20 +380,20 @@ void AppleSkin::onPlayerViewUpdate()
 bool AppleSkin::hudActive() const
 {
     return m_on.load() && available() && m_hudReady.load() && !m_stopping.load()
-        && m_statsValid.load() && GameData::instance().msSinceView() < 500;
+        && m_statsValid.load() && !GameData::instance().viewLost(GameData::kViewLiveFrames, 500);
 }
 void AppleSkin::onHungerRendererUpdate(void* self)
 {
     if (!hudActive()) { clearHud(); return; }
     float positions[30]{};
     if (self != nullptr) readBytes(static_cast<const char*>(self) + m_hungerIcons, positions, sizeof(positions));
-    const bool animate = m_settings[6].load();
+    const bool animate = m_settings[5].load();
     for (int i = 0; i < as::kIcons; ++i) {
         const int shake = animate && positions[i * 3 + 1] < -0.5f ? 8 : 0;
         auto code = [shake](std::uint8_t state) { return static_cast<float>(state == 0 ? 0 : state + shake); };
-        writeFloat(as::kHungerSlot + i, m_settings[3].load() ? code(m_hunger[i].load()) : 0);
-        writeFloat(as::kSaturationSlot + i, m_settings[2].load() ? code(m_saturation[i].load()) : 0);
-        writeFloat(as::kGainSlot + i, m_settings[2].load() && m_settings[3].load() ? code(m_gain[i].load()) : 0);
+        writeFloat(as::kHungerSlot + i, m_settings[2].load() ? code(m_hunger[i].load()) : 0);
+        writeFloat(as::kSaturationSlot + i, m_settings[1].load() ? code(m_saturation[i].load()) : 0);
+        writeFloat(as::kGainSlot + i, m_settings[1].load() && m_settings[2].load() ? code(m_gain[i].load()) : 0);
     }
     const auto now = GetTickCount64();
     float alpha = 0;
@@ -395,7 +407,7 @@ void AppleSkin::onHungerRendererUpdate(void* self)
     writeFloat(as::kFlashSlot, alpha);
     const float ratio = as::exhaustionShown(m_exhaustionRatio.load());
     writeFloat(as::kExhaustionSlot, 1 - ratio);
-    writeFloat(as::kExhaustionAlphaSlot, m_settings[4].load() ? 0.75f : 0);
+    writeFloat(as::kExhaustionAlphaSlot, m_settings[3].load() ? 0.75f : 0);
     writeOn(hudActive());
 }
 void AppleSkin::onHeartRendererUpdate(void* self)
@@ -405,16 +417,16 @@ void AppleSkin::onHeartRendererUpdate(void* self)
     if (!heartPositionsGuarded(self, m_heartIcons, positions, count)) count = 0;
     m_heartCount.store(count);
     if (!hudActive()) { clearHud(); return; }
-    const bool active = hudActive() && count == 10 && m_settings[5].load();
+    const bool active = hudActive() && count == 10 && m_settings[4].load();
     for (int i = 0; i < as::kIcons; ++i) {
         const int state = active ? m_health[i].load() : 0;
-        const int shake = m_settings[6].load() && positions[i * 3 + 1] < -0.5f ? 8 : 0;
+        const int shake = m_settings[5].load() && positions[i * 3 + 1] < -0.5f ? 8 : 0;
         writeFloat(as::kHealthSlot + i, static_cast<float>(state == 0 ? 0 : state + shake));
     }
 }
 bool AppleSkin::foodStats(int& hunger, float& saturation, float& exhaustion) const
 {
-    if (!m_statsValid.load() || m_stopping.load() || GameData::instance().msSinceView() >= 500) return false;
+    if (!m_statsValid.load() || m_stopping.load() || GameData::instance().viewLost(GameData::kViewLiveFrames, 500)) return false;
     hunger = m_foodHunger.load(); saturation = m_foodSaturation.load(); exhaustion = m_foodExhaustion.load();
     return true;
 }
@@ -450,6 +462,16 @@ MenuItem AppleSkin::buildMenu()
     for (std::size_t i = 0; i < m_settings.size(); ++i) {
         children.push_back(menu::toggle(kSettings[i].label, [this, i] { return m_settings[i].load(); },
             [this, i] { m_settings[i].store(!m_settings[i].load()); }));
+        if (i != kTooltipSetting) continue;
+        MenuItem key = menu::keybind(
+            L"Tooltip key", [this] { return m_tooltipKey.combo(); },
+            [this](std::vector<int> combo) {
+                m_tooltipKey.set(std::move(combo));
+                log().info(L"AppleSkin: tooltip key set to {}", m_tooltipKey.name());
+            },
+            {});
+        bindPad(key, m_tooltipKey);
+        children.push_back(std::move(key));
     }
     children.push_back(menu::number(L"Max alpha of flashing HUD icons", [this] { return m_maxAlpha.load(); },
         [this](float value) { m_maxAlpha.store(std::clamp(value, 0.0f, 1.0f)); }, false, 0, 1));
@@ -458,18 +480,26 @@ MenuItem AppleSkin::buildMenu()
     item.isOn = [this] { return enabled(); };
     return item;
 }
-void AppleSkin::loadConfig(const nlohmann::json& section)
+void AppleSkin::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     for (std::size_t i = 0; i < m_settings.size(); ++i) m_settings[i].store(Config::getBool(section, kSettings[i].key, true));
+    std::vector<int> combo;
+    if (const auto it = section.find("tooltipKeys"); it != section.end() && it->is_array()) {
+        for (const auto& value : *it) {
+            if (value.is_number_integer()) combo.push_back(value.get<int>());
+        }
+    }
+    m_tooltipKey.set(std::move(combo));
     const float alpha = Config::getFloat(section, "maxHudOverlayFlashAlpha", 0.65f);
     m_maxAlpha.store(std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 0.65f);
     m_on.store(enabled());
 }
-void AppleSkin::saveConfig(nlohmann::json& section) const
+void AppleSkin::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     for (std::size_t i = 0; i < m_settings.size(); ++i) section[kSettings[i].key] = m_settings[i].load();
+    section["tooltipKeys"] = m_tooltipKey.combo();
     section["maxHudOverlayFlashAlpha"] = m_maxAlpha.load();
 }
 
@@ -552,7 +582,7 @@ bool drawHungerImages(void* ctx, const std::vector<as::TooltipIcon>& icons, bool
 void AppleSkin::onItemHoverText(const void* stack, void* out)
 {
     if (!m_on.load() || !available() || m_stopping.load() || m_tooltipBroken.load() || !uidraw::api().textFieldsOk
-        || !gamestring::available() || !(m_settings[1].load() || (m_settings[0].load() && (GetAsyncKeyState(VK_SHIFT) & 0x8000)))) return;
+        || !gamestring::available() || !tooltipWanted(m_tooltipKey.isDown())) return;
     as::Food food;
     if (!readFood(stack, food)) return;
     std::string text;
@@ -575,10 +605,10 @@ void AppleSkin::onHoverRender(void* self, void* ctx, void* client, void* owner)
         || client == nullptr || !api.textFieldsOk || api.boxW < 0 || api.boxH < 0) return;
     std::string text;
     if (!gamestring::read(static_cast<char*>(self) + 0x30, text) || text.empty()) { m_shiftKnown = false; return; }
-    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    if (m_shiftKnown && shift != m_previousShift && m_settings[0].load() && !m_settings[1].load()) cui::requestRefresh();
-    m_previousShift = shift; m_shiftKnown = true;
-    if (!(m_settings[1].load() || (m_settings[0].load() && shift))) return;
+    const bool held = m_tooltipKey.isDown();
+    if (m_shiftKnown && held != m_previousShift && m_settings[kTooltipSetting].load() && !m_tooltipKey.empty()) cui::requestRefresh();
+    m_previousShift = held; m_shiftKnown = true;
+    if (!tooltipWanted(held)) return;
     int line = 0, lines = 0, reserved = 0, spaces = 0, nutrition = 0;
     float gain = 0;
     bool rotten = false;
@@ -615,7 +645,12 @@ void AppleSkin::onHoverRender(void* self, void* ctx, void* client, void* owner)
     bool queueEmpty = false;
     if (!uidraw::imageQueueEmptyGuarded(ctx, queueEmpty)) return;
     if (!queueEmpty) {
-        if (!m_loggedBusyQueue) { m_loggedBusyQueue = true; log().warn(L"AppleSkin: the UI image queue was not empty; tooltip icons skipped once"); }
+        if (!m_loggedBusyQueue) { m_loggedBusyQueue = true; do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("AppleSkin.notice647", L"AppleSkin: the UI image queue was not empty; tooltip icons skipped once", "AppleSkin: the UI image queue was not empty; tooltip icons skipped once");
+            }
+        } while (false); }
         return;
     }
     float saved[4]{};
@@ -625,7 +660,12 @@ void AppleSkin::onHoverRender(void* self, void* ctx, void* client, void* owner)
         ~RestoreColor()
         {
             if (!uidraw::writeShaderColorGuarded(ctx, saved) && !broken.exchange(true))
-                log().error(L"AppleSkin: restoring the tooltip color faulted; food tooltips are turned off");
+                do {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) {
+                        notice::failOnce("AppleSkin.failure656", L"AppleSkin: restoring the tooltip color faulted; food tooltips are turned off", "AppleSkin: restoring the tooltip color faulted; food tooltips are turned off");
+                    }
+                } while (false);
         }
     } restore{ctx, saved, m_tooltipBroken};
     bool ok = drawHungerImages(ctx, as::tooltipHungerIcons(nutrition, hungerRow.count), rotten, x, y, alpha);
@@ -636,7 +676,16 @@ void AppleSkin::onHoverRender(void* self, void* ctx, void* client, void* owner)
     }
     if (ok && (hungerRow.multiplier || satRow.multiplier)) {
         if (uidraw::context().drawText == nullptr || uidraw::context().flushText == nullptr
-            || api.clientFontSlot < 0 || api.fontOfHandle == nullptr || api.fontHandleDtor == nullptr) return;
+            || api.clientFontSlot < 0 || api.fontOfHandle == nullptr || api.fontHandleDtor == nullptr) {
+            m_tooltipBroken.store(true);
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("AppleSkin.multiplier", L"AppleSkin: food tooltips stopped because the multiplier text renderer is unavailable.", "AppleSkin: food tooltips stopped because the multiplier text renderer is unavailable.");
+                }
+            } while (false);
+            return;
+        }
         void* begin = nullptr; void* end = nullptr;
         const bool empty = readBytes(static_cast<char*>(ctx) + 0x80, &begin, 8)
             && readBytes(static_cast<char*>(ctx) + 0x88, &end, 8) && begin == end;
@@ -652,7 +701,12 @@ void AppleSkin::onHoverRender(void* self, void* ctx, void* client, void* owner)
     }
     if (!ok) {
         m_tooltipBroken.store(true);
-        log().error(L"AppleSkin: tooltip drawing faulted; food tooltips are turned off");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("AppleSkin.failure683", L"AppleSkin: tooltip drawing faulted; food tooltips are turned off", "AppleSkin: tooltip drawing faulted; food tooltips are turned off");
+            }
+        } while (false);
         return;
     }
     if (!m_loggedDraw) { m_loggedDraw = true; log().info(L"AppleSkin: food values drawn inside the vanilla tooltip"); }

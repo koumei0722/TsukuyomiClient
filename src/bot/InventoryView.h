@@ -4,25 +4,21 @@
 #include "game/ChatCommand.h"
 #include <array>
 #include <vector>
-#include <map>
 
 namespace tsukuyomi::bot {
 class InventoryView {
 public:
     static constexpr std::uint8_t kWindow = inventorylayout::kWindow;
     static constexpr std::uint8_t kChestContainer = inventorylayout::kChestContainer;
-    chatcommand::Reply open(const std::string& botName, BotSession& session, std::uint64_t now);
-    chatcommand::Reply openSnapshot(const std::string& name, BotSession::InventorySnapshot snapshot, std::uint64_t now);
-    void close(bool serverInitiated, BotSession* session);
-    void tick(BotSession* session, std::uint64_t now);
-    void onResponse(protocol::Bytes body);
+    chatcommand::TextReply openSnapshot(const std::string& name, BotSession::InventorySnapshot snapshot, std::uint64_t now);
+    void close(bool serverInitiated);
+    void tick(std::uint64_t now, void (*show)(const modtext::Text&) = nullptr);
     void abandon();
     bool isOpen() const { return state_ != State::Closed; }
-    bool isBot() const { return isOpen() && !snapshot_; }
-    const std::string& botName() const { return botName_; }
+    const std::string& name() const { return name_; }
     static bool filterSend(std::uint16_t id, protocol::Bytes body);
 private:
-    enum class State { Closed, Opening, Assigning, Open, Closing };
+    enum class State { Closed, Opening, Assigning, Open };
     struct Shown {
         bool empty = true;
         std::int32_t netId = 0;
@@ -30,18 +26,15 @@ private:
         bool operator==(const Shown&) const = default;
     };
     static Shown shown(const Item& item);
-    void updateShown(const BotSession::InventorySnapshot& snapshot, bool initial);
+    void updateShown(bool initial);
     void forgetShown();
-    std::optional<std::string> prepare(const std::string& name);
-    void begin(const std::string& name, std::uint64_t now);
-    std::optional<BotSession::InventorySnapshot> snapshot_;
+    std::optional<modtext::Text> prepare(const std::string& name);
+    BotSession::InventorySnapshot snapshot_;
     State state_ = State::Closed;
-    std::map<std::int32_t, std::uint64_t> pendingRequests_;
-    bool closeServerInitiated_ = false, cursorReturnSent_ = false;
-    std::string botName_;
+    bool closeServerInitiated_ = false;
+    std::string name_;
     std::array<std::int32_t, 3> position_{};
     std::array<Shown, 54> shown_{};
-    Shown cursor_;
-    std::uint64_t spawnSerial_ = 0, openAt_ = 0;
+    std::uint64_t openAt_ = 0;
 };
 }

@@ -52,21 +52,22 @@ inline constexpr std::uint32_t slotOf(std::int32_t x, std::int32_t y, std::int32
 {
     return static_cast<std::uint32_t>(((x & 15) * 16 + (y & 15)) * 16 + (z & 15));
 }
-inline constexpr std::uint16_t kWantAir = 0;
-inline constexpr std::uint16_t kWantOutside = 0xFFFE;
-inline constexpr std::uint16_t kWantUnresolved = 0xFFFF;
+inline constexpr std::uint32_t kWantAir = 0;
+inline constexpr std::uint32_t kWantOutside = UINT32_MAX - 1;
+inline constexpr std::uint32_t kWantUnresolved = UINT32_MAX;
 struct WantSection {
-    std::uint16_t want[4096]{};
-    std::uint16_t want2[4096]{};
+    std::uint32_t want[4096]{};
+    std::uint32_t want2[4096]{};
     std::uint32_t solid = 0;
     bool anyWater = false;
 };
 struct DiffSection {
     std::uint8_t color[4096]{};
     std::uint32_t counts[kDiffKindCount]{};
-    std::vector<std::pair<std::uint16_t, std::uint32_t>> missingByEntry;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> missingByEntry;
     bool anyColor = false;
-    std::map<std::uint16_t, std::uint32_t> missingBuild;
+    std::map<std::uint32_t, std::uint32_t> missingBuild;
+    std::uint16_t matchAt[3][16]{};
 };
 struct LayerFilter {
     bool on = false;

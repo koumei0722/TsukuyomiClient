@@ -15,15 +15,16 @@ public:
     bool available() const override;
     void onScansReady() override;
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
+    void loadConfig(const tsukuyomi::Json& section) override;
 
-    void saveConfig(nlohmann::json& section) const override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     int onUseItem(void* gameMode, void* itemStack, int extra);
 
     int onUseItemTransaction(void* gameMode, void* itemStack, int extra);
 
     static bool playerSneaking(void* gameMode);
+    static bool actorSneaking(void* player);
 
 protected:
 
@@ -37,11 +38,7 @@ private:
     static constexpr std::size_t kGameModePlayerOffset = 0x08;
     static constexpr std::size_t kPlayerContextOffset = 0x08;
 
-    void noteExtra(int extra);
-
     static constexpr int kUsesPerBurst = 64;
-
-    static constexpr int kLogIntervalMs = 1000;
 
     static constexpr std::size_t kItemStackCountOffset = 0x22;
 
@@ -49,10 +46,7 @@ private:
     int m_useButton = -1;
 
     bool m_inTransaction = false;
-    bool m_sneakOnly = true;
-
-    int m_extraSinceLog = 0;
-    Clock::time_point m_nextLog{};
+    std::atomic_bool m_sneakOnly = true;
 
     mutable bool m_notSneakingLogged = false;
     mutable bool m_missingSneakingLogged = false;

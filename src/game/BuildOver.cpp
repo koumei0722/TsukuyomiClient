@@ -1,7 +1,12 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "game/BuildOver.h"
 #include "game/BuildOverLogic.h"
 
 #include "core/Logger.h"
+#include "game/BlockWrite.h"
+#include "game/GameData.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 
@@ -67,18 +72,26 @@ void resolve()
     g_resolved = true;
     const Scanner& scanner = Scanner::instance();
     if (!scanner.found(Target::BuildBlockPlaceCheckSite)) {
-        log().warn(L"BuildOver: BuildBlockPlaceCheckSite was not found");
+        do { static std::atomic_bool told{false}; if (!told.exchange(true)) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("BuildOver.failure72", L"BuildOver: BuildBlockPlaceCheckSite was not found", "BuildOver: BuildBlockPlaceCheckSite was not found");
+            }
+        } while (false); } } while (false);
         return;
     }
     const std::byte* site = scanner.address(Target::BuildBlockPlaceCheckSite);
     if (!memory::isReadable(site, kPlaceSiteBytes) || !readPlaceFields(site, kPlaceSiteBytes, g_place)) {
-        log().warn(L"BuildOver: the build-over check fields could not be read");
+        do { static std::atomic_bool told{false}; if (!told.exchange(true)) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("BuildOver.failure77", L"BuildOver: the build-over check fields could not be read", "BuildOver: the build-over check fields could not be read");
+            }
+        } while (false); } } while (false);
         return;
     }
     g_ready = true;
-    log().info(L"BuildOver: resolved (dimension +{:#x}, block source +{:#x}, get block +{:#x}, block type +{:#x}, build over +{:#x})",
-               g_place.dimensionOffset, g_place.blockSourceSlot, g_place.getBlockSlot, g_place.blockTypeOffset,
-               g_place.buildOverSlot);
+    log().info(L"BuildOver: resolved");
 }
 
 bool ready()
@@ -88,13 +101,48 @@ bool ready()
 
 int canBuildOver(void* gameMode, const std::int32_t pos[3])
 {
-    if (!g_ready || !gameMode || !pos) return -1;
+    if (!g_ready) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("BuildOver.unavailable", L"BuildOver: placement check stopped because its signature or fields are unavailable.", "BuildOver: placement check stopped because its signature or fields are unavailable.");
+        }
+    } while (false); return -1; }
+    if (!gameMode || !pos) return -1;
     const int answer = askGuarded(gameMode, pos);
     if (answer == -2 && g_faultLogs < 3) {
         ++g_faultLogs;
-        log().warn(L"BuildOver: asking the game faulted at {}, {}, {}", pos[0], pos[1], pos[2]);
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("BuildOver.call", L"BuildOver: this placement check failed while calling the game.", "BuildOver: this placement check failed while calling the game.");
+            }
+        }
     }
     return answer < 0 ? -1 : answer;
+}
+
+void* playerBlockSource(void* player)
+{
+    if (!g_ready || !player) return nullptr;
+    __try {
+        void* dimension = *reinterpret_cast<void**>(static_cast<std::byte*>(player) + g_place.dimensionOffset);
+        if (!dimension) return nullptr;
+        void** vt = *reinterpret_cast<void***>(dimension);
+        auto fn = reinterpret_cast<BlockSourceFn>(*reinterpret_cast<void**>(reinterpret_cast<std::byte*>(vt) + g_place.blockSourceSlot));
+        return fn ? fn(dimension) : nullptr;
+    } __except (accessViolationFilter(GetExceptionCode())) {
+        return nullptr;
+    }
+}
+
+void* localBlockSource()
+{
+    void* const actor = GameData::instance().player();
+    const void* const playerVtable = GameData::instance().playerVtable();
+    void* vtable = nullptr;
+    if (!actor || !playerVtable || !memory::copyGuarded(actor, &vtable, sizeof vtable) || vtable != playerVtable) return nullptr;
+    void* const source = playerBlockSource(actor);
+    return source && blockwrite::regionIsAlive(source) ? source : nullptr;
 }
 
 }

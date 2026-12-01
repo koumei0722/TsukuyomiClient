@@ -234,15 +234,11 @@ unsigned long long g_refreshTick = 0;
 bool displayInfo(void* hwnd, Display& out)
 {
     Display result{};
-    if (hwnd) {
-        RECT rect{};
-        if (!GetClientRect(static_cast<HWND>(hwnd), &rect)) return false;
-        result.width = rect.right - rect.left;
-        result.height = rect.bottom - rect.top;
-    } else {
-        result.width = GetSystemMetrics(SM_CXSCREEN);
-        result.height = GetSystemMetrics(SM_CYSCREEN);
-    }
+    if (hwnd == nullptr) return false;
+    RECT rect{};
+    if (!GetClientRect(static_cast<HWND>(hwnd), &rect)) return false;
+    result.width = rect.right - rect.left;
+    result.height = rect.bottom - rect.top;
     if (result.width <= 0 || result.height <= 0) return false;
     MONITORINFOEXW monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -252,10 +248,6 @@ bool displayInfo(void* hwnd, Display& out)
         if (!handle || !GetMonitorInfoW(handle, &monitor)) return false;
         displayName = monitor.szDevice;
     }
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    if (!EnumDisplaySettingsW(displayName, ENUM_CURRENT_SETTINGS, &mode)) return false;
-    result.refreshHz = static_cast<int>(mode.dmDisplayFrequency);
     {
         std::lock_guard lock(g_refreshMutex);
         const std::wstring device = displayName != nullptr ? displayName : L"";

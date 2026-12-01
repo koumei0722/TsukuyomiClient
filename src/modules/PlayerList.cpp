@@ -1,3 +1,6 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/PlayerList.h"
 
 #include "config/Config.h"
@@ -85,7 +88,12 @@ void PlayerList::prepareFaceDirectory()
     const auto dir = paths::dataDir() / "heads";
     std::filesystem::create_directories(dir, error);
     if (error) {
-        log().warn(L"PlayerList: cannot create the heads folder; heads are not shown");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("PlayerList.failure97", L"PlayerList: cannot create the heads folder; heads are not shown", "PlayerList: cannot create the heads folder; heads are not shown");
+            }
+        } while (false);
         return;
     }
     const auto now = std::filesystem::file_time_type::clock::now();
@@ -101,7 +109,12 @@ void PlayerList::prepareFaceDirectory()
     if (path.size() <= static_cast<std::size_t>(cui::kPersistentTextMax)) {
         m_faceDirectory = dir;
     } else {
-        log().warn(L"PlayerList: the heads folder path is too long; heads are not shown");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("PlayerList.failure114", L"PlayerList: the heads folder path is too long; heads are not shown", "PlayerList: the heads folder path is too long; heads are not shown");
+            }
+        } while (false);
     }
     if (removed > 0) log().info(L"PlayerList: removed {} old head images", removed);
 }
@@ -120,7 +133,12 @@ std::string PlayerList::facePathFor(const playerlist::Entry& entry)
             if (!out) {
                 if (!m_faceWriteLogged) {
                     m_faceWriteLogged = true;
-                    log().warn(L"PlayerList: cannot write a head image; that head is not shown");
+                    do {
+                        static std::atomic_bool nbTold{false};
+                        if (!nbTold.exchange(true)) {
+                            notice::failOnce("PlayerList.failure135", L"PlayerList: cannot write a head image; that head is not shown", "PlayerList: cannot write a head image; that head is not shown");
+                        }
+                    } while (false);
                 }
                 return {};
             }
@@ -136,7 +154,12 @@ void PlayerList::onScansReady()
         || cui::persistentBool(pl::kRowSlot + pl::kMaxPlayers - 1) == nullptr
         || cui::persistentFloat(pl::kNameAlphaSlot + pl::kMaxPlayers - 1) == nullptr
         || !cui::writePersistentText(pl::kWidthScoreSlot, "", 0)) {
-        log().warn(L"PlayerList: NOT usable (HUD bindings or persistent storage missing)");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("PlayerList.failure151", L"PlayerList: NOT usable (HUD bindings or persistent storage missing)", "PlayerList: NOT usable (HUD bindings or persistent storage missing)");
+            }
+        } while (false);
         return;
     }
     writeFloat(pl::kBoxAlphaSlot, 128.0f / 255.0f);
@@ -147,7 +170,12 @@ void PlayerList::onScansReady()
         m_healthAttribute.store(memory::ripTarget(site, 3), std::memory_order_relaxed);
     }
     if (m_healthAttribute.load(std::memory_order_relaxed) == nullptr) {
-        log().warn(L"PlayerList: the health attribute was not found; hearts are not shown");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("PlayerList.failure163", L"PlayerList: the health attribute was not found; hearts are not shown", "PlayerList: the health attribute was not found; hearts are not shown");
+            }
+        } while (false);
     }
     prepareFaceDirectory();
     cui::addHudObserver(&PlayerList::onHudCreated);
@@ -180,7 +208,12 @@ PlayerList::LevelSlots PlayerList::inspectSlots(const void* vtable)
             else result.fetch = fn;
         } else if (!m_badSlotLogged[i]) {
             m_badSlotLogged[i] = true;
-            log().warn(L"PlayerList: Level vtable slot +0x{:x} has an unexpected getter; value unavailable", kSlots[i]);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("PlayerList.notice202", std::format(L"PlayerList: Level vtable slot +0x{:x} has an unexpected getter; value unavailable", kSlots[i]), "PlayerList: a Level getter has an unexpected shape; that value is unavailable");
+                }
+            } while (false);
         }
     }
     m_slots.emplace(vtable, result);
@@ -223,11 +256,30 @@ void PlayerList::onPlayerViewUpdate()
                 sample.objective = objectiveOk && objective != nullptr;
                 const bool scoresOk = objectiveOk && (!sample.objective
                     || pl::mem::readScores(scoreboard, objective, ids.data(), count, has.data(), scores.data()));
+                sample.scoreboardReadable = scoresOk;
                 if (!scoresOk && !m_scoreReadLogged) {
                     m_scoreReadLogged = true;
-                    log().warn(L"PlayerList: scoreboard tables unreadable or over the 65536-entry limit; scores left blank");
+                    do {
+                        static std::atomic_bool nbTold{false};
+                        if (!nbTold.exchange(true)) {
+                            notice::failOnce("PlayerList.failure245", L"PlayerList: scoreboard tables unreadable or over the 65536-entry limit; scores left blank", "PlayerList: scoreboard tables unreadable or over the 65536-entry limit; scores left blank");
+                        }
+                    } while (false);
                 }
             }
+            if (!sample.scoreboardReadable) { sample.objective = false; has.fill(false); }
+            if (!sample.scoreboardReadable) { do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("PlayerList.scoreboard", L"PlayerList: score and heart columns stopped because the scoreboard could not be read.", "PlayerList: score and heart columns stopped because the scoreboard could not be read.");
+                }
+            } while (false); }
+            if (slots.fetch == nullptr) { do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("PlayerList.fetchEntity", L"PlayerList: the list stopped because the fetchEntity slot is unavailable.", "PlayerList: the list stopped because the fetchEntity slot is unavailable.");
+                }
+            } while (false); sample.readable = false; }
             sample.entries.reserve(raw.size());
             for (int i = 0; i < count; ++i) {
                 const auto& player = raw[i];
@@ -279,9 +331,12 @@ void PlayerList::publish(bool held, std::uint64_t now)
 {
     if (!held || m_shuttingDown.load(std::memory_order_relaxed)) { hide(); return; }
     Sample sample;
-    { std::lock_guard lock(m_sampleMutex); sample = m_sample; }
-    if (!sample.readable || sample.at == 0 || now - sample.at > 1000) { hide(); return; }
-    if (m_visible && now - m_lastPublish < 50) return;
+    {
+        std::lock_guard lock(m_sampleMutex);
+        if (!m_sample.readable || m_sample.at == 0 || now - m_sample.at > 1000) { hide(); return; }
+        if (m_visible && now - m_lastPublish < 50) return;
+        sample = m_sample;
+    }
     pl::sortEntries(sample.entries);
     if (sample.entries.size() > pl::kMaxPlayers) sample.entries.resize(pl::kMaxPlayers);
     const int count = static_cast<int>(sample.entries.size());
@@ -295,7 +350,7 @@ void PlayerList::publish(bool held, std::uint64_t now)
     }
     const auto arrangement = pl::arrange(count);
     bool heartsMode = false;
-    if (!sample.objective) {
+    if (sample.scoreboardReadable && !sample.objective) {
         for (const auto& entry : sample.entries) heartsMode = heartsMode || (!entry.spectator && entry.health >= 0);
     }
     const bool showPlatform = m_showPlatform.load(std::memory_order_relaxed);
@@ -315,7 +370,7 @@ void PlayerList::publish(bool held, std::uint64_t now)
         if (width > nameWidth) { nameWidth = width; widestName = name; }
         if (entry.hasScore && !heartsMode) {
             const auto score = pl::scoreText(entry.score);
-            if (const int width = pl::estimateWidth(score); width > scoreWidth) { scoreWidth = width; widestScore = score; }
+            if (const int measured = pl::estimateWidth(score); measured > scoreWidth) { scoreWidth = measured; widestScore = score; }
         }
     }
     std::vector<std::string> facePaths(sample.entries.size());
@@ -409,9 +464,12 @@ void PlayerList::onHudCreated(void* ctrl)
         pl::bindName('h', i, name, sizeof(name)); floats += cui::bindPersistentFloat(ctrl, name, pl::kHealthSlot + i) ? 1 : 0;
     }
     if (self.m_bindLogs.fetch_add(1, std::memory_order_relaxed) == 0) {
-        if (texts == 242 && bools == 171 && floats == 163)
-            log().info(L"PlayerList: bound {} text / {} bool / {} float values to the HUD controller", texts, bools, floats);
-        else log().warn(L"PlayerList: bound only {}/242 text / {}/171 bool / {}/163 float values", texts, bools, floats);
+        if (texts != 242 || bools != 171 || floats != 163) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("PlayerList.failure444", std::format(L"PlayerList: bound only {}/242 text / {}/171 bool / {}/163 float values", texts, bools, floats), "PlayerList: some values could not be bound to the HUD controller");
+            }
+        } while (false);
     }
 }
 
@@ -442,7 +500,7 @@ MenuItem PlayerList::buildMenu()
     return item;
 }
 
-void PlayerList::loadConfig(const nlohmann::json& section)
+void PlayerList::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_enabledWasInConfig = section.contains("enabled");
@@ -455,7 +513,7 @@ void PlayerList::loadConfig(const nlohmann::json& section)
     m_showPlatform.store(Config::getBool(section, "showPlatform", true), std::memory_order_relaxed);
 }
 
-void PlayerList::saveConfig(nlohmann::json& section) const
+void PlayerList::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["listKeys"] = m_listKey.combo();

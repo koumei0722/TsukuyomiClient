@@ -4,6 +4,7 @@
 #include "core/Notice.h"
 #include "game/BlockRegistry.h"
 #include "game/BlockWrite.h"
+#include "game/BuildOver.h"
 #include "game/GameData.h"
 #include "memory/Memory.h"
 #include <Windows.h>
@@ -131,6 +132,7 @@ void findGuarded(const World* world, void* actor, const float* feet, const float
             auto* const capacity = *reinterpret_cast<std::byte**>(p + 0x10);
             out->completion = *reinterpret_cast<std::uint8_t*>(p + 0x20);
             const std::size_t count = begin && end > begin ? static_cast<std::size_t>(end - begin) / kNodeSize : 0;
+            if (count > out->capacity) out->completion = 0;
             out->count = 0;
             for (std::size_t i = 0; i < count && out->count < out->capacity; ++i) {
                 const auto* node = reinterpret_cast<const std::int32_t*>(begin + i * kNodeSize);
@@ -155,7 +157,7 @@ bool initialize()
     auto* const regionSite = net::site(Site::BlockSourceCtorSite);
     auto* const dimensionSite = net::site(Site::DimensionChunkSourceSite);
     if (!site || !regionSite || !dimensionSite) {
-        log().warn(L"Bot: the game's pathfinder signatures are unavailable; walking along a path is unavailable");
+        (notice::failOnce("GamePath.nbD184", L"Bot: the game's pathfinder signatures are unavailable; walking along a path is unavailable", "Bot: the game's pathfinder signatures are unavailable; walking along a path is unavailable"), log().warn(L"Bot: the game's pathfinder signatures are unavailable; walking along a path is unavailable"));
         return false;
     }
     g_ctor = reinterpret_cast<CtorFn>(callTarget(site, 0xb));
@@ -173,17 +175,14 @@ bool initialize()
     if (memory::copyGuarded(regionSite + 0xa, &rel, 4)) g_regionVtable = regionSite + 0xe + rel;
     if (!memory::copyGuarded(dimensionSite + 11, &g_chunkSourceOffset, 4) || g_chunkSourceOffset == 0 || g_chunkSourceOffset > 0x1000) g_chunkSourceOffset = 0;
     if (auto* const askSite = net::site(Site::SubChunkAskSite)) g_dimensionId = reinterpret_cast<DimensionIdFn>(callTarget(askSite, 0x34));
-    if (!g_dimensionId) log().warn(L"Bot: the game's getDimensionId is unavailable; far bots and bots in other dimensions cannot walk along a path");
+    if (!g_dimensionId) (notice::failOnce("GamePath.nbD207", L"Bot: the game's getDimensionId is unavailable; far bots and bots in other dimensions cannot walk along a path", "Bot: the game's getDimensionId is unavailable; far bots and bots in other dimensions cannot walk along a path"), log().warn(L"Bot: the game's getDimensionId is unavailable; far bots and bots in other dimensions cannot walk along a path"));
     const bool ok = g_ctor && g_extract && g_find && g_destroyData && g_destroyFinder && g_delete && g_regionCtor && g_regionVtable && g_chunkSourceOffset;
     if (!ok) {
-        log().warn(L"Bot: the game's pathfinder functions are unavailable; walking along a path is unavailable");
+        (notice::failOnce("GamePath.nbD210", L"Bot: the game's pathfinder functions are unavailable; walking along a path is unavailable", "Bot: the game's pathfinder functions are unavailable; walking along a path is unavailable"), log().warn(L"Bot: the game's pathfinder functions are unavailable; walking along a path is unavailable"));
         return false;
     }
     g_ready.store(true, std::memory_order_release);
-    const auto* const base = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
-    log().info(L"Bot: the game's pathfinder is ready (find RVA {:#x}, BlockSource RVA {:#x}, chunk source +{:#x})",
-        static_cast<std::uintptr_t>(reinterpret_cast<const std::byte*>(g_find) - base),
-        static_cast<std::uintptr_t>(reinterpret_cast<const std::byte*>(g_regionCtor) - base), g_chunkSourceOffset);
+    log().info(L"Bot: the game's pathfinder is ready");
     return true;
 }
 bool available() { return g_ready.load(std::memory_order_acquire); }
@@ -194,11 +193,16 @@ std::optional<std::int32_t> playerDimension()
     void* const actor = GameData::instance().player();
     const void* const playerVtable = GameData::instance().playerVtable();
     void* vtable = nullptr;
-    if (!actor || !memory::copyGuarded(actor, &vtable, sizeof vtable) || !memory::inGameModule(vtable) || (playerVtable && vtable != playerVtable))
+    if (!actor || !memory::copyGuarded(actor, &vtable, sizeof vtable) || !memory::inGameModule(vtable) || (!playerVtable || vtable != playerVtable))
         return std::nullopt;
     const auto dimension = dimensionGuarded(actor);
     if (dimension < 0 || dimension > 2) return std::nullopt;
     return dimension;
+}
+
+void* clientRegion()
+{
+    return buildover::localBlockSource();
 }
 
 namespace {
@@ -222,6 +226,25 @@ std::optional<bool> inLiquidIn(void* level, void* dimension, void* source, proto
     if (!level || !dimension || !source) return std::nullopt;
     const World world{level, dimension, source};
     return liquidWorld(&world, feet);
+}
+namespace {
+bool blocksGuarded(const World* world, const std::int32_t (*positions)[3], std::size_t count, const void** out)
+{
+    alignas(16) std::byte region[kRegionSize] = {};
+    __try {
+        g_regionCtor(region, world->level, world->dimension, world->source, false, true, false, false);
+        auto** const vtable = *reinterpret_cast<void***>(region);
+        for (std::size_t i = 0; i < count; ++i) out[i] = reinterpret_cast<GetBlockFn>(vtable[kGetBlockSlot])(region, positions[i]);
+        reinterpret_cast<RegionDestroyFn>(vtable[0])(region, 0);
+        return true;
+    } __except (memoryException(GetExceptionCode())) { return false; }
+}
+}
+bool blocksIn(void* level, void* dimension, void* source, const std::int32_t (*positions)[3], std::size_t count, const void** out)
+{
+    if (!available() || !level || !dimension || !source) return false;
+    const World world{level, dimension, source};
+    return blocksGuarded(&world, positions, count, out);
 }
 namespace {
 int liquidGuarded(const World* world, const std::int32_t (*positions)[3], int count)
@@ -248,8 +271,8 @@ std::optional<bool> liquidWorld(const World* given, protocol::Vec3 feet)
     World world{};
     if (given) world = *given;
     else {
-        void* const region = blockwrite::renderRegion();
-        if (!region || !blockwrite::regionIsAlive(region) || !worldGuarded(region, &world)) return std::nullopt;
+        void* const region = clientRegion();
+        if (!region || !worldGuarded(region, &world)) return std::nullopt;
     }
     std::int32_t positions[8][3] = {};
     int count = 0;
@@ -276,13 +299,13 @@ std::optional<Found> findWorld(const World* given, protocol::Vec3 feet, PathNode
     World world{};
     if (given) world = *given;
     else {
-        void* const region = blockwrite::renderRegion();
-        if (!region || !blockwrite::regionIsAlive(region) || !worldGuarded(region, &world)) { error = "the world is not loaded"; return std::nullopt; }
+        void* const region = clientRegion();
+        if (!region || !worldGuarded(region, &world)) { error = "the world is not loaded"; return std::nullopt; }
     }
     void* const actor = GameData::instance().player();
     const void* const playerVtable = GameData::instance().playerVtable();
     void* vtable = nullptr;
-    if (!actor || !memory::copyGuarded(actor, &vtable, sizeof vtable) || !memory::inGameModule(vtable) || (playerVtable && vtable != playerVtable)) {
+    if (!actor || !memory::copyGuarded(actor, &vtable, sizeof vtable) || !memory::inGameModule(vtable) || (!playerVtable || vtable != playerVtable)) {
         error = "the main player is not available"; return std::nullopt;
     }
     Found found;

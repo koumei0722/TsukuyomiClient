@@ -86,6 +86,6 @@ using Packet = std::variant<Text, SetTime, StartGameHead, AddPlayer, AddActor, R
     SpawnParticleEffect, LevelSoundEvent, UpdatePlayerGameType, ItemRegistry, PlayerAuthInputHead>;
 struct Received { bool sent = false; Packet packet; };
 bool wanted(std::uint16_t id, bool sent);
-std::optional<Packet> parse(std::uint16_t id, std::span<const std::uint8_t> body, bool sent);
-void setShieldNetworkId(int id);
+std::optional<Packet> parse(std::uint16_t id, std::span<const std::uint8_t> body, bool sent, bool* nothing = nullptr);
+std::optional<Nbt> readNetworkNbt(std::span<const std::uint8_t> bytes, std::size_t& consumed);
 }

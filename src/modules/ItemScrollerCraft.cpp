@@ -1,12 +1,13 @@
+#include <atomic>
 #include "modules/ItemScroller.h"
 
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "core/Paths.h"
 #include "core/Strings.h"
+#include "game/GameData.h"
 #include "game/CraftAmount.h"
 #include "game/PlaceAmount.h"
-#include "game/ItemStackRequest.h"
 
 #include <Windows.h>
 
@@ -57,10 +58,12 @@ ItemScroller::Ingredient ItemScroller::ingredientOf(const void* stack) const
         ing.aux = cui::auxOf(stack);
         ing.tagKnown = cui::tagHashOf(stack, ing.tag);
         if (!ing.tagKnown) {
-            notice::failOnce("ItemScroller.tagHash",
-                             L"ItemScroller: the NBT of " + toUtf16(ing.name)
-                                 + L" could not be hashed (CompoundTag::hash); the recipe will not compare NBT",
-                             "ItemScroller: recipes cannot tell items apart by NBT");
+            {
+                static std::atomic_bool told{false};
+                if (!told.exchange(true)) {
+                    notice::failOnce("ItemScroller.tagHash", L"ItemScroller: recipe NBT is unavailable; storing or matching this recipe stopped.", "ItemScroller: recipe NBT is unavailable; storing or matching this recipe stopped.");
+                }
+            }
         }
     }
     return ing;
@@ -79,46 +82,20 @@ bool ItemScroller::matchesIngredient(const void* stack, const Ingredient& ing) c
     }
     std::uint64_t tag = 0;
     if (!cui::tagHashOf(stack, tag)) {
-        notice::failOnce("ItemScroller.tagHash",
-                         L"ItemScroller: the NBT of " + toUtf16(ing.name)
-                             + L" could not be hashed (CompoundTag::hash); items with NBT never match a recipe",
-                         "ItemScroller: recipes cannot tell items apart by NBT");
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.tagHash", L"ItemScroller: recipe NBT is unavailable; storing or matching this recipe stopped.", "ItemScroller: recipe NBT is unavailable; storing or matching this recipe stopped.");
+            }
+        }
         return false;
     }
     return tag == ing.tag;
 }
 
-namespace {
-
-int mapCell(int index, int fromSize, int toSize)
-{
-    const int fw = (fromSize == 4) ? 2 : 3;
-    const int tw = (toSize == 4) ? 2 : 3;
-    const int r = index / fw;
-    const int c = index % fw;
-    if (r >= tw || c >= tw) {
-        return -1;
-    }
-    return r * tw + c;
-}
-
-}
-
 bool ItemScroller::wantedCells(const Recipe& recipe, int gridSize, std::vector<Ingredient>& want)
 {
-    const int fromSize = recipe.gridSize == 0 ? 9 : recipe.gridSize;
-    want.assign(static_cast<size_t>(gridSize), Ingredient{});
-    for (size_t j = 0; j < recipe.items.size() && static_cast<int>(j) < fromSize; ++j) {
-        if (recipe.items[j].empty()) {
-            continue;
-        }
-        const int cell = mapCell(static_cast<int>(j), fromSize, gridSize);
-        if (cell < 0) {
-            return false;
-        }
-        want[static_cast<size_t>(cell)] = recipe.items[j];
-    }
-    return true;
+    return itemscrollerlogic::wantedCells(recipe, gridSize, want);
 }
 
 bool ItemScroller::gridMatchesRecipe(const Recipe& recipe) const
@@ -159,6 +136,7 @@ void ItemScroller::storeRecipeFromGrid(bool clearIfEmpty)
         rec.items[i] = ingredientOf(stackOf(grid[i]));
     }
     rec.result = ingredientOf(out);
+    if (!rec.result.tagKnown || std::any_of(rec.items.begin(), rec.items.end(), [](const Ingredient& i) { return !i.empty() && !i.tagKnown; })) return;
     rec.resultCount = cui::countOf(out);
     {
         const std::lock_guard lock(m_recipesMutex);
@@ -186,10 +164,7 @@ ItemScroller::Step ItemScroller::clearGridStep()
         if (!budgetLeft()) {
             return Step::Yield;
         }
-        if (!shiftClickWithCheck(grid[i]) || !isEmptySlot(grid[i])) {
-            std::vector<Slot> targets = slotsOf(Group::Player);
-            moveItemsToTargets(grid[i], targets, false);
-        }
+        (void)shiftClickWithCheck(grid[i]);
         if (!isEmptySlot(grid[i])) {
             ok = false;
         }
@@ -199,6 +174,7 @@ ItemScroller::Step ItemScroller::clearGridStep()
 
 ItemScroller::Step ItemScroller::fillGridStep(const Recipe& recipe, bool fillStacks)
 {
+    if (!craftHooksReady()) return Step::Done;
     if (recipe.empty() || !cursorEmpty()) {
         return Step::Fail;
     }
@@ -215,9 +191,7 @@ ItemScroller::Step ItemScroller::fillGridStep(const Recipe& recipe, bool fillSta
             if (!budgetLeft()) {
                 return Step::Yield;
             }
-            if (!shiftClickWithCheck(cell) || !isEmptySlot(cell)) {
-                moveItemsToTargets(cell, slotsOf(Group::Player), false);
-            }
+            (void)shiftClickWithCheck(cell);
             if (!isEmptySlot(cell)) {
                 return Step::Fail;
             }
@@ -243,9 +217,9 @@ ItemScroller::Step ItemScroller::fillGridStep(const Recipe& recipe, bool fillSta
         int maxStack = 0;
         for (const Slot& s : slotsOf(Group::Player)) {
             const void* st = stackOf(s);
-            if (matchesIngredient(st, ing)) {
+            if (matchesIngredient(st, ing) && movableIn(s) > 0) {
                 sources.push_back(s);
-                total += cui::countOf(st);
+                total += movableIn(s);
                 maxStack = std::max(maxStack, cui::maxStackOf(st));
             }
         }
@@ -275,7 +249,7 @@ ItemScroller::Step ItemScroller::fillGridStep(const Recipe& recipe, bool fillSta
                     if (placedAny && !budgetLeft()) {
                         return Step::Yield;
                     }
-                    while (src < sources.size() && isEmptySlot(sources[src])) {
+                    while (src < sources.size() && movableIn(sources[src]) <= 0) {
                         ++src;
                     }
                     if (src >= sources.size()) {
@@ -283,6 +257,9 @@ ItemScroller::Step ItemScroller::fillGridStep(const Recipe& recipe, bool fillSta
                     }
                     holding = sources[src];
                     leftClick(holding);
+                    if (m_leaveOne) {
+                        rightClick(holding);
+                    }
                     if (cursorEmpty()) {
                         return Step::Fail;
                     }
@@ -332,6 +309,9 @@ void ItemScroller::enqueueFillGrid(bool fillStacks)
 
 void ItemScroller::enqueueCraftAsManyAsPossible()
 {
+    m_craftPendingTimedOut = false;
+    m_craftPendingSince = {};
+    if (!craftHooksReady()) return;
     const Recipe recipe = selectedRecipe();
     if (recipe.empty()) {
         return;
@@ -350,7 +330,7 @@ void ItemScroller::enqueueCraftAsManyAsPossible()
                 return false;
             }
             if (!craftPendingSettled()) {
-                return false;
+                return m_craftPendingTimedOut;
             }
             if (!cursorEmpty()) {
                 return true;
@@ -407,10 +387,17 @@ ItemScroller::Step ItemScroller::throwCraftResultsStep(const Recipe& recipe)
     }
     for (const Slot& s : slotsOf(Group::Player)) {
         if (matchesIngredient(stackOf(s), recipe.result)) {
+            if (m_leaveOne && countIn(s) <= 1) {
+                continue;
+            }
             if (!budgetLeft()) {
                 return Step::Yield;
             }
-            dropStack(s);
+            if (m_leaveOne) {
+                dropLeaveOne(s);
+            } else {
+                dropStack(s);
+            }
         }
     }
     return Step::Done;
@@ -453,28 +440,32 @@ ItemScroller::Step ItemScroller::throwNonRecipeItemsStep(const Recipe& recipe)
 {
     const std::vector<Slot> grid = gridSlots();
     const int gridSize = static_cast<int>(grid.size());
-    const int fromSize = recipe.gridSize == 0 ? 9 : recipe.gridSize;
+    std::vector<Ingredient> wanted;
+    if (!wantedCells(recipe, gridSize, wanted)) return Step::Fail;
     for (int i = 0; i < gridSize; ++i) {
         const void* st = stackOf(grid[static_cast<size_t>(i)]);
-        if (cui::isEmpty(st)) {
-            continue;
-        }
-        bool wanted = false;
-        for (size_t j = 0; j < recipe.items.size(); ++j) {
-            if (mapCell(static_cast<int>(j), fromSize, gridSize) == i
-                && matchesIngredient(st, recipe.items[j])) {
-                wanted = true;
-            }
-        }
-        if (!wanted) {
-            const Ingredient bad = ingredientOf(st);
+        if (cui::isEmpty(st)) continue;
+        const Ingredient bad = ingredientOf(st);
+        if (bad.empty() || !bad.tagKnown) return Step::Fail;
+        const auto& expected = wanted[static_cast<size_t>(i)];
+        if (bad.name != expected.name || bad.aux != expected.aux || (expected.tagKnown && bad.tag != expected.tag)) {
             for (Group g : {Group::Grid, Group::Player}) {
                 for (const Slot& s : slotsOf(g)) {
-                    if (matchesIngredient(stackOf(s), bad)) {
+                    const auto candidate = ingredientOf(stackOf(s));
+                    if (!candidate.empty() && !candidate.tagKnown) return Step::Fail;
+                    if (candidate.same(bad)) {
+                        const bool keep = m_leaveOne && g == Group::Player;
+                        if (keep && countIn(s) <= 1) {
+                            continue;
+                        }
                         if (!budgetLeft()) {
                             return Step::Yield;
                         }
-                        dropStack(s);
+                        if (keep) {
+                            dropLeaveOne(s);
+                        } else {
+                            dropStack(s);
+                        }
                     }
                 }
             }
@@ -485,6 +476,7 @@ ItemScroller::Step ItemScroller::throwNonRecipeItemsStep(const Recipe& recipe)
 
 void ItemScroller::rightClickCraftOneStack(const Slot& output)
 {
+    if (!craftHooksReady()) return;
     const void* out = stackOf(output);
     if (cui::isEmpty(out)) {
         return;
@@ -605,19 +597,28 @@ bool ItemScroller::gridOrCursorPending() const
 
 bool ItemScroller::craftPendingSettled()
 {
+    if (m_craftPendingTimedOut) return false;
     if (!pendingStacks()) {
-        m_craftPendingSince = 0;
+        m_craftPendingSince = {};
         return true;
     }
-    const unsigned long long now = GetTickCount64();
-    if (m_craftPendingSince == 0) {
-        m_craftPendingSince = now;
+    if (m_craftPendingSince.ms == 0) {
+        m_craftPendingSince = GameData::instance().replyMark();
     }
-    if (now - m_craftPendingSince < 5000) {
+    if (!GameData::instance().replyOverdue(m_craftPendingSince, 5000)) {
         return false;
     }
-    m_craftPendingSince = 0;
-    return true;
+    do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("ItemScroller.craftPending", L"ItemScroller: crafting stopped because pending stacks were not confirmed within five seconds.", "ItemScroller: crafting stopped because pending stacks were not confirmed within five seconds.");
+        }
+    } while (false);
+    m_craftPendingTimedOut = true;
+    m_massCraftHold = false;
+    m_mcActiveWas = false;
+    endMassCraftSession();
+    return false;
 }
 
 void ItemScroller::putBackCursor(const Recipe& recipe)
@@ -702,8 +703,16 @@ int ItemScroller::craftItemsForEmptyHand(const Slot& output) const
     return (anyIngredient && sets >= 2) ? sets * perSet : 0;
 }
 
+bool ItemScroller::craftHooksReady() const
+{
+    if (!craftamount::available()) { notice::failOnce("ItemScroller.craftAmount", L"ItemScroller: mass crafting is unavailable because CraftFromOutput is missing.", "ItemScroller: mass crafting is unavailable because CraftFromOutput is missing."); return false; }
+    if (!placeamount::available()) { notice::failOnce("ItemScroller.placeAmount", L"ItemScroller: crafting-grid filling is unavailable because ContainerTransfer is missing.", "ItemScroller: crafting-grid filling is unavailable because ContainerTransfer is missing."); return false; }
+    return true;
+}
+
 bool ItemScroller::leftClickOutput(const Slot& output)
 {
+    if (!craftHooksReady()) return false;
     const int items = craftItemsForEmptyHand(output);
     if (items > 0) {
         craftamount::setNext(items);
@@ -715,17 +724,17 @@ bool ItemScroller::leftClickOutput(const Slot& output)
 
 bool ItemScroller::placeFromCursor(const Slot& slot, int items)
 {
-    if (items >= 2 && placeamount::available()) {
-        placeamount::setNext(items);
-    }
+    if (items >= 2 && !craftHooksReady()) return false;
+    placeamount::setNext(items >= 2 ? items : 0);
     const bool ok = rightClick(slot);
     placeamount::clear();
-    return ok;
+    return ok && !placeamount::failed();
 }
 
 void ItemScroller::endMassCraftSession()
 {
     m_harvestReady = false;
+    m_fillUnfinished = false;
 
 }
 
@@ -734,6 +743,8 @@ void ItemScroller::massCraftTick()
     const bool active = (comboHeld(m_keys[kMassCraft].keys, true) || m_massCraftHold)
                         && !selectedRecipe().empty();
     if (!active) {
+        m_craftPendingTimedOut = false;
+        m_craftPendingSince = {};
         if (m_mcActiveWas) {
             m_mcActiveWas = false;
             if (matchesIngredient(cursor(), selectedRecipe().result) && budgetLeft()) {
@@ -743,27 +754,17 @@ void ItemScroller::massCraftTick()
         }
         return;
     }
+    if (m_craftPendingTimedOut) return;
     if (!m_mcActiveWas) {
         m_mcActiveWas = true;
-        if (!craftamount::available()) {
-            notice::failOnce("ItemScroller.craftAmount",
-                             L"ItemScroller: the craft-from-output hook (CraftFromOutput) is missing; mass craft makes one set per click",
-                             "ItemScroller: mass craft is slower (one set per click)");
-        }
-        if (!placeamount::available()) {
-            notice::failOnce("ItemScroller.placeAmount",
-                             L"ItemScroller: the container transfer hook (ContainerTransfer) is missing; the grid is filled one item per click",
-                             "ItemScroller: filling the crafting grid is slower (one item per click)");
-        }
     }
+    if (!craftHooksReady()) { endMassCraftSession(); return; }
 
-    massCraftStep();
+    massCraftStep(selectedRecipe());
 }
 
-void ItemScroller::massCraftStep()
+ItemScroller::MassCraftProgress ItemScroller::massCraftStep(const Recipe& recipe)
 {
-    const Recipe recipe = selectedRecipe();
-
     const Slot out = outputSlot();
     for (int i = 0; i < 36 && budgetLeft(); ++i) {
         if (m_harvestReady && matchesIngredient(stackOf(out), recipe.result) && gridMatchesRecipe(recipe)) {
@@ -778,21 +779,27 @@ void ItemScroller::massCraftStep()
             continue;
         }
         m_harvestReady = false;
-        if (!craftPendingSettled()) {
-            break;
-        }
-        putBackCursor(recipe);
-        if (!cursorEmpty()) {
-            break;
-        }
-        if (throwCraftResultsStep(recipe) == Step::Yield || throwNonRecipeItemsStep(recipe) == Step::Yield) {
-            break;
+        if (!m_fillUnfinished) {
+            if (!craftPendingSettled()) {
+                break;
+            }
+            putBackCursor(recipe);
+            if (!cursorEmpty()) {
+                break;
+            }
+            if (throwCraftResultsStep(recipe) == Step::Yield || throwNonRecipeItemsStep(recipe) != Step::Done) {
+                break;
+            }
         }
         const Step fill = fillGridStep(recipe, true);
+        m_fillUnfinished = fill == Step::Yield;
         if (fill == Step::Yield) {
             break;
         }
         if (!matchesIngredient(stackOf(out), recipe.result) || !gridMatchesRecipe(recipe)) {
+            if (fill == Step::Done && !pendingStacks()) {
+                return MassCraftProgress::Exhausted;
+            }
             break;
         }
         if (gridOrCursorPending()) {
@@ -800,6 +807,117 @@ void ItemScroller::massCraftStep()
         }
         m_harvestReady = true;
     }
+    return MassCraftProgress::Busy;
+}
+
+struct ItemScroller::BotCraftSwap {
+    ItemScroller& self;
+    BotCraft& state;
+    int clicks;
+    bool harvestReady, fillUnfinished, timedOut, mcActiveWas, hold, leaveOne;
+    replywait::Mark pendingSince;
+    Slot cursorSource;
+    BotCraftSwap(ItemScroller& s, BotCraft& b)
+        : self(s), state(b), clicks(s.m_clicksThisTick), harvestReady(s.m_harvestReady), fillUnfinished(s.m_fillUnfinished), timedOut(s.m_craftPendingTimedOut),
+          mcActiveWas(s.m_mcActiveWas), hold(s.m_massCraftHold.load()), leaveOne(s.m_leaveOne), pendingSince(s.m_craftPendingSince),
+          cursorSource(s.m_cursorSource)
+    {
+        self.m_clicksThisTick = 0;
+        self.m_leaveOne = state.leaveOne;
+        self.m_harvestReady = state.harvestReady;
+        self.m_fillUnfinished = state.fillUnfinished;
+        self.m_craftPendingTimedOut = state.timedOut;
+        self.m_craftPendingSince = state.pendingSince;
+        self.m_cursorSource = Slot{};
+    }
+    ~BotCraftSwap()
+    {
+        state.harvestReady = self.m_harvestReady;
+        state.fillUnfinished = self.m_fillUnfinished;
+        state.timedOut = self.m_craftPendingTimedOut;
+        state.pendingSince = self.m_craftPendingSince;
+        self.m_clicksThisTick = clicks;
+        self.m_harvestReady = harvestReady;
+        self.m_fillUnfinished = fillUnfinished;
+        self.m_craftPendingTimedOut = timedOut;
+        self.m_craftPendingSince = pendingSince;
+        self.m_mcActiveWas = mcActiveWas;
+        self.m_massCraftHold.store(hold);
+        self.m_cursorSource = cursorSource;
+        self.m_leaveOne = leaveOne;
+    }
+    BotCraftSwap(const BotCraftSwap&) = delete;
+    BotCraftSwap& operator=(const BotCraftSwap&) = delete;
+};
+
+itemscrollerlogic::Recipe ItemScroller::recipeByNumber(int number)
+{
+    if (number < 1 || number > kRecipeCount) {
+        return {};
+    }
+    if (!m_recipesLoaded) {
+        loadRecipes();
+    }
+    const std::lock_guard lock(m_recipesMutex);
+    return m_recipes[static_cast<size_t>(number - 1)];
+}
+
+bool ItemScroller::recipeFitsGrid(const Recipe& recipe, int gridSize)
+{
+    std::vector<Ingredient> want;
+    return !recipe.empty() && wantedCells(recipe, gridSize, want);
+}
+
+int ItemScroller::craftingGridSize() const
+{
+    return isCraftingScreen() ? cui::collectionSize(kGrid) : 0;
+}
+
+ItemScroller::BotCraftStatus ItemScroller::botCraftStep(const Recipe& recipe, BotCraft& state)
+{
+    if (recipe.empty() || state.timedOut || !cui::hasScreen() || !craftHooksReady()) {
+        return BotCraftStatus::Failed;
+    }
+    BotCraftSwap swap(*this, state);
+    const MassCraftProgress progress = massCraftStep(recipe);
+    if (m_craftPendingTimedOut) {
+        return BotCraftStatus::Failed;
+    }
+    switch (progress) {
+    case MassCraftProgress::Exhausted: return BotCraftStatus::Exhausted;
+    default: return BotCraftStatus::Working;
+    }
+}
+
+bool ItemScroller::botCraftPutBack(const Recipe& recipe, BotCraft& state)
+{
+    if (!cui::hasScreen()) {
+        return false;
+    }
+    BotCraftSwap swap(*this, state);
+    putBackCursor(recipe);
+    if (!cursorEmpty()) {
+        return false;
+    }
+    return clearGridStep() != Step::Yield;
+}
+
+int ItemScroller::movableIn(const Slot& s) const
+{
+    const int n = countIn(s);
+    return m_leaveOne && groupOf(s.coll) == Group::Player ? std::max(n - 1, 0) : n;
+}
+
+int ItemScroller::botMoveAllButOne(const std::string& coll, int index)
+{
+    if (!cui::hasScreen()) {
+        return 0;
+    }
+    const int before = m_clicksThisTick;
+    (void)tryMoveAllButOneItemToOtherInventory(Slot{coll, index});
+    const int used = m_clicksThisTick - before;
+    m_clicksThisTick = before;
+    return used;
 }
 
 void ItemScroller::changeRecipeSelection(int index)
@@ -874,16 +992,44 @@ void ItemScroller::loadRecipes()
         selected = m_selectedRecipe;
     }
     std::ifstream in{std::filesystem::path(recipeFilePath())};
-    if (!in) return;
-    nlohmann::json root;
-    try {
-        in >> root;
-    } catch (const nlohmann::json::exception&) {
-        log().warn(L"ItemScroller: the recipe file could not be read");
+    if (!in) {
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::path(recipeFilePath()), ec) || ec) {
+            m_recipesUnreadable = true;
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("ItemScroller.recipesRead", L"ItemScroller: recipes are unreadable; the file will not be overwritten.", "ItemScroller: recipes are unreadable; the file will not be overwritten.");
+                }
+            } while (false);
+        }
         return;
     }
-    if (!itemscrollerlogic::readRecipes(root, recipes, selected)) {
-        log().warn(L"ItemScroller: the recipe file has invalid field types");
+    tsukuyomi::Json root;
+    try {
+        in >> root;
+    } catch (const tsukuyomi::Json::exception&) {
+        m_recipesUnreadable = true;
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ItemScrollerCraft.failure990", L"ItemScroller: the recipe file could not be read", "ItemScroller: the recipe file could not be read");
+            }
+        } while (false);
+        return;
+    }
+    bool rowsReadable = true;
+    if (const auto rows = root.find("recipes"); rows != root.end() && rows->is_array()) {
+        rowsReadable = std::all_of(rows->begin(), rows->end(), [](const auto& row) { return row.is_object(); });
+    }
+    if (!rowsReadable || !itemscrollerlogic::readRecipes(root, recipes, selected)) {
+        m_recipesUnreadable = true;
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ItemScrollerCraft.failure994", L"ItemScroller: the recipe file has invalid field types", "ItemScroller: the recipe file has invalid field types");
+            }
+        } while (false);
         return;
     }
     const std::lock_guard lock(m_recipesMutex);
@@ -898,44 +1044,45 @@ void ItemScroller::saveRecipes() const
     int selected;
     {
         const std::lock_guard lock(m_recipesMutex);
-        if (!m_recipesLoaded || !m_recipesDirty) return;
+        if (m_recipesUnreadable || !m_recipesLoaded || !m_recipesDirty) return;
         recipes = m_recipes;
         selected = m_selectedRecipe;
         m_recipesDirty = false;
     }
     bool saved = false;
     try {
-        nlohmann::json root;
+        tsukuyomi::Json root;
         root["selected"] = selected;
-        nlohmann::json list = nlohmann::json::array();
+        tsukuyomi::Json list = tsukuyomi::Json::array();
         for (int i = 0; i < kRecipeCount; ++i) {
             const Recipe& r = recipes[static_cast<size_t>(i)];
             if (r.empty()) continue;
             auto writeIng = [](const Ingredient& ing) {
-                nlohmann::json o = {{"name", ing.name}, {"aux", ing.aux}};
+                tsukuyomi::Json o = {{"name", ing.name}, {"aux", ing.aux}};
                 if (ing.tagKnown) o["tag"] = std::format("{:016x}", ing.tag);
                 return o;
             };
-            nlohmann::json j;
+            tsukuyomi::Json j;
             j["index"] = i;
             j["result"] = writeIng(r.result);
             j["count"] = r.resultCount;
             j["grid"] = r.gridSize;
-            nlohmann::json items = nlohmann::json::array();
+            tsukuyomi::Json items = tsukuyomi::Json::array();
             for (const Ingredient& ing : r.items) items.push_back(writeIng(ing));
             j["items"] = std::move(items);
             list.push_back(std::move(j));
         }
         root["recipes"] = std::move(list);
-        std::ofstream out(std::filesystem::path(recipeFilePath()), std::ios::binary | std::ios::trunc);
-        if (out) {
-            out << root.dump(2);
-            out.flush();
-            saved = static_cast<bool>(out);
-        }
+        saved = itemscrollerlogic::saveJson(recipeFilePath(), root);
     } catch (const std::exception&) {
     }
     if (!saved) {
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.recipesWrite", L"ItemScroller: recipes could not be saved; the next save will retry.", "ItemScroller: recipes could not be saved; the next save will retry.");
+            }
+        }
         const std::lock_guard lock(m_recipesMutex);
         m_recipesDirty = true;
     }

@@ -1,4 +1,7 @@
 #include "game/LegacyTransaction.h"
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 
 #include <Windows.h>
 
@@ -98,30 +101,40 @@ struct SendPayload {
     std::byte* action;
 };
 
+void deleteTransaction(void* transaction);
+
 bool sendGuarded(SendPayload& p, const void** faultPc, const void** faultAddress)
 {
+    void* transaction = nullptr;
+    bool actionOwned = false;
     __try {
-        void* transaction = nullptr;
         p.makeTransaction(&transaction, p.transactionType, &p.empty);
-        if (transaction == nullptr) {
-            return false;
-        }
+        if (transaction == nullptr) return false;
 
         void* const inner = static_cast<std::byte*>(transaction) + p.innerOffset;
 
         p.makeAction(p.action, &p.sourceA, p.slotA, p.fromA, p.toA);
+        actionOwned = true;
         p.addAction(inner, p.action);
+        actionOwned = false;
         p.destroyAction(p.action);
 
         p.makeAction(p.action, &p.sourceB, p.slotB, p.fromB, p.toB);
+        actionOwned = true;
         p.addAction(inner, p.action);
+        actionOwned = false;
         p.destroyAction(p.action);
 
         p.send(p.player, &transaction);
-        return true;
-    } __except (faultFilter(GetExceptionInformation(), faultPc, faultAddress)) {
-        return false;
+        if (!transaction) return true;
+    } __except (faultFilter(GetExceptionInformation(), faultPc, faultAddress)) {}
+    if (actionOwned) {
+        __try { p.destroyAction(p.action); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
+    if (transaction) {
+        __try { deleteTransaction(transaction); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    return false;
 }
 
 struct ResyncPayload {
@@ -237,10 +250,13 @@ void LegacyTransaction::onScansReady()
     m_send = scanner.addressAs<SendFn>(Target::SendComplexTransaction);
 
     if (!available()) {
-        log().warn(L"LegacyTransaction: the legacy inventory path is unavailable "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.theLegacyInventoryPathIsUnavailableCreateBuildRelease", std::format(L"LegacyTransaction: the legacy inventory path is unavailable "
                    L"(create {}, build {}, release {}, append {}, send {})",
                    m_makeTransaction != nullptr, m_makeAction != nullptr,
-                   m_destroyAction != nullptr, m_addAction != nullptr, m_send != nullptr);
+                   m_destroyAction != nullptr, m_addAction != nullptr, m_send != nullptr), "LegacyTransaction: the legacy inventory path is unavailable");
+        }
     }
 }
 
@@ -312,11 +328,17 @@ bool LegacyTransaction::apply(void* player, const Change& a, const Change& b)
         if (!m_warnedMissing) {
             m_warnedMissing = true;
             if (m_faulted) {
-                log().warn(L"LegacyTransaction: the legacy inventory path was closed by an "
-                           L"earlier fault, the legacy inventory path is skipped");
+                {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.theLegacyInventoryPathWasClosedByAnEarlier", L"LegacyTransaction: the legacy inventory path was closed by an "
+                           L"earlier fault, the legacy inventory path is skipped", "LegacyTransaction: the legacy inventory path was closed by an earlier fault, the legacy inventory path is skipped");
+                }
             } else {
-                log().warn(L"LegacyTransaction: the helpers were not found, "
-                           L"the legacy inventory path is skipped");
+                {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.theHelpersWereNotFoundTheLegacyInventoryPath", L"LegacyTransaction: the helpers were not found, "
+                           L"the legacy inventory path is skipped", "LegacyTransaction: the helpers were not found, the legacy inventory path is skipped");
+                }
             }
         }
         return false;
@@ -330,8 +352,11 @@ bool LegacyTransaction::apply(void* player, const Change& a, const Change& b)
     if (!playerLooksUsable(player)) {
         if (!m_warnedPlayer) {
             m_warnedPlayer = true;
-            log().warn(L"LegacyTransaction: the player object does not look like the local one, "
-                       L"the legacy path is skipped");
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.thePlayerObjectDoesNotLookLikeTheLocal", L"LegacyTransaction: the player object does not look like the local one, "
+                       L"the legacy path is skipped", "LegacyTransaction: the player object does not look like the local one, the legacy path is skipped");
+            }
         }
         return false;
     }
@@ -371,9 +396,12 @@ bool LegacyTransaction::apply(void* player, const Change& a, const Change& b)
     const void* faultAddress = nullptr;
     const bool sent = sendGuarded(payload, &faultPc, &faultAddress);
     if (faultPc != nullptr) {
-        log().error(L"LegacyTransaction: faulted at {} while touching {}, "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.faultedAtWhileTouchingTheLegacyPathIsDisabled", std::format(L"LegacyTransaction: faulted at {} while touching {}, "
                     L"the legacy path is disabled",
-                    faultPc, faultAddress);
+                    faultPc, faultAddress), "Legacy inventory transactions stopped: a game function faulted");
+        }
         m_makeTransaction = nullptr;
         m_faulted = true;
         return false;
@@ -389,8 +417,11 @@ bool LegacyTransaction::requestResync(void* player)
     if (!playerLooksUsable(player)) {
         if (!m_warnedPlayer) {
             m_warnedPlayer = true;
-            log().warn(L"LegacyTransaction: the player object does not look like the local one, "
-                       L"the legacy path is skipped");
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.thePlayerObjectDoesNotLookLikeTheLocal2", L"LegacyTransaction: the player object does not look like the local one, "
+                       L"the legacy path is skipped", "LegacyTransaction: the player object does not look like the local one, the legacy path is skipped");
+            }
         }
         return false;
     }
@@ -411,9 +442,12 @@ bool LegacyTransaction::requestResync(void* player)
     const void* faultAddress = nullptr;
     const bool sent = resyncGuarded(payload, &faultPc, &faultAddress);
     if (faultPc != nullptr) {
-        log().error(L"LegacyTransaction: faulted at {} while touching {} (resync), "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.faultedAtWhileTouchingResyncTheLegacyPathIs", std::format(L"LegacyTransaction: faulted at {} while touching {} (resync), "
                     L"the legacy path is disabled",
-                    faultPc, faultAddress);
+                    faultPc, faultAddress), "Legacy inventory transactions stopped: a game function faulted");
+        }
         m_makeTransaction = nullptr;
         m_faulted = true;
         return false;
@@ -422,8 +456,11 @@ bool LegacyTransaction::requestResync(void* player)
         static bool warned = false;
         if (!warned) {
             warned = true;
-            log().error(L"LegacyTransaction: the factory made type {} instead of the release transaction, "
-                        L"the inventory resync is skipped", payload.madeType);
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("LegacyTransaction.theFactoryMadeTypeInsteadOfTheReleaseTransaction", std::format(L"LegacyTransaction: the factory made type {} instead of the release transaction, "
+                        L"the inventory resync is skipped", payload.madeType), "Inventory resync skipped: the game made an unexpected transaction type");
+            }
         }
     }
     return sent;

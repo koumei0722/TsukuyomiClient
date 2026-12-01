@@ -1,3 +1,6 @@
+#include <atomic>
+#include "core/Notice.h"
+#include "game/ClientChat.h"
 #include "modules/FastBlockPlacement.h"
 #include "input/GameButtons.h"
 
@@ -67,8 +70,8 @@ void FastBlockPlacement::onUpdate()
         if (!m_modeKeys[static_cast<std::size_t>(i)].triggered() || !input::isInGameplay()) continue;
         m_restriction.store(i, std::memory_order_relaxed);
         log().info(L"FastBlockPlacement: restriction mode set to {} by its key", kRestrictionNames[i]);
-        ModuleManager::instance().postNotice("\xC2\xA7" "b[Tsukuyomi]" "\xC2\xA7" "r Set Placement Restriction mode to \xC2\xA7" "a"
-                                             + toUtf8(kRestrictionNames[i]));
+        ModuleManager::instance().postNotice({"tsukuyomi.chat.fastBlockPlacement.restrictionMode", "Set Placement Restriction mode to \xC2\xA7" "a%s",
+                                              {toUtf8(kRestrictionNames[i])}}, true);
     }
 }
 
@@ -137,7 +140,7 @@ MenuItem FastBlockPlacement::buildMenu()
     return item;
 }
 
-void FastBlockPlacement::loadConfig(const nlohmann::json& section)
+void FastBlockPlacement::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_restriction.store(std::clamp(Config::getInt(section, "restrictionMode", static_cast<int>(fastplace::Restriction::Face)),
@@ -157,15 +160,9 @@ void FastBlockPlacement::loadConfig(const nlohmann::json& section)
     }
 }
 
-void FastBlockPlacement::saveConfig(nlohmann::json& section) const
+void FastBlockPlacement::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
-    section.erase("mode");
-    section.erase("distance");
-    section.erase("placementsPerTick");
-    section.erase("itemListType");
-    section.erase("itemBlacklist");
-    section.erase("itemWhitelist");
     section["restrictionMode"] = m_restriction.load(std::memory_order_relaxed);
     section["layerHeight"] = m_layerHeight.load(std::memory_order_relaxed);
     section["rememberOrientation"] = m_rememberOrientation.load(std::memory_order_relaxed);
@@ -234,7 +231,12 @@ bool FastBlockPlacement::usedByClick(void* gameMode, const std::int32_t pos[3], 
     const int used = blocks::clickUses(gameMode, block, pos, face, click);
     if (used < 0) {
         static int said = 0;
-        if (said++ < 4) log().warn(L"FastBlockPlacement: could not ask the game whether a click uses {}, {}, {}; not clicking it", pos[0], pos[1], pos[2]);
+        if (said++ < 4) do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FastBlockPlacement.failure276", std::format(L"FastBlockPlacement: could not ask the game whether a click uses {}, {}, {}; not clicking it", pos[0], pos[1], pos[2]), "FastBlockPlacement: could not ask the game whether a click uses the block; not clicking it");
+            }
+        } while (false);
     }
     return used != 0;
 }
@@ -261,7 +263,12 @@ bool FastBlockPlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned c
         startHold(gameMode, pos, face, buildOver == 1);
     } else if (result && m_holdLogs < kMaxHoldLogs) {
         ++m_holdLogs;
-        log().warn(L"FastBlockPlacement: could not ask whether {}, {}, {} can be built over; not starting", pos[0], pos[1], pos[2]);
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FastBlockPlacement.failure308", std::format(L"FastBlockPlacement: could not ask whether {}, {}, {} can be built over; not starting", pos[0], pos[1], pos[2]), "FastBlockPlacement: could not ask whether the block can be built over; not starting");
+            }
+        } while (false);
     }
     return result;
 }
@@ -269,7 +276,7 @@ bool FastBlockPlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned c
 void FastBlockPlacement::startHold(void* gameMode, const std::int32_t pos[3], int face, bool buildOver)
 {
     m_hold = Hold{};
-    m_hold.active = true;
+    m_hold.active = false;
     m_hold.gameMode = gameMode;
     if (buildOver) std::copy_n(pos, 3, m_hold.first);
     else flexible::offset(pos, face, m_hold.first);
@@ -279,13 +286,15 @@ void FastBlockPlacement::startHold(void* gameMode, const std::int32_t pos[3], in
     std::int32_t aim[3]{};
     int aimFace = -1;
     float rel[3]{};
-    if (!readAim(aim, aimFace, rel) || !samePos(aim, pos) || aimFace != face) flexible::facePoint(face, 0.5F, rel);
+    if (!readAim(aim, aimFace, rel)) return;
+    if (!samePos(aim, pos) || aimFace != face) flexible::facePoint(face, 0.5F, rel);
     for (int i = 0; i < 3; ++i) {
         m_hold.clickInFirst[i] = std::clamp(static_cast<float>(pos[i] - m_hold.first[i]) + rel[i], 0.0F, 1.0F);
     }
     flexible::Look look;
-    m_hold.horizontalFirst = flexible::horizontalFromYaw(lookplace::readLook(look) ? look.yaw
-                                                                                    : GameData::instance().playerView().yaw);
+    if (!lookplace::readLook(look)) return;
+    m_hold.horizontalFirst = flexible::horizontalFromYaw(look.yaw);
+    m_hold.active = true;
     m_holdId.fetch_add(1, std::memory_order_acq_rel);
     if (m_holdLogs < kMaxHoldLogs) {
         ++m_holdLogs;
@@ -299,12 +308,10 @@ void FastBlockPlacement::endHold(const wchar_t* why)
 {
     if (m_hold.active && (m_hold.placed > 0 || m_hold.scheduled > 0) && m_holdLogs < kMaxHoldLogs) {
         ++m_holdLogs;
-        log().info(L"FastBlockPlacement: {} after {} placed ({} at most in a tick), {} rotated", why, m_hold.placed,
-                   m_maxPerTick, m_hold.scheduled);
+        log().info(L"FastBlockPlacement: {} after {} placed, {} rotated", why, m_hold.placed, m_hold.scheduled);
     }
     m_hold = Hold{};
     m_budget = 0;
-    m_maxPerTick = 0;
     m_holdId.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -338,7 +345,6 @@ void FastBlockPlacement::onPicked()
         if (m_budget > 0 && !hooks::repickHitResult()) break;
     }
     m_budget = 0;
-    if (placed > m_maxPerTick) m_maxPerTick = placed;
 }
 
 bool FastBlockPlacement::placeOnce()
@@ -366,7 +372,7 @@ bool FastBlockPlacement::placeOnce()
         return false;
     }
 
-    const bool sneaking = input::sneakHeldWithin(input::kSneakHoldGraceMs);
+    const bool sneaking = input::sneakHeld();
     std::int32_t support[3]{pos[0], pos[1], pos[2]};
     int supportFace = face;
     float click[3]{rel[0], rel[1], rel[2]};
@@ -376,8 +382,10 @@ bool FastBlockPlacement::placeOnce()
         flexible::offset(cell, flexible::opposite(hold.sideFirst), against);
         float againstClick[3]{};
         fastplace::supportClick(hold.clickInFirst, hold.sideFirst, againstClick);
+        const int replaces = buildover::canBuildOver(gameMode, against);
+        if (replaces < 0) return false;
         if (samePos(against, pos)
-            || (buildover::canBuildOver(gameMode, against) == 0
+            || (replaces == 0
                 && !usedByClick(gameMode, against, hold.sideFirst, againstClick, sneaking))) {
             std::copy_n(against, 3, support);
             supportFace = hold.sideFirst;
@@ -416,7 +424,12 @@ bool FastBlockPlacement::placeOnce()
             ++hold.scheduled;
         } else if (!hold.saidRotation && m_holdLogs < kMaxHoldLogs) {
             ++m_holdLogs;
-            log().warn(L"FastBlockPlacement: could not schedule the rotated placement at {}, {}, {}", cell[0], cell[1], cell[2]);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FastBlockPlacement.failure488", std::format(L"FastBlockPlacement: could not schedule the rotated placement at {}, {}, {}", cell[0], cell[1], cell[2]), "FastBlockPlacement: a rotated placement could not be scheduled");
+                }
+            } while (false);
             hold.saidRotation = true;
         }
         return false;

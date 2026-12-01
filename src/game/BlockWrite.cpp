@@ -1,4 +1,6 @@
 #include "game/SchematicWorld.h"
+#include <format>
+#include "core/Notice.h"
 #include "game/BlockWrite.h"
 
 #include <atomic>
@@ -23,6 +25,9 @@ namespace {
 
 std::atomic<void*> g_renderRegion{nullptr};
 std::atomic<unsigned long long> g_renderRegionSeen{0};
+std::atomic<void*> g_playerRegion{nullptr};
+std::atomic<unsigned long long> g_playerRegionSeen{0};
+std::atomic<bool> g_renderLoopSkipped{false};
 
 std::atomic<std::uint64_t> g_regionGeneration{0};
 std::atomic<std::uint64_t> g_worldGeneration{0};
@@ -60,14 +65,41 @@ void noteRenderRegion(void* region)
     g_renderRegionSeen.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
+void setRenderLoopSkipped(bool skipped)
+{
+    g_renderLoopSkipped.store(skipped, std::memory_order_relaxed);
+}
+
+bool renderLoopSkipped()
+{
+    return g_renderLoopSkipped.load(std::memory_order_relaxed);
+}
+
+void notePlayerRegion(void* region)
+{
+    if (region == nullptr) {
+        return;
+    }
+    if (void* const previous = g_playerRegion.exchange(region, std::memory_order_relaxed);
+        previous != region && previous != nullptr) {
+        g_regionGeneration.fetch_add(1, std::memory_order_release);
+    }
+    g_playerRegionSeen.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
 void* renderRegion()
 {
     constexpr unsigned long long kFreshMs = 1000;
+    const auto now = GetTickCount64();
     const auto seen = g_renderRegionSeen.load(std::memory_order_relaxed);
-    if (seen == 0 || GetTickCount64() - seen > kFreshMs) {
-        return nullptr;
+    if (seen != 0 && now - seen <= kFreshMs) {
+        return g_renderRegion.load(std::memory_order_relaxed);
     }
-    return g_renderRegion.load(std::memory_order_relaxed);
+    const auto playerSeen = g_playerRegionSeen.load(std::memory_order_relaxed);
+    if (g_renderLoopSkipped.load(std::memory_order_relaxed) && playerSeen != 0 && now - playerSeen <= kFreshMs) {
+        return g_playerRegion.load(std::memory_order_relaxed);
+    }
+    return nullptr;
 }
 
 std::uint64_t worldGeneration()
@@ -169,9 +201,12 @@ void noteStorageVtablesOf(void* subChunk)
         if (count >= kStorageVtableSlots) {
             static std::atomic<bool> told{false};
             if (!told.exchange(true, std::memory_order_relaxed)) {
-                log().warn(L"BlockWrite: ran out of storage vtable samples ({}); chunks of an "
+                {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) notice::failOnce("BlockWrite.ranOutOfStorageVtableSamplesChunksOfAn", std::format(L"BlockWrite: ran out of storage vtable samples ({}); chunks of an "
                            L"unseen type will read as unreadable",
-                           kStorageVtableSlots);
+                           kStorageVtableSlots), "BlockWrite: ran out of storage vtable samples");
+                }
             }
             continue;
         }
@@ -252,10 +287,13 @@ void warnSlotsFull()
 {
     static std::atomic<bool> told{false};
     if (!told.exchange(true, std::memory_order_relaxed)) {
-        log().warn(L"BlockWrite: ran out of position-to-SubChunk slots ({} chunks) while "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("BlockWrite.ranOutOfPositionToSubChunkSlotsChunksWhile", std::format(L"BlockWrite: ran out of position-to-SubChunk slots ({} chunks) while "
                    L"learning the chunks the schematic covers; the blocks of the chunks "
                    L"past this cannot be read, so no ghost or color box is decided there",
-                   subchunks::Table::kMaxSlots);
+                   subchunks::Table::kMaxSlots), "BlockWrite: ran out of position-to-SubChunk slots");
+        }
     }
 }
 
@@ -263,9 +301,12 @@ void warnPointerNotesFull()
 {
     static std::atomic<bool> told{false};
     if (!told.exchange(true, std::memory_order_relaxed)) {
-        log().warn(L"BlockWrite: ran out of SubChunk-to-position notes ({}); writes to chunks "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("BlockWrite.ranOutOfSubChunkToPositionNotesWritesTo", std::format(L"BlockWrite: ran out of SubChunk-to-position notes ({}); writes to chunks "
                    L"loaded after this do not update the ghost until the schematic is redrawn",
-                   subchunks::Table::kMaxSlots);
+                   subchunks::Table::kMaxSlots), "BlockWrite: ran out of SubChunk-to-position notes");
+        }
     }
 }
 
@@ -395,7 +436,6 @@ void noteWorldChanged(bool leftAWorld)
     schematicworld::onWorldChanged();
     blocks::forgetWorldLookups();
     if (leftAWorld) {
-        blocks::setAirBlock(nullptr);
         std::lock_guard<std::mutex> guard(g_knownLock);
         publishKnownLocked(nullptr);
     }
@@ -484,7 +524,7 @@ __declspec(noinline) void* findChunk(void* region, int x, int z)
     }
 }
 
-__declspec(noinline) void* findSubChunk(void* region, int x, int y, int z)
+static __declspec(noinline) void* findSubChunkRaw(void* region, int x, int y, int z)
 {
     t_lastWasOutsideWorld = false;
     t_lastWasAboveTop = false;
@@ -509,11 +549,15 @@ __declspec(noinline) void* findSubChunk(void* region, int x, int y, int z)
             return nullptr;
         }
         auto* const table = *reinterpret_cast<std::uint8_t**>(chunk + 0x1c8);
-        if (table == nullptr) {
-            return nullptr;
-        }
+        const auto begin = reinterpret_cast<std::uintptr_t>(table);
+        const auto end = *reinterpret_cast<const std::uintptr_t*>(chunk + 0x1d0);
+        if (end < begin || (end - begin) % 0x68 || (!begin && end)) return nullptr;
         const int index = (base >> 4) - (static_cast<int>(low) >> 4);
         if (index < 0) {
+            return nullptr;
+        }
+        if (static_cast<std::size_t>(index) >= (end - begin) / 0x68) {
+            t_lastWasAboveTop = true;
             return nullptr;
         }
         std::uint8_t* const sub = table + static_cast<std::size_t>(index) * 0x68;
@@ -528,4 +572,10 @@ __declspec(noinline) void* findSubChunk(void* region, int x, int y, int z)
     }
 }
 
+void* findSubChunk(void* region, int x, int y, int z)
+{
+    void* const sub = findSubChunkRaw(region, x, y, z);
+    noteStorageVtablesOf(sub);
+    return sub;
+}
 }

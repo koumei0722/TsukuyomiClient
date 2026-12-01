@@ -1,6 +1,6 @@
 #include "AccountStore.h"
 #include "Base64.h"
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <algorithm>
 #include <fstream>
 
@@ -13,7 +13,7 @@ LoadResult load(const std::filesystem::path& path)
         if (!std::filesystem::exists(path, error) && !error) return result;
         std::ifstream file(path, std::ios::binary);
         if (!file) { result.warnings.push_back("Cannot read BotAccounts file"); return result; }
-        const auto root = nlohmann::json::parse(file, nullptr, false);
+        const auto root = tsukuyomi::Json::parse(file, nullptr, false);
         if (!root.is_object() || root.value("version", 0) != 1 || !root.contains("accounts") || !root["accounts"].is_array()) {
             result.warnings.push_back("Invalid BotAccounts format or version"); return result;
         }
@@ -37,7 +37,7 @@ LoadResult load(const std::filesystem::path& path)
                 account.proofKey = std::move(*imported);
                 account.refreshToken.assign(token->begin(), token->end());
                 result.accounts.push_back(std::move(account));
-            } catch (const nlohmann::json::exception&) {
+            } catch (const tsukuyomi::Json::exception&) {
                 result.warnings.push_back("Skipped malformed account row " + std::to_string(index));
             }
         }
@@ -51,7 +51,7 @@ std::vector<std::string> names(const std::filesystem::path& path)
         std::error_code error;
         if (!std::filesystem::exists(path, error) || error) return result;
         std::ifstream file(path, std::ios::binary);
-        const auto root = nlohmann::json::parse(file, nullptr, false);
+        const auto root = tsukuyomi::Json::parse(file, nullptr, false);
         if (!root.is_object() || !root.contains("accounts") || !root["accounts"].is_array()) return result;
         for (const auto& row : root["accounts"])
             if (row.is_object() && row.contains("name") && row["name"].is_string()) result.push_back(row["name"].get<std::string>());
@@ -62,7 +62,7 @@ bool save(const std::filesystem::path& path, const std::vector<StoredAccount>& a
 {
     std::filesystem::path temporary;
     try {
-        nlohmann::json rows = nlohmann::json::array();
+        tsukuyomi::Json rows = tsukuyomi::Json::array();
         for (const auto& account : accounts) {
             if (account.name.empty() || account.xuid.empty() || account.deviceId.empty() || account.mcDeviceId.empty()
                 || account.proofKey.publicX().size() != 32) return false;
@@ -81,7 +81,7 @@ bool save(const std::filesystem::path& path, const std::vector<StoredAccount>& a
         {
             std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
             if (!file) return false;
-            file << nlohmann::json{{"version", 1}, {"accounts", std::move(rows)}}.dump(2);
+            file << tsukuyomi::Json{{"version", 1}, {"accounts", std::move(rows)}}.dump(2);
             file.flush();
             const bool ok = static_cast<bool>(file);
             file.close();

@@ -1,11 +1,15 @@
 #include "game/ContainerUi.h"
+#include "input/GamePointer.h"
+#include "core/Notice.h"
 #include "game/EnchantKey.h"
 
 #include "game/BlockRegistry.h"
+#include "game/BlockWrite.h"
 #include "game/GameCallable.h"
 #include "game/UiReload.h"
 
 #include "hooks/Detours.h"
+#include "bot/BotScreen.h"
 
 #include "core/Logger.h"
 #include "core/ShutdownGate.h"
@@ -47,8 +51,10 @@ std::ptrdiff_t g_smOffset = -1;
 std::ptrdiff_t g_mcOffset = -1;
 bool g_ready = false;
 
+std::recursive_mutex g_listenerMutex;
 Listener* g_listener = nullptr;
-constexpr std::size_t kMaxObservers = 4;
+SlotInterceptor g_interceptor = nullptr;
+constexpr std::size_t kMaxObservers = 8;
 Listener* g_observers[kMaxObservers] = {};
 
 constexpr std::ptrdiff_t kStackItemOffset = 0x08;
@@ -251,6 +257,7 @@ const std::string& intern(const std::string& s)
 std::string g_hoverColl;
 int g_hoverIndex = -1;
 POINT g_hoverCursor{};
+bool g_hoverCursorKnown = false;
 int g_pitch = 0;
 std::string g_lastPitchColl;
 int g_lastPitchIndex = -1;
@@ -271,7 +278,10 @@ std::atomic<int> g_faultLogs{0};
 void noteFault(const wchar_t* what)
 {
     if (g_faultLogs.fetch_add(1) < 8) {
-        log().error(L"ContainerUi: {} faulted (the game's layout may have changed)", what);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.faultedTheGameSLayoutMayHaveChanged", std::format(L"ContainerUi: {} faulted (the game's layout may have changed)", what), "Inventory features stopped: a game function faulted");
+        }
     }
 }
 
@@ -284,6 +294,7 @@ void forgetScreen()
     g_hoverIndex = -1;
     g_lastPitchColl.clear();
     g_lastPitchIndex = -1;
+    std::lock_guard listenerLock(g_listenerMutex);
     if (had && g_listener != nullptr) {
         g_listener->onScreenLost();
     }
@@ -370,7 +381,12 @@ void* __fastcall invokeLongText(void* ret, GameCallable* self)
     if (length > 15) {
         buf = hooks::callGameAllocate(static_cast<std::size_t>(length) + 1);
         if (buf == nullptr) {
-            length = 15;
+            length = 0;
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.gameStringAllocationFailedBindingTextOmitted", L"ContainerUi: game string allocation failed; binding text omitted", "ContainerUi: game string allocation failed");
+            }
         }
     }
     if (buf != nullptr) {
@@ -431,10 +447,11 @@ BindRegFn g_bindInt = nullptr;
 BindRegFn g_bindText = nullptr;
 BindRegFn g_bindCollInt = nullptr;
 BindRegFn g_bindFloat = nullptr;
-constexpr int kMaxHudObservers = 8;
+constexpr int kMaxHudObservers = 16;
 std::atomic<HudCreatedFn> g_hudObservers[kMaxHudObservers]{};
 std::atomic<int> g_hudObserverCount{0};
 std::atomic<void*> g_hudServed{nullptr};
+std::atomic<std::uint64_t> g_hudWorld{0};
 std::atomic<bool> g_hudCatchUpArmed{false};
 ClickRegFn g_regClick = nullptr;
 EventRegFn g_regEvent = nullptr;
@@ -563,7 +580,10 @@ void resolveBinders(const std::byte* ctor)
 {
     constexpr std::size_t kCtorBytes = 0x6000;
     if (ctor == nullptr || !memory::isReadable(ctor, kCtorBytes)) {
-        log().warn(L"ContainerUi: the controller constructor could not be read; no bindings");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theControllerConstructorCouldNotBeReadNoBindings", L"ContainerUi: the controller constructor could not be read; no bindings", "ContainerUi: the controller constructor could not be read");
+        }
         return;
     }
     auto pick = [ctor](std::uint32_t a, std::uint32_t b) -> void* {
@@ -641,20 +661,8 @@ void resolveBinders(const std::byte* ctor)
     }
     g_bindReady = g_bindBool != nullptr && g_bindInt != nullptr && g_bindText != nullptr
                   && g_regClick != nullptr && g_regEvent != nullptr;
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    auto rva = [base](const void* p) -> std::uintptr_t {
-        return p != nullptr ? reinterpret_cast<std::uintptr_t>(p) - base : 0;
-    };
-    log().info(L"ContainerUi: bindings {} (bool {:#x} int {:#x} text {:#x} click {:#x} event {:#x} "
-               L"idAux vtable +{:#x} screen item {:#x} collection int {:#x})",
-               g_bindReady ? L"ready" : L"NOT usable",
-               rva(reinterpret_cast<const void*>(g_bindBool)),
-               rva(reinterpret_cast<const void*>(g_bindInt)),
-               rva(reinterpret_cast<const void*>(g_bindText)),
-               rva(reinterpret_cast<const void*>(g_regClick)),
-               rva(reinterpret_cast<const void*>(g_regEvent)), g_idAuxSlot,
-               rva(reinterpret_cast<const void*>(g_screenGetItem)),
-               rva(reinterpret_cast<const void*>(g_bindCollInt)));
+    if (!g_bindReady) notice::failOnce("ContainerUi.bindings", L"ContainerUi: controller bindings unavailable; custom inventory controls stopped", "Custom inventory controls stopped: bindings are unavailable");
+    log().info(L"ContainerUi: bindings {}", g_bindReady ? L"ready" : L"NOT usable");
 }
 
 bool readPointer(const void* at, void*& out)
@@ -669,12 +677,13 @@ bool readPointer(const void* at, void*& out)
 
 void* g_constructed = nullptr;
 
-void adoptController(void* ctrl)
+void adoptController(void* ctrl, bool wrappedVtable = false)
 {
     void* const sm = static_cast<std::byte*>(ctrl) + g_smOffset;
     if (sm == g_screen.sm && g_screen.ctrl != nullptr) {
         return;
     }
+    wrappedVtable = wrappedVtable || bot::botscreen::wrapsController(ctrl);
     if (g_screen.ctrl != nullptr) {
         forgetScreen();
     }
@@ -682,7 +691,7 @@ void adoptController(void* ctrl)
     void* vt = nullptr;
     void* mcVt = nullptr;
     if (!readPointer(static_cast<std::byte*>(ctrl) + g_mcOffset, mc) || mc == nullptr
-        || !readPointer(ctrl, vt) || vt == nullptr || !memory::inGameModule(vt)
+        || !readPointer(ctrl, vt) || vt == nullptr || (!wrappedVtable && !memory::inGameModule(vt))
         || !readPointer(mc, mcVt) || mcVt == nullptr || !memory::inGameModule(mcVt)) {
         return;
     }
@@ -700,11 +709,13 @@ void adoptController(void* ctrl)
         g_screen = ScreenState{};
         return;
     }
-    if (!g_loggedScreen.exchange(true)) {
-        const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-        log().info(L"ContainerUi: a container screen (controller vtable RVA {:#x}, state machine "
-                   L"+{:#x}, manager +{:#x})",
-                   g_screen.kind - base, g_smOffset, g_mcOffset);
+    if (wrappedVtable) {
+        static std::atomic<bool> loggedWrapped{false};
+        if (!loggedWrapped.exchange(true)) {
+            log().info(L"ContainerUi: a bot's container screen (vtable wrapped by the bot screen)");
+        }
+    } else if (!g_loggedScreen.exchange(true)) {
+        log().info(L"ContainerUi: a container screen");
     }
 }
 
@@ -712,6 +723,16 @@ void adoptScreen(void* sm)
 {
     adoptController(static_cast<std::byte*>(sm) - g_smOffset);
 }
+
+bool g_foreignActive = false;
+struct ForeignState { ScreenState screen; std::uint64_t used = 0; };
+ForeignState g_foreign[8];
+std::uint64_t g_foreignSerial = 0;
+ForeignState* g_activeForeign = nullptr;
+ScreenState g_savedScreen;
+PendingPress g_savedPending;
+std::string g_savedHoverColl;
+int g_savedHoverIndex = -1;
 
 void updatePitch(const std::string& coll, int index, POINT cursor)
 {
@@ -730,13 +751,67 @@ void updatePitch(const std::string& coll, int index, POINT cursor)
 
 }
 
+ForeignScreen::ForeignScreen(void* ctrl)
+{
+    if (!g_ready || ctrl == nullptr || g_foreignActive) {
+        return;
+    }
+    active_ = true;
+    g_foreignActive = true;
+    g_savedScreen = std::move(g_screen);
+    g_savedPending = std::exchange(g_pending, PendingPress{});
+    g_savedHoverColl = std::exchange(g_hoverColl, std::string());
+    g_savedHoverIndex = std::exchange(g_hoverIndex, -1);
+    g_screen = ScreenState{};
+    g_activeForeign = nullptr;
+    ForeignState* oldest = &g_foreign[0];
+    for (auto& entry : g_foreign) {
+        if (entry.screen.ctrl == ctrl) { g_activeForeign = &entry; break; }
+        if (entry.used < oldest->used) oldest = &entry;
+    }
+    if (!g_activeForeign) g_activeForeign = oldest;
+    if (g_activeForeign->screen.ctrl == ctrl) {
+        g_screen = std::move(g_activeForeign->screen);
+    } else {
+        g_activeForeign->screen = ScreenState{};
+        adoptController(ctrl, true);
+    }
+    g_activeForeign->used = ++g_foreignSerial;
+    ok_ = g_screen.ctrl == ctrl && g_screen.mc != nullptr;
+}
+
+ForeignScreen::~ForeignScreen()
+{
+    if (!active_) {
+        return;
+    }
+    if (ok_) {
+        g_activeForeign->screen = std::move(g_screen);
+    }
+    g_screen = std::move(g_savedScreen);
+    g_savedScreen = ScreenState{};
+    g_pending = std::exchange(g_savedPending, PendingPress{});
+    g_hoverColl = std::exchange(g_savedHoverColl, std::string());
+    g_hoverIndex = std::exchange(g_savedHoverIndex, -1);
+    g_activeForeign = nullptr;
+    g_foreignActive = false;
+}
+
 void setListener(Listener* listener)
 {
+    std::lock_guard listenerLock(g_listenerMutex);
     g_listener = listener;
+}
+
+void setSlotInterceptor(SlotInterceptor interceptor)
+{
+    std::lock_guard listenerLock(g_listenerMutex);
+    g_interceptor = interceptor;
 }
 
 void addObserver(Listener* observer)
 {
+    std::lock_guard listenerLock(g_listenerMutex);
     for (Listener*& slot : g_observers) {
         if (slot == observer) {
             return;
@@ -748,11 +823,15 @@ void addObserver(Listener* observer)
             return;
         }
     }
-    log().warn(L"ContainerUi: no room for another observer ({})", kMaxObservers);
+    {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.noRoomForAnotherObserver", std::format(L"ContainerUi: no room for another observer ({})", kMaxObservers), "ContainerUi: no room for another observer");
+    }
 }
 
 void removeObserver(Listener* observer)
 {
+    std::lock_guard listenerLock(g_listenerMutex);
     for (Listener*& slot : g_observers) {
         if (slot == observer) {
             slot = nullptr;
@@ -796,7 +875,10 @@ void onScansReady()
             g_componentBasedSlot = based;
             g_getComponentSlot = slot;
         } else {
-            log().warn(L"ContainerUi: unexpected item component slots {:#x} / {:#x}", based, slot);
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.unexpectedItemComponentSlotsXX", std::format(L"ContainerUi: unexpected item component slots {:#x} / {:#x}", based, slot), "Inventory features stopped: unexpected item component slots");
+            }
         }
     }
     g_compoundGet = scanner.addressAs<CompoundGetFn>(Target::CompoundTagGet);
@@ -822,19 +904,19 @@ void onScansReady()
     }
     const bool offsetsOk = g_smOffset > 0 && g_smOffset < 0x4000 && g_mcOffset > 0
                            && g_mcOffset < 0x4000;
-    g_ready = g_getItem != nullptr && g_isNull != nullptr && g_maxStack != nullptr
+    g_ready = g_screenGetItem != nullptr && g_getItem != nullptr && g_isNull != nullptr && g_maxStack != nullptr
               && g_matches != nullptr && g_matchFlags != nullptr && offsetsOk
               && scanner.found(Target::ContainerSmHandle);
     if (g_ready) {
-        log().info(L"ContainerUi: ready (state machine +{:#x}, manager +{:#x}; storage {} nbt {} +{:#x} hash {}; "
-                   L"item category +{:#x})",
-                   g_smOffset, g_mcOffset, g_storageInfo != nullptr, g_compoundGet != nullptr,
-                   g_stackUserDataOffset, g_tagHash != nullptr, g_itemCategoryOffset);
+        log().info(L"ContainerUi: ready (storage {} nbt {} hash {})", g_storageInfo != nullptr, g_compoundGet != nullptr, g_tagHash != nullptr);
     } else {
-        log().warn(L"ContainerUi: not usable (getItem {} isNull {} max {} match {} flags {} "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.notUsableGetItemIsNullMaxMatchFlagsSmX", std::format(L"ContainerUi: not usable (getItem {} isNull {} max {} match {} flags {} "
                    L"sm +{:#x} mc +{:#x})",
                    g_getItem != nullptr, g_isNull != nullptr, g_maxStack != nullptr,
-                   g_matches != nullptr, g_matchFlags != nullptr, g_smOffset, g_mcOffset);
+                   g_matches != nullptr, g_matchFlags != nullptr, g_smOffset, g_mcOffset), "ContainerUi: not usable");
+        }
     }
 }
 
@@ -864,16 +946,23 @@ bool onSmHandle(void* sm, std::uint32_t id, int state, const void* coll, int ind
     const std::string collName(name);
     if (id == button::kHover && state == kStateHeld && index >= 0 && !collName.empty()) {
         POINT cursor{};
-        GetCursorPos(&cursor);
         g_hoverColl = collName;
         g_hoverIndex = index;
-        g_hoverCursor = cursor;
-        updatePitch(collName, index, cursor);
+        g_hoverCursorKnown = gamepointer::position(cursor);
+        if (g_hoverCursorKnown) {
+            g_hoverCursor = cursor;
+            updatePitch(collName, index, cursor);
+        }
     }
+    std::lock_guard listenerLock(g_listenerMutex);
     for (Listener* const one : g_observers) {
         if (one != nullptr) {
             one->onSlotButton(id, state, collName, index);
         }
+    }
+    if (g_interceptor != nullptr && g_interceptor(id, state, collName, index)) {
+        result = 0;
+        return true;
     }
     if (g_listener != nullptr && g_listener->onSlotButton(id, state, collName, index)) {
         result = 0;
@@ -902,6 +991,7 @@ std::uint32_t onScreenTickHook(void* ctrl)
     if (ctrl != g_screen.ctrl) {
         return 0;
     }
+    std::lock_guard listenerLock(g_listenerMutex);
     if (g_listener != nullptr) {
         g_listener->onScreenTick();
     }
@@ -925,7 +1015,10 @@ void setHudCtorAddress(const void* ctor)
     constexpr std::size_t kHudCtorBytes = 0x5000;
     const auto* const begin = static_cast<const std::byte*>(ctor);
     if (begin == nullptr || !memory::isReadable(begin, kHudCtorBytes)) {
-        log().warn(L"ContainerUi: the HUD controller constructor could not be read; no float bindings");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDControllerConstructorCouldNotBeReadNo", L"ContainerUi: the HUD controller constructor could not be read; no float bindings", "ContainerUi: the HUD controller constructor could not be read");
+        }
         return;
     }
     const std::vector<const std::byte*> xs =
@@ -943,14 +1036,14 @@ void setHudCtorAddress(const void* ctor)
     }
     auto* const fn = reinterpret_cast<BindRegFn>(const_cast<std::byte*>(found));
     if (candidates != 1 || fn == g_bindBool || fn == g_bindInt || fn == g_bindText) {
-        log().warn(L"ContainerUi: the float binder was not found in the HUD constructor ({} candidate(s))",
-                   candidates);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theFloatBinderWasNotFoundInTheHUD", std::format(L"ContainerUi: the float binder was not found in the HUD constructor ({} candidate(s))",
+                   candidates), "ContainerUi: the float binder was not found in the HUD constructor");
+        }
         return;
     }
     g_bindFloat = fn;
-    log().info(L"ContainerUi: float binder at RVA {:#x} (HUD constructor)",
-               reinterpret_cast<std::uintptr_t>(found)
-                   - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
 }
 
 namespace {
@@ -963,7 +1056,10 @@ void setHudGetItemSite(const void* site, const void* getItem)
     const auto* const at = static_cast<const std::byte*>(site);
     constexpr std::size_t kSiteBytes = 18;
     if (at == nullptr || getItem == nullptr || !memory::isReadable(at, kSiteBytes)) {
-        log().warn(L"ContainerUi: the HUD getItem site could not be read; the offhand slot stays empty");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDGetItemSiteCouldNotBeReadThe", L"ContainerUi: the HUD getItem site could not be read; the offhand slot stays empty", "ContainerUi: the HUD getItem site could not be read");
+        }
         return;
     }
     std::int32_t disp = 0;
@@ -972,18 +1068,22 @@ void setHudGetItemSite(const void* site, const void* getItem)
     std::memcpy(&rel, at + 14, sizeof(rel));
     const std::byte* const callee = at + kSiteBytes + rel;
     if (callee != static_cast<const std::byte*>(getItem)) {
-        log().warn(L"ContainerUi: the HUD getItem site does not call ContainerGetItem (RVA {:#x}); not used",
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDGetItemSiteDoesNotCallContainerGetItemRVA", std::format(L"ContainerUi: the HUD getItem site does not call ContainerGetItem (RVA {:#x}); not used",
                    reinterpret_cast<std::uintptr_t>(callee)
-                       - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
+                       - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr))), "ContainerUi: the HUD getItem site does not call ContainerGetItem");
+        }
         return;
     }
     if (disp <= 0 || disp >= 0x4000 || (disp % 8) != 0) {
-        log().warn(L"ContainerUi: the HUD container manager offset {:#x} looks wrong; not used", disp);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDContainerManagerOffsetXLooksWrongNot", std::format(L"ContainerUi: the HUD container manager offset {:#x} looks wrong; not used", disp), "HUD item bindings stopped: the HUD container manager offset looks wrong");
+        }
         return;
     }
     g_hudMcOffset.store(disp, std::memory_order_release);
-    log().info(L"ContainerUi: HUD container manager at ctrl +{:#x} (site RVA {:#x})", disp,
-               reinterpret_cast<std::uintptr_t>(at) - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
 }
 
 void* hudContainerManager(void* ctrl)
@@ -997,7 +1097,10 @@ void* hudContainerManager(void* ctrl)
     if (!readPointer(static_cast<std::byte*>(ctrl) + offset, mc) || !memory::plausiblePointer(mc)
         || !readPointer(mc, vt) || vt == nullptr || !memory::inGameModule(vt)) {
         if (!g_hudMcWarned.exchange(true, std::memory_order_relaxed)) {
-            log().warn(L"ContainerUi: the HUD container manager at ctrl +{:#x} could not be read", offset);
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDContainerManagerAtCtrlXCouldNot", std::format(L"ContainerUi: the HUD container manager at ctrl +{:#x} could not be read", offset), "HUD item bindings stopped: the HUD container manager could not be read");
+            }
         }
         return nullptr;
     }
@@ -1011,7 +1114,10 @@ void addHudObserver(HudCreatedFn fn)
         return;
     }
     if (n >= kMaxHudObservers) {
-        log().warn(L"ContainerUi: too many HUD observers (max {}); one module gets no HUD bindings", kMaxHudObservers);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.tooManyHUDObserversMaxOneModuleGetsNo", std::format(L"ContainerUi: too many HUD observers (max {}); one module gets no HUD bindings", kMaxHudObservers), "ContainerUi: too many HUD observers");
+        }
         return;
     }
     for (int i = 0; i < n; ++i) {
@@ -1025,7 +1131,11 @@ void addHudObserver(HudCreatedFn fn)
 
 void onHudConstructed(void* ctrl)
 {
-    if (ctrl == nullptr || !g_bindReady) {
+    if (ctrl == nullptr) {
+        return;
+    }
+    g_hudWorld.store(blockwrite::worldGeneration() + 1, std::memory_order_relaxed);
+    if (!g_bindReady) {
         return;
     }
     if (g_hudCatchUpArmed.load(std::memory_order_acquire)) {
@@ -1037,6 +1147,11 @@ void onHudConstructed(void* ctrl)
             fn(ctrl);
         }
     }
+}
+
+bool hudBuiltInCurrentWorld()
+{
+    return g_hudWorld.load(std::memory_order_relaxed) == blockwrite::worldGeneration() + 1;
 }
 
 void armHudCatchUp()
@@ -1066,6 +1181,7 @@ void onScreenConstructed(void* ctrl)
         return;
     }
     g_constructed = ctrl;
+    std::lock_guard listenerLock(g_listenerMutex);
     if (g_listener != nullptr && g_bindReady) {
         g_listener->onScreenCreated(ctrl);
     }
@@ -1167,6 +1283,8 @@ PersistentValues* g_persistValues = nullptr;
 PersistentText* g_persistText = nullptr;
 std::once_flag g_persistOnce;
 ShutdownGate g_textBindings;
+ShutdownGate g_collectionBindings;
+std::mutex g_textMutex;
 std::atomic<int> g_textInside{0};
 std::atomic<int> g_collInside{0};
 
@@ -1180,7 +1298,10 @@ void makePersistent()
     auto* const base = static_cast<std::uint8_t*>(
         VirtualAlloc(nullptr, page * (2 + textPages), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (base == nullptr) {
-        log().warn(L"ContainerUi: could not allocate the persistent bindings (error {})", GetLastError());
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.couldNotAllocateThePersistentBindingsError", std::format(L"ContainerUi: could not allocate the persistent bindings (error {})", GetLastError()), "ContainerUi: could not allocate the persistent bindings");
+        }
         return;
     }
     auto* const code = reinterpret_cast<PersistentCode*>(base);
@@ -1221,7 +1342,10 @@ void makePersistent()
     code->textOps[2] = code->textTramp;
     DWORD old = 0;
     if (!VirtualProtect(base, page, PAGE_EXECUTE_READ, &old)) {
-        log().warn(L"ContainerUi: could not make the persistent bindings executable (error {})", GetLastError());
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.couldNotMakeThePersistentBindingsExecutableError", std::format(L"ContainerUi: could not make the persistent bindings executable (error {})", GetLastError()), "ContainerUi: could not make the persistent bindings executable");
+        }
         VirtualFree(base, 0, MEM_RELEASE);
         return;
     }
@@ -1280,6 +1404,7 @@ void* __fastcall invokePersistentText(void* ret, GameCallable* self)
     std::uint64_t length = 0;
     if (self != nullptr && self->capture != nullptr) {
         const auto* const slot = static_cast<const TextSlot*>(self->capture);
+        std::lock_guard lock(g_textMutex);
         length = slot->length;
         if (length > sizeof(text) - 1) {
             length = sizeof(text) - 1;
@@ -1294,7 +1419,12 @@ void* __fastcall invokePersistentText(void* ret, GameCallable* self)
     if (length > 15) {
         buf = hooks::callGameAllocate(static_cast<std::size_t>(length) + 1);
         if (buf == nullptr) {
-            length = 15;
+            length = 0;
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.gameStringAllocationFailedBindingTextOmitted2", L"ContainerUi: game string allocation failed; binding text omitted", "ContainerUi: game string allocation failed");
+            }
             text[length] = '\0';
         }
     }
@@ -1366,10 +1496,8 @@ bool writePersistentText(int slot, const char* text, std::size_t length)
     if (s == nullptr || text == nullptr) {
         return false;
     }
-    if (length > sizeof(s->text) - 1) {
-        length = sizeof(s->text) - 1;
-    }
-    s->length = 0;
+    length = utf8PrefixSize(std::string_view(text, length), sizeof(s->text) - 1);
+    std::lock_guard lock(g_textMutex);
     std::memcpy(s->text, text, length);
     s->text[length] = '\0';
     s->length = length;
@@ -1396,7 +1524,7 @@ static void waitPersistentCallers(const std::atomic<int>& inside, const wchar_t*
     }
     if (inside.load(std::memory_order_acquire) != 0) {
         log().warn(L"ContainerUi: a persistent {} getter is still running after 2 s", what);
-        return;
+        for (int waited = 0; waited < 10000 && inside.load(std::memory_order_acquire) != 0; ++waited) Sleep(1);
     }
     Sleep(5);
 }
@@ -1409,6 +1537,7 @@ void detachPersistentText()
     }
     for (int i = 0; i < kPersistentTextSlots; ++i) {
         InterlockedExchangePointer(&g_persistText->slots[i].fn, g_persistCode->emptyText);
+        std::lock_guard lock(g_textMutex);
         g_persistText->slots[i].length = 0;
         g_persistText->slots[i].text[0] = '\0';
     }
@@ -1418,7 +1547,7 @@ void detachPersistentText()
 namespace {
 std::atomic<std::uint32_t> g_hudForward[kPersistentCollSlots]{};
 std::atomic<const void*> g_hudResolver{nullptr};
-std::atomic<bool> g_hudResolverChecked{false};
+
 constexpr std::size_t kHudResolverSlot = 19;
 
 bool functionRange(const void* pc, const std::byte*& begin, const std::byte*& end)
@@ -1451,7 +1580,10 @@ bool locateHudCollectionResolver(const void* site, void*& resolver, void*& base)
     const std::byte* end = nullptr;
     if (site == nullptr || !functionRange(site, begin, end) || end <= begin
         || !memory::isReadable(begin, static_cast<std::size_t>(end - begin))) {
-        log().warn(L"ContainerUi: the HUD collection resolver could not be located (no .pdata entry)");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDCollectionResolverCouldNotBeLocatedNo", L"ContainerUi: the HUD collection resolver could not be located (no .pdata entry)", "ContainerUi: the HUD collection resolver could not be located");
+        }
         return false;
     }
     const std::byte* found = nullptr;
@@ -1476,15 +1608,16 @@ bool locateHudCollectionResolver(const void* site, void*& resolver, void*& base)
     }
     const auto module = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     if (count != 1) {
-        log().warn(L"ContainerUi: the HUD collection resolver (RVA {:#x}) has {} tail jumps to a base; not used",
-                   reinterpret_cast<std::uintptr_t>(begin) - module, count);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.theHUDCollectionResolverRVAXHasTailJumps", std::format(L"ContainerUi: the HUD collection resolver (RVA {:#x}) has {} tail jumps to a base; not used",
+                   reinterpret_cast<std::uintptr_t>(begin) - module, count), "ContainerUi: the HUD collection resolver");
+        }
         return false;
     }
     resolver = const_cast<std::byte*>(begin);
     base = const_cast<std::byte*>(found);
     g_hudResolver.store(begin, std::memory_order_release);
-    log().info(L"ContainerUi: HUD collection resolver at RVA {:#x}, base at RVA {:#x}",
-               reinterpret_cast<std::uintptr_t>(begin) - module, reinterpret_cast<std::uintptr_t>(found) - module);
     return true;
 }
 
@@ -1503,22 +1636,21 @@ bool hudForwardsToBase(std::uint32_t nameHash)
 
 bool bindPersistentCollectionInt(void* ctrl, const char* name, int slot, CollIntGetter fn, std::uintptr_t arg)
 {
+    const ShutdownGate::Guard binding(g_collectionBindings);
+    if (!binding) return false;
     if (slot < 0 || slot >= kPersistentCollSlots || fn == nullptr || name == nullptr || ctrl == nullptr
         || g_bindCollInt == nullptr || !persistentReady()) {
         return false;
     }
-    if (const void* const resolver = g_hudResolver.load(std::memory_order_acquire);
-        resolver != nullptr && !g_hudResolverChecked.exchange(true)) {
-        void* vt = nullptr;
-        void* slotFn = nullptr;
-        if (readPointer(ctrl, vt) && vt != nullptr
-            && readPointer(static_cast<std::byte*>(vt) + kHudResolverSlot * sizeof(void*), slotFn)
-            && slotFn == resolver) {
-            log().info(L"ContainerUi: the HUD vtable slot {} is the hooked collection resolver", kHudResolverSlot);
-        } else {
-            log().warn(L"ContainerUi: the HUD vtable slot {} is not the hooked collection resolver; "
-                       L"values in hotbar_items stay unanswered", kHudResolverSlot);
-        }
+    const void* const resolver = g_hudResolver.load(std::memory_order_acquire);
+    void* vt = nullptr;
+    void* slotFn = nullptr;
+    if (resolver == nullptr || !readPointer(ctrl, vt) || vt == nullptr
+        || !readPointer(static_cast<std::byte*>(vt) + kHudResolverSlot * sizeof(void*), slotFn)
+        || slotFn != resolver) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("ContainerUi.hudResolverSlot", L"ContainerUi: HUD vtable slot does not match collection resolver; binding registration stopped", "HUD item bindings stopped: the collection resolver does not match");
+        return false;
     }
     g_hudForward[slot].store(buttonId(name), std::memory_order_relaxed);
     CollSlot& s = g_persistValues->colls[slot];
@@ -1531,6 +1663,7 @@ bool bindPersistentCollectionInt(void* ctrl, const char* name, int slot, CollInt
 
 void detachPersistentCollectionInt()
 {
+    g_collectionBindings.close();
     if (g_persistValues == nullptr || g_persistCode == nullptr) {
         return;
     }
@@ -1615,6 +1748,25 @@ bool onButtonHovered(void* ctrl, const char* buttonName, ButtonHandler fn, std::
     return true;
 }
 
+bool onButtonReleased(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg)
+{
+    if (!g_bindReady || ctrl == nullptr || buttonName == nullptr) {
+        return false;
+    }
+    const int slot = slotFor("r", buttonName, reinterpret_cast<std::uintptr_t>(fn), arg);
+    if (slot < 0) {
+        return false;
+    }
+    GameCallable handler;
+    handler.ops = &kButtonOps;
+    handler.capture = &g_slots[slot];
+    if (!callEventRegGuarded(g_regEvent, ctrl, buttonId(buttonName), false, 3, &handler)) {
+        noteFault(L"release registration");
+        return false;
+    }
+    return true;
+}
+
 void requestRefresh()
 {
     g_refresh = true;
@@ -1688,12 +1840,14 @@ int findItemMaxStackSlot()
             std::int32_t disp = 0;
             std::memcpy(&disp, fn + i + 6, 4);
             if (disp > 0 && disp < 0x1000 && disp % 8 == 0) {
-                log().info(L"ContainerUi: Item max stack size = vtable +{:#x}", disp);
                 return disp;
             }
         }
     }
-    log().warn(L"ContainerUi: Item max stack size slot not found (full shulker icons are off)");
+    {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.itemMaxStackSizeSlotNotFoundFullShulker", L"ContainerUi: Item max stack size slot not found (full shulker icons are off)", "ContainerUi: Item max stack size slot not found");
+    }
     return -1;
 }
 
@@ -1731,7 +1885,7 @@ int maxStackOfItem(const void* item)
 
 int idAuxOfItem(const void* item, int aux)
 {
-    if (g_idAuxSlot < 0 || item == nullptr || !memory::isReadable(item, 8)) {
+    if (g_idAuxSlot < 0 || item == nullptr) {
         return 0;
     }
     std::uint64_t vt = 0;
@@ -1758,6 +1912,9 @@ void onScreenDestroyed(void* ctrl)
 {
     if (ctrl != nullptr && ctrl == g_constructed) {
         g_constructed = nullptr;
+    }
+    for (auto& entry : g_foreign) {
+        if (ctrl != nullptr && ctrl == entry.screen.ctrl) entry = ForeignState{};
     }
     if (ctrl != nullptr && ctrl == g_screen.ctrl) {
         forgetScreen();
@@ -1800,8 +1957,11 @@ int collectionSize(const std::string& coll)
     if (size >= kMaxCollection) {
         static std::atomic<int> said{0};
         if (said.fetch_add(1) < 4) {
-            log().warn(L"ContainerUi: could not count the slots of \"{}\"; not used",
-                       std::wstring(coll.begin(), coll.end()));
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.couldNotCountTheSlotsOfNotUsed", std::format(L"ContainerUi: could not count the slots of \"{}\"; not used",
+                       std::wstring(coll.begin(), coll.end())), "Inventory features skipped a container: its slots could not be counted");
+            }
         }
         size = 0;
     }
@@ -1816,29 +1976,11 @@ const void* stackAt(const std::string& coll, int index)
     }
     const std::string& name = intern(coll);
     bool faulted = false;
-    if (g_screenGetItem != nullptr) {
-        if (index >= collectionSize(coll)) {
-            return nullptr;
-        }
-        const void* shown = callScreenGetItemGuarded(
-            reinterpret_cast<const void*>(g_screenGetItem), g_screen.ctrl, &name, index, faulted);
-        if (!faulted && shown != nullptr) {
-            return shown;
-        }
-        if (faulted) {
-            noteFault(L"screen getItem");
-        }
-        faulted = false;
-    }
-    const void* item = callGetItemGuarded(g_screen.mc, &name, index, faulted);
-    if (faulted) {
-        noteFault(L"getItem");
-        return nullptr;
-    }
-    if (item == nullptr || item == g_screen.emptyItem) {
-        return nullptr;
-    }
-    return item;
+    if (g_screenGetItem == nullptr || index >= collectionSize(coll)) return nullptr;
+    const void* shown = callScreenGetItemGuarded(
+        reinterpret_cast<const void*>(g_screenGetItem), g_screen.ctrl, &name, index, faulted);
+    if (faulted) { noteFault(L"screen getItem"); return nullptr; }
+    return shown;
 }
 
 const void* cursorStack()
@@ -1907,12 +2049,16 @@ bool sameItem(const void* a, const void* b)
     if (auxOf(a) != auxOf(b)) {
         return false;
     }
-    auto hasContents = [](const void* stack) {
-        int used = 0;
-        int total = 0;
-        return nbtContents(stack, used, total) && used > 0;
-    };
-    return hasContents(a) == hasContents(b);
+    int usedA = 0, totalA = 0, usedB = 0, totalB = 0;
+    bool absentA = false, absentB = false;
+    const bool readA = nbtContents(a, usedA, totalA, &absentA);
+    const bool readB = nbtContents(b, usedB, totalB, &absentB);
+    if ((!readA && !absentA) || (!readB && !absentB)) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("ContainerUi.nbtComparison", L"ContainerUi: item contents NBT unreadable; items are not treated as equal", "Item comparison stopped: contents NBT could not be read");
+        return false;
+    }
+    return (usedA > 0) == (usedB > 0);
 }
 
 std::uintptr_t itemKey(const void* stack)
@@ -2062,25 +2208,27 @@ const void* compoundGet(const void* compound, std::string_view key)
 
 }
 
-bool nbtContents(const void* stack, int& usedSlots, int& totalItems)
+bool nbtContents(const void* stack, int& usedSlots, int& totalItems, bool* absent)
 {
     usedSlots = 0;
     totalItems = 0;
+    if (absent) *absent = false;
     if (g_compoundGet == nullptr || g_stackUserDataOffset < 0 || isEmpty(stack)) {
         return false;
     }
     void* root = nullptr;
-    if (!readPointer(static_cast<const std::byte*>(stack) + g_stackUserDataOffset, root) || root == nullptr) {
-        return false;
-    }
+    if (!readPointer(static_cast<const std::byte*>(stack) + g_stackUserDataOffset, root)) return false;
+    if (root == nullptr) { if (absent) *absent = true; return false; }
     void* rootVtable = nullptr;
     if (!readPointer(root, rootVtable) || rootVtable == nullptr || !memory::inGameModule(rootVtable)) {
         return false;
     }
-    const void* list = compoundGet(root, "Items");
-    if (list == nullptr || tagType(list) != 9) {
-        return false;
-    }
+    const std::string_view key = "Items";
+    bool faulted = false;
+    const void* list = callCompoundGetGuarded(root, &key, faulted);
+    if (faulted) return false;
+    if (list == nullptr) { if (absent) *absent = true; return false; }
+    if (tagType(list) != 9) return false;
     void* first = nullptr;
     void* last = nullptr;
     if (!readPointer(static_cast<const std::byte*>(list) + 0x08, first)
@@ -2096,14 +2244,15 @@ bool nbtContents(const void* stack, int& usedSlots, int& totalItems)
         void* vt = nullptr;
         if (!readPointer(static_cast<const std::byte*>(first) + i * 8, elem) || elem == nullptr
             || !readPointer(elem, vt) || vt != rootVtable) {
-            continue;
+            return false;
         }
         const void* count = compoundGet(elem, "Count");
         std::uint8_t n = 0;
         if (count == nullptr || tagType(count) != 1
-            || !readByteGuarded(static_cast<const std::byte*>(count) + 0x08, n) || n == 0) {
-            continue;
+            || !readByteGuarded(static_cast<const std::byte*>(count) + 0x08, n)) {
+            return false;
         }
+        if (n == 0) continue;
         ++usedSlots;
         totalItems += n;
     }
@@ -2138,42 +2287,66 @@ bool tagHashOf(const void* stack, std::uint64_t& out)
     return g_tagHash != nullptr && callTagHashGuarded(root, out);
 }
 
-std::string enchantKey(const void* stack)
+namespace {
+
+bool readEnchantList(const void* stack, std::vector<std::pair<int, int>>& enchants, bool& complete)
 {
-    if (g_compoundGet == nullptr) {
-        return {};
+    enchants.clear();
+    complete = false;
+    if (g_compoundGet == nullptr || g_stackUserDataOffset < 0) {
+        return false;
     }
-    const void* const root = userDataOf(stack);
+    if (isEmpty(stack)) {
+        complete = true;
+        return true;
+    }
+    void* root = nullptr;
+    if (!readPointer(static_cast<const std::byte*>(stack) + g_stackUserDataOffset, root)) {
+        return false;
+    }
+    if (root == nullptr) {
+        complete = true;
+        return true;
+    }
     void* rootVtable = nullptr;
-    if (root == nullptr || !readPointer(root, rootVtable) || rootVtable == nullptr
-        || !memory::inGameModule(rootVtable)) {
-        return {};
+    if (!readPointer(root, rootVtable) || rootVtable == nullptr || !memory::inGameModule(rootVtable)) {
+        return false;
     }
-    const void* const list = compoundGet(root, "ench");
-    if (list == nullptr || tagType(list) != 9) {
-        return {};
+    const std::string_view key = "ench";
+    bool faulted = false;
+    const void* const list = callCompoundGetGuarded(root, &key, faulted);
+    if (faulted) {
+        noteFault(L"CompoundTag::get");
+        return false;
+    }
+    if (list == nullptr) {
+        complete = true;
+        return true;
+    }
+    if (tagType(list) != 9) {
+        return false;
     }
     void* first = nullptr;
     void* last = nullptr;
     if (!readPointer(static_cast<const std::byte*>(list) + 0x08, first)
-        || !readPointer(static_cast<const std::byte*>(list) + 0x10, last)
-        || first == nullptr || last == nullptr) {
-        return {};
+        || !readPointer(static_cast<const std::byte*>(list) + 0x10, last)) {
+        return false;
     }
     const auto begin = reinterpret_cast<std::uintptr_t>(first);
     const auto end = reinterpret_cast<std::uintptr_t>(last);
     if (end < begin || (end - begin) % sizeof(void*) != 0) {
-        return {};
+        return false;
     }
-    const std::size_t count = (std::min)(static_cast<std::size_t>((end - begin) / sizeof(void*)),
-                                         std::size_t{64});
-    std::vector<std::pair<int, int>> enchants;
+    const std::size_t total = static_cast<std::size_t>((end - begin) / sizeof(void*));
+    const std::size_t count = (std::min)(total, std::size_t{64});
+    complete = count == total;
     enchants.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         void* elem = nullptr;
         void* vt = nullptr;
         if (!readPointer(static_cast<const std::byte*>(first) + i * sizeof(void*), elem)
             || elem == nullptr || !readPointer(elem, vt) || vt != rootVtable) {
+            complete = false;
             continue;
         }
         const void* const idTag = compoundGet(elem, "id");
@@ -2183,11 +2356,40 @@ std::string enchantKey(const void* stack)
         if (tagType(idTag) != 2 || tagType(levelTag) != 2
             || !readWordGuarded(static_cast<const std::byte*>(idTag) + 0x08, id)
             || !readWordGuarded(static_cast<const std::byte*>(levelTag) + 0x08, level)) {
+            complete = false;
             continue;
         }
         enchants.emplace_back(static_cast<std::int16_t>(id), static_cast<std::int16_t>(level));
     }
+    return true;
+}
+
+}
+
+std::string enchantKey(const void* stack)
+{
+    std::vector<std::pair<int, int>> enchants;
+    bool complete = false;
+    if (!readEnchantList(stack, enchants, complete)) {
+        return {};
+    }
     return formatEnchantKey(std::move(enchants));
+}
+
+bool enchantLevel(const void* stack, int id, int& level)
+{
+    level = 0;
+    std::vector<std::pair<int, int>> enchants;
+    bool complete = false;
+    if (!readEnchantList(stack, enchants, complete)) {
+        return false;
+    }
+    for (const auto& [enchantId, enchantLevelValue] : enchants) {
+        if (enchantId == id) {
+            level = (std::max)(level, enchantLevelValue);
+        }
+    }
+    return level > 0 || complete;
 }
 
 int nbtTagCount(const void* stack)
@@ -2219,6 +2421,59 @@ bool nbtInt(const void* stack, std::string_view key, std::int32_t& out)
     const void* const tag = compoundGet(root, key);
     return tag != nullptr && tagType(tag) == 3
         && memory::copyGuarded(static_cast<const std::byte*>(tag) + 0x08, &out, sizeof(out));
+}
+
+bool beehiveContents(const void* stack, int& honey, int& bees)
+{
+    honey = 0;
+    bees = 0;
+    if (g_compoundGet == nullptr || g_stackUserDataOffset < 0 || isEmpty(stack)) {
+        return false;
+    }
+    void* root = nullptr;
+    if (!readPointer(static_cast<const std::byte*>(stack) + g_stackUserDataOffset, root)) return false;
+    if (root == nullptr) return true;
+    void* rootVtable = nullptr;
+    if (!readPointer(root, rootVtable) || rootVtable == nullptr || !memory::inGameModule(rootVtable)) {
+        return false;
+    }
+    bool faulted = false;
+    std::string_view key = "HoneyLevel";
+    const void* const level = callCompoundGetGuarded(root, &key, faulted);
+    if (faulted) return false;
+    if (level != nullptr) {
+        std::int32_t value = 0;
+        if (tagType(level) != 3
+            || !memory::copyGuarded(static_cast<const std::byte*>(level) + 0x08, &value, sizeof(value))) {
+            return false;
+        }
+        honey = value;
+    }
+    key = "Occupants";
+    const void* const list = callCompoundGetGuarded(root, &key, faulted);
+    if (faulted) return false;
+    if (list == nullptr) return true;
+    if (tagType(list) != 9) return false;
+    void* first = nullptr;
+    void* last = nullptr;
+    if (!readPointer(static_cast<const std::byte*>(list) + 0x08, first)
+        || !readPointer(static_cast<const std::byte*>(list) + 0x10, last)) {
+        return false;
+    }
+    const std::ptrdiff_t bytes = static_cast<const std::byte*>(last) - static_cast<const std::byte*>(first);
+    if (bytes < 0 || bytes % 8 != 0 || bytes / 8 > 256) {
+        return false;
+    }
+    for (std::ptrdiff_t i = 0; i < bytes / 8; ++i) {
+        void* elem = nullptr;
+        void* vt = nullptr;
+        if (!readPointer(static_cast<const std::byte*>(first) + i * 8, elem) || elem == nullptr
+            || !readPointer(elem, vt) || vt != rootVtable) {
+            return false;
+        }
+    }
+    bees = static_cast<int>(bytes / 8);
+    return true;
 }
 
 bool itemsListBounds(const void* root, const void*& first, const void*& last)
@@ -2403,8 +2658,8 @@ bool hovered(std::string& coll, int& index)
         return false;
     }
     POINT now{};
-    GetCursorPos(&now);
-    const int pitch = (g_pitch > 0) ? g_pitch : 40;
+    if (!g_hoverCursorKnown || !gamepointer::position(now) || g_pitch <= 0) return false;
+    const int pitch = g_pitch;
     return std::abs(now.x - g_hoverCursor.x) < pitch && std::abs(now.y - g_hoverCursor.y) < pitch;
 }
 

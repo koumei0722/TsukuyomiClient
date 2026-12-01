@@ -1,4 +1,6 @@
 #include "game/AllowDuplicateKeys.h"
+#include <format>
+#include "core/Notice.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
@@ -40,7 +42,7 @@ void __fastcall detourUnassignOthers(void* self, std::uintptr_t keptRow)
 
 void install()
 {
-    nlohmann::json& section = Config::instance().section(kSection);
+    tsukuyomi::Json& section = Config::instance().section(kSection);
     Config::keepOnly(section, {"enabled"});
     if (!Config::ensureBool(section, "enabled", true)) {
         log().info(L"AllowDuplicateKeys: disabled in Tsukuyomi.json");
@@ -48,14 +50,20 @@ void install()
     }
     void* const target = Scanner::instance().address(Target::KeyBindingUnassignConflicts);
     if (target == nullptr) {
-        log().error(L"AllowDuplicateKeys: the function that unassigns duplicate keys was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("AllowDuplicateKeys.theFunctionThatUnassignsDuplicateKeysWasNotFound", L"AllowDuplicateKeys: the function that unassigns duplicate keys was not found", "AllowDuplicateKeys: the function that unassigns duplicate keys was not found");
+        }
     } else if (HookManager::instance().create(target, reinterpret_cast<void*>(&detourUnassign),
                                               reinterpret_cast<void**>(&g_unassign), L"KeyBindingUnassignConflicts")) {
         log().info(L"AllowDuplicateKeys: binding a key no longer unassigns the other actions that use it");
     }
     void* const others = Scanner::instance().address(Target::KeyBindingUnassignOthers);
     if (others == nullptr) {
-        log().error(L"AllowDuplicateKeys: the function that unassigns duplicate keys after a reset was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("AllowDuplicateKeys.theFunctionThatUnassignsDuplicateKeysAfterAReset", L"AllowDuplicateKeys: the function that unassigns duplicate keys after a reset was not found", "AllowDuplicateKeys: the function that unassigns duplicate keys after a reset was not found");
+        }
     } else if (HookManager::instance().create(others, reinterpret_cast<void*>(&detourUnassignOthers),
                                               reinterpret_cast<void**>(&g_unassignOthers), L"KeyBindingUnassignOthers")) {
         log().info(L"AllowDuplicateKeys: resetting a binding no longer unassigns the other actions that share a key");

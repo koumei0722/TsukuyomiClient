@@ -1,8 +1,14 @@
 #include "game/ItemStackOps.h"
+#include "game/InventoryResync.h"
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 
 #include <Windows.h>
 
 #include <cstring>
+#include <span>
+#include <string_view>
 
 #include "core/Logger.h"
 #include "memory/Memory.h"
@@ -11,6 +17,68 @@
 namespace tsukuyomi {
 
 namespace {
+
+using MakerCtorFn = void(__fastcall*)(void* stack);
+using DeletingDtorFn = void(__fastcall*)(void* stack, int flags);
+struct StackMaker {
+    MakerCtorFn ctor = nullptr;
+    void* vtable = nullptr;
+    bool resolved = false;
+};
+StackMaker g_maker;
+
+std::byte* findInFunction(std::byte* fn, std::string_view pattern)
+{
+    if (fn == nullptr) {
+        return nullptr;
+    }
+    const std::size_t size = memory::functionSize(fn);
+    if (size == 0 || !memory::isReadable(fn, size)) {
+        return nullptr;
+    }
+    const ScanHit hit = scanRange(std::span<std::byte>(fn, size), pattern);
+    return hit.count == 1 ? hit.address : nullptr;
+}
+
+void resolveMaker()
+{
+    if (g_maker.resolved) {
+        return;
+    }
+    g_maker.resolved = true;
+    std::byte* const contents = Scanner::instance().address(Target::ShulkerContentsText);
+    if (std::byte* at = findInFunction(contents, "48 8D 4D C0 E8 ? ? ? ? 90 48 89 5D C0 C7 45 40 00 00 00 00 C6 45 50 00 48 8D 4D C0 4C 89 FA E8 ? ? ? ?")) {
+        void* const target = memory::ripTarget(at + 4, 1);
+        g_maker.ctor = memory::inGameModule(target) ? reinterpret_cast<MakerCtorFn>(target) : nullptr;
+    }
+    if (std::byte* at = findInFunction(contents, "48 8D 1D ? ? ? ? 0F 57 F6 4C 8D B5 C0 00 00 00")) {
+        void* const vt = memory::ripTarget(at, 3);
+        g_maker.vtable = memory::inGameModule(vt) ? vt : nullptr;
+    }
+}
+
+bool makeStackGuarded(void* buf, std::size_t size)
+{
+    __try {
+        std::memset(buf, 0, size);
+        g_maker.ctor(buf);
+        *static_cast<void**>(buf) = g_maker.vtable;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool destroyMadeGuarded(void* buf)
+{
+    __try {
+        void** const vt = *static_cast<void***>(buf);
+        reinterpret_cast<DeletingDtorFn>(vt[0])(buf, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 int faultFilter(EXCEPTION_POINTERS* info, const void** faultPc, const void** faultAddress)
 {
@@ -37,13 +105,16 @@ struct SwapPayload {
 
     std::ptrdiff_t netIdOffset;
     std::ptrdiff_t netTagOffset;
+    bool touched = false;
 };
 
 bool swapGuarded(SwapPayload& p, std::byte* temp, const void** faultPc,
                  const void** faultAddress)
 {
+    bool owned = false;
     __try {
         p.copyCtor(temp, p.a);
+        owned = true;
 
         *reinterpret_cast<void**>(temp) = *reinterpret_cast<void* const*>(p.a);
 
@@ -55,6 +126,7 @@ bool swapGuarded(SwapPayload& p, std::byte* temp, const void** faultPc,
                           + 1,
                       &field, p.a + p.netIdOffset);
 
+        p.touched = true;
         p.assign(p.a, p.b);
         field = p.a + p.netIdOffset;
         p.netIdAssign(static_cast<std::int64_t>(static_cast<std::uint8_t>(p.b[p.netTagOffset]))
@@ -68,9 +140,13 @@ bool swapGuarded(SwapPayload& p, std::byte* temp, const void** faultPc,
                       &field, temp + p.netIdOffset);
 
         *reinterpret_cast<void**>(temp) = *reinterpret_cast<void* const*>(p.a);
+        owned = false;
         p.dtor(temp);
         return true;
     } __except (faultFilter(GetExceptionInformation(), faultPc, faultAddress)) {
+        if (owned) {
+            __try { p.dtor(temp); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         return false;
     }
 }
@@ -107,14 +183,11 @@ bool stashGuarded(StashPayload& p, const void** faultPc, const void** faultAddre
     }
 }
 
-bool assignGuarded(StashPayload& p, const void** faultPc, const void** faultAddress)
+bool assignBaseGuarded(void (__fastcall* assign)(void*, const void*), void* dst, const void* src,
+                       const void** faultPc, const void** faultAddress)
 {
     __try {
-        p.assign(p.other, p.stash);
-        void* field = p.other + p.netIdOffset;
-        p.netIdAssign(
-            static_cast<std::int64_t>(static_cast<std::uint8_t>(p.stash[p.netTagOffset])) + 1,
-            &field, p.stash + p.netIdOffset);
+        assign(dst, src);
         return true;
     } __except (faultFilter(GetExceptionInformation(), faultPc, faultAddress)) {
         return false;
@@ -218,10 +291,13 @@ void ItemStackOps::onScansReady()
     m_netIdAssign = scanner.addressAs<NetIdAssignFn>(Target::ItemStackNetIdAssign);
 
     if (!available()) {
-        log().warn(L"ItemStackOps: swapping stacks across containers is unavailable "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.swappingStacksAcrossContainersIsUnavailableCopyAssignDestroy", std::format(L"ItemStackOps: swapping stacks across containers is unavailable "
                    L"(copy {}, assign {}, destroy {}, net id {})",
                    m_copyCtor != nullptr, m_assign != nullptr, m_dtor != nullptr,
-                   m_netIdAssign != nullptr);
+                   m_netIdAssign != nullptr), "ItemStackOps: swapping stacks across containers is unavailable");
+        }
     }
 }
 
@@ -233,14 +309,20 @@ bool ItemStackOps::available() const
 
 bool ItemStackOps::swap(void* a, void* b)
 {
+    auto& resync = InventoryResync::instance();
+    if (m_partialSwap && resync.stale()) return false;
+    m_partialSwap = false;
     if (a == nullptr || b == nullptr || a == b) {
         return false;
     }
     if (!available()) {
         if (!m_warnedMissing) {
             m_warnedMissing = true;
-            log().warn(L"ItemStackOps: the stack swap helpers were not found, "
-                       L"the client side cannot be kept in sync");
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.theStackSwapHelpersWereNotFoundTheClient", L"ItemStackOps: the stack swap helpers were not found, "
+                       L"the client side cannot be kept in sync", "ItemStackOps: the stack swap helpers were not found, the client side cannot be kept in sync");
+            }
         }
         return false;
     }
@@ -262,9 +344,12 @@ bool ItemStackOps::swap(void* a, void* b)
     if (tagA != kSupportedTag || tagB != kSupportedTag) {
         if (!m_warnedTag) {
             m_warnedTag = true;
-            log().warn(L"ItemStackOps: net id tags {} and {} are not the plain kind, "
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.netIdTagsAndAreNotThePlainKind", std::format(L"ItemStackOps: net id tags {} and {} are not the plain kind, "
                        L"the swap is skipped",
-                       tagA, tagB);
+                       tagA, tagB), "Inventory swap skipped: unexpected net id tags");
+            }
         }
         return false;
     }
@@ -284,14 +369,22 @@ bool ItemStackOps::swap(void* a, void* b)
     const void* faultPc = nullptr;
     const void* faultAddress = nullptr;
     if (!swapGuarded(payload, temp, &faultPc, &faultAddress)) {
+        if (payload.touched) {
+            m_partialSwap = true;
+            resync.markStale();
+            resync.onInventoryOpening();
+        }
         const ModuleRange& module = mainModule();
         const auto rva = module.contains(faultPc)
                              ? static_cast<std::size_t>(
                                    static_cast<const std::byte*>(faultPc) - module.base)
                              : 0;
-        log().error(L"ItemStackOps: swapping two stacks faulted "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.swappingTwoStacksFaultedPcRvaXTouchedX", std::format(L"ItemStackOps: swapping two stacks faulted "
                     L"(pc rva {:#x}, touched {:#x})",
-                    rva, reinterpret_cast<std::uintptr_t>(faultAddress));
+                    rva, reinterpret_cast<std::uintptr_t>(faultAddress)), "ItemStackOps: swapping two stacks faulted");
+        }
         return false;
     }
     return true;
@@ -326,9 +419,12 @@ bool ItemStackOps::notifySlotChanged(void* container, int slot)
                              ? static_cast<std::size_t>(
                                    static_cast<const std::byte*>(faultPc) - module.base)
                              : 0;
-        log().error(L"ItemStackOps: telling the container that slot {} changed faulted "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.tellingTheContainerThatSlotChangedFaultedPcRva", std::format(L"ItemStackOps: telling the container that slot {} changed faulted "
                     L"(pc rva {:#x}, touched {:#x})",
-                    slot, rva, reinterpret_cast<std::uintptr_t>(faultAddress));
+                    slot, rva, reinterpret_cast<std::uintptr_t>(faultAddress)), "Inventory swap stopped: notifying the container faulted");
+        }
         return false;
     }
     return true;
@@ -349,8 +445,11 @@ bool ItemStackOps::setNetIdValue(void* stack, std::int32_t value)
     const int wrote = writeNetIdGuarded(bytes, module.base, module.size, kNetTagOffset, kSupportedTag, kNetIdOffset,
                                         value, &faultPc, &faultAddress);
     if (wrote < 0) {
-        log().warn(L"ItemStackOps: writing a net id faulted (touched {:#x}); nothing was written",
-                   reinterpret_cast<std::uintptr_t>(faultAddress));
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.writingANetIdFaultedTouchedXNothingWas", std::format(L"ItemStackOps: writing a net id faulted (touched {:#x}); nothing was written",
+                   reinterpret_cast<std::uintptr_t>(faultAddress)), "ItemStackOps: writing a net id faulted");
+        }
     }
     return wrote == 1;
 }
@@ -392,9 +491,12 @@ bool ItemStackOps::cloneTo(void* dst, const void* src)
                              ? static_cast<std::size_t>(
                                    static_cast<const std::byte*>(faultPc) - module.base)
                              : 0;
-        log().error(L"ItemStackOps: keeping a copy of a stack faulted "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.keepingACopyOfAStackFaultedPcRva", std::format(L"ItemStackOps: keeping a copy of a stack faulted "
                     L"(pc rva {:#x}, touched {:#x})",
-                    rva, reinterpret_cast<std::uintptr_t>(faultAddress));
+                    rva, reinterpret_cast<std::uintptr_t>(faultAddress)), "ItemStackOps: keeping a copy of a stack faulted");
+        }
         return false;
     }
     return true;
@@ -413,57 +515,82 @@ void ItemStackOps::destroyClone(void* dst)
                              ? static_cast<std::size_t>(
                                    static_cast<const std::byte*>(faultPc) - module.base)
                              : 0;
-        log().error(L"ItemStackOps: dropping a copied stack faulted "
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ItemStackOps.droppingACopiedStackFaultedPcRvaXTouched", std::format(L"ItemStackOps: dropping a copied stack faulted "
                     L"(pc rva {:#x}, touched {:#x})",
-                    rva, reinterpret_cast<std::uintptr_t>(faultAddress));
+                    rva, reinterpret_cast<std::uintptr_t>(faultAddress)), "ItemStackOps: dropping a copied stack faulted");
+        }
     }
 }
 
-bool ItemStackOps::assignFrom(void* dst, const void* src)
+bool ItemStackOps::assignBaseFrom(void* dst, const void* src)
 {
     if (!available() || dst == nullptr || src == nullptr || dst == src) {
         return false;
     }
-
-    auto* const target = static_cast<std::byte*>(dst);
-    auto* const source = const_cast<std::byte*>(static_cast<const std::byte*>(src));
-    if (!memory::isWritable(target, kStackSize) || !memory::isReadable(source, kStackSize)) {
+    if (!memory::isWritable(dst, kStackSize) || !memory::isReadable(src, kBaseBytes)) {
         return false;
     }
-    void* const vtable = *reinterpret_cast<void* const*>(target);
-    if (vtable == nullptr || vtable != *reinterpret_cast<void* const*>(source)
-        || !mainModule().contains(vtable)) {
+    return assignBaseChecked(dst, src);
+}
+
+bool ItemStackOps::assignBaseIntoOwned(void* dst, const void* src)
+{
+    if (!available() || dst == nullptr || src == nullptr || dst == src) {
         return false;
     }
-    if (static_cast<std::uint8_t>(source[kNetTagOffset]) != kSupportedTag
-        || static_cast<std::uint8_t>(target[kNetTagOffset]) != kSupportedTag) {
+    return assignBaseChecked(dst, src);
+}
+
+bool ItemStackOps::assignBaseChecked(void* dst, const void* src)
+{
+    void* dstVtable = nullptr;
+    void* srcVtable = nullptr;
+    std::uint8_t tag = 0;
+    if (!memory::copyGuarded(dst, &dstVtable, sizeof(dstVtable)) || !memory::copyGuarded(src, &srcVtable, sizeof(srcVtable))
+        || !memory::copyGuarded(static_cast<const std::byte*>(dst) + kNetTagOffset, &tag, sizeof(tag))) {
         return false;
     }
-
-    StashPayload payload{};
-    payload.copyCtor = m_copyCtor;
-    payload.assign = m_assign;
-    payload.dtor = m_dtor;
-    payload.netIdAssign = m_netIdAssign;
-    payload.stash = source;
-    payload.other = target;
-    payload.netIdOffset = kNetIdOffset;
-    payload.netTagOffset = kNetTagOffset;
-
+    if (!mainModule().contains(dstVtable) || !mainModule().contains(srcVtable) || tag != kSupportedTag) {
+        return false;
+    }
     const void* faultPc = nullptr;
     const void* faultAddress = nullptr;
-    if (!assignGuarded(payload, &faultPc, &faultAddress)) {
+    if (!assignBaseGuarded(m_assign, dst, src, &faultPc, &faultAddress)) {
         const ModuleRange& module = mainModule();
         const auto rva = module.contains(faultPc)
-                             ? static_cast<std::size_t>(
-                                   static_cast<const std::byte*>(faultPc) - module.base)
+                             ? static_cast<std::size_t>(static_cast<const std::byte*>(faultPc) - module.base)
                              : 0;
-        log().error(L"ItemStackOps: copying a stack over another faulted "
-                    L"(pc rva {:#x}, touched {:#x})",
-                    rva, reinterpret_cast<std::uintptr_t>(faultAddress));
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) {
+            notice::failOnce("ItemStackOps.assignBaseFaulted",
+                             std::format(L"ItemStackOps: copying an item into a stack faulted (pc rva {:#x}, touched {:#x})", rva,
+                                         reinterpret_cast<std::uintptr_t>(faultAddress)),
+                             "ItemStackOps: copying an item into a stack faulted");
+        }
         return false;
     }
     return true;
+}
+
+bool ItemStackOps::canMake()
+{
+    resolveMaker();
+    return g_maker.ctor != nullptr && g_maker.vtable != nullptr;
+}
+
+bool ItemStackOps::makeEmpty(void* dst, std::size_t size)
+{
+    if (dst == nullptr || size < kStackBytes || !canMake()) {
+        return false;
+    }
+    return makeStackGuarded(dst, size);
+}
+
+bool ItemStackOps::destroyMade(void* dst)
+{
+    return dst != nullptr && destroyMadeGuarded(dst);
 }
 
 }

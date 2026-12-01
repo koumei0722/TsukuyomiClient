@@ -5,6 +5,8 @@
 #include "core/Paths.h"
 #include "core/Strings.h"
 
+#include <Windows.h>
+#include <limits>
 #include <fstream>
 #include <algorithm>
 #include <mutex>
@@ -12,9 +14,7 @@
 
 namespace tsukuyomi {
 
-namespace {
-
-void noteWrongType(std::string_view key)
+void Config::noteWrongType(std::string_view key)
 {
     static std::mutex mutex;
     static std::set<std::string> told;
@@ -30,6 +30,8 @@ void noteWrongType(std::string_view key)
                          + toUtf16(key) + L"\"); they are reset to their defaults",
                      "Some settings in Tsukuyomi.json have the wrong type and are reset to their defaults");
 }
+
+namespace {
 
 void noteUnreadable(const std::wstring& why)
 {
@@ -49,7 +51,7 @@ Config& Config::instance()
 
 void Config::load()
 {
-    m_root = nlohmann::json::object();
+    m_root = tsukuyomi::Json::object();
     m_claimed.clear();
     m_dropped.clear();
     m_unreadable = false;
@@ -62,12 +64,15 @@ void Config::load()
 
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        log().info(L"No config file found. Using defaults");
+        if (errno != ENOENT) {
+            m_unreadable = true;
+            noteUnreadable(L"open failed");
+        }
         return;
     }
 
     try {
-        nlohmann::json parsed = nlohmann::json::parse(file);
+        tsukuyomi::Json parsed = tsukuyomi::Json::parse(file);
         if (!parsed.is_object()) {
             m_unreadable = true;
             noteUnreadable(L"not a JSON object");
@@ -76,7 +81,7 @@ void Config::load()
         m_root = std::move(parsed);
         m_written = m_root.dump(4);
         log().info(L"Config loaded");
-    } catch (const nlohmann::json::exception& error) {
+    } catch (const tsukuyomi::Json::exception& error) {
         m_unreadable = true;
         noteUnreadable(toUtf16(error.what()));
     }
@@ -89,16 +94,19 @@ bool Config::save()
         return false;
     }
 
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file) {
-        log().error(L"Could not write the config file");
+    std::string text = m_root.dump(4);
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempFileNameW(path.parent_path().c_str(), L"tsk", 0, temp)) {
+        log().error(L"Could not create a temporary config file");
         return false;
     }
-
-    std::string text = m_root.dump(4);
+    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
     file << text;
-    if (!file.good()) {
-        log().error(L"Error while writing the config file");
+    file.flush();
+    file.close();
+    if (!file || !MoveFileExW(temp, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp);
+        log().error(L"Could not replace the config file");
         return false;
     }
     m_written = std::move(text);
@@ -113,14 +121,20 @@ bool Config::saveIfChanged()
     return save();
 }
 
-nlohmann::json& Config::section(std::string_view name)
+tsukuyomi::Json& Config::section(std::string_view name)
 {
     const std::string key(name);
     m_claimed.insert(key);
 
     const auto it = m_root.find(key);
+    if (it != m_root.end() && !it->is_object()) {
+        m_unreadable = true;
+        notice::failOnce("Config.section." + key,
+                         L"Config: section " + toUtf16(key) + L" is not an object; saving is disabled",
+                         modtext::Text{"tsukuyomi.notice.configSectionInvalid", "Invalid settings section: %s; changes will not be saved", {key}});
+    }
     if (it == m_root.end() || !it->is_object()) {
-        m_root[key] = nlohmann::json::object();
+        m_root[key] = tsukuyomi::Json::object();
     }
     return m_root[key];
 }
@@ -139,14 +153,14 @@ void Config::pruneUnclaimed()
     }
 }
 
-bool Config::ensureBool(nlohmann::json& node, std::string_view key, bool fallback)
+bool Config::ensureBool(tsukuyomi::Json& node, std::string_view key, bool fallback)
 {
     const bool value = getBool(node, key, fallback);
     node[std::string(key)] = value;
     return value;
 }
 
-void Config::keepOnly(nlohmann::json& node, std::initializer_list<std::string_view> keys)
+void Config::keepOnly(tsukuyomi::Json& node, std::initializer_list<std::string_view> keys)
 {
     for (auto it = node.begin(); it != node.end();) {
         if (std::find(keys.begin(), keys.end(), std::string_view(it.key())) != keys.end()) {
@@ -157,20 +171,21 @@ void Config::keepOnly(nlohmann::json& node, std::initializer_list<std::string_vi
     }
 }
 
-int Config::getInt(const nlohmann::json& node, std::string_view key, int fallback)
+int Config::getInt(const tsukuyomi::Json& node, std::string_view key, int fallback)
 {
     const auto it = node.find(std::string(key));
     if (it == node.end()) {
         return fallback;
     }
-    if (!it->is_number_integer()) {
+    if (!it->is_number_integer() || *it < Json((std::numeric_limits<int>::min)())
+        || *it > Json((std::numeric_limits<int>::max)())) {
         noteWrongType(key);
         return fallback;
     }
     return it->get<int>();
 }
 
-float Config::getFloat(const nlohmann::json& node, std::string_view key, float fallback)
+float Config::getFloat(const tsukuyomi::Json& node, std::string_view key, float fallback)
 {
     const auto it = node.find(std::string(key));
     if (it == node.end()) {
@@ -183,7 +198,7 @@ float Config::getFloat(const nlohmann::json& node, std::string_view key, float f
     return it->get<float>();
 }
 
-bool Config::getBool(const nlohmann::json& node, std::string_view key, bool fallback)
+bool Config::getBool(const tsukuyomi::Json& node, std::string_view key, bool fallback)
 {
     const auto it = node.find(std::string(key));
     if (it == node.end()) {

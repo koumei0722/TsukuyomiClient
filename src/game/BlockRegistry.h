@@ -9,9 +9,13 @@
 
 namespace tsukuyomi::blocks {
 
+void* currentItemRegistry();
+
 using Table = std::unordered_map<std::string, const void*>;
 
 bool resolve(const std::vector<std::string>& wanted, Table& out);
+
+bool allStates(std::vector<const void*>& out);
 
 struct WantedState {
     std::string name;
@@ -19,8 +23,6 @@ struct WantedState {
     std::int64_t number = 0;
     std::string text;
 };
-
-std::string stateNamesOf(const void* block);
 
 const void* stateVariant(const void* block, const std::vector<WantedState>& want,
                          std::size_t* missing = nullptr);
@@ -59,9 +61,6 @@ const void* itemByName(const std::string& name);
 std::vector<std::string> registeredItemNames();
 
 bool maxStackSizeOf(const char* name, int& out);
-
-void setAirBlock(const void* air);
-const void* airBlock();
 
 void setSimThread(unsigned long id);
 unsigned long simThread();

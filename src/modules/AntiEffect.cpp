@@ -93,7 +93,7 @@ MenuItem AntiEffect::buildMenu()
     return item;
 }
 
-void AntiEffect::loadConfig(const nlohmann::json& section)
+void AntiEffect::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     for (std::size_t i = 0; i < kEffectCount; ++i) {
@@ -101,7 +101,7 @@ void AntiEffect::loadConfig(const nlohmann::json& section)
     }
 }
 
-void AntiEffect::saveConfig(nlohmann::json& section) const
+void AntiEffect::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     for (std::size_t i = 0; i < kEffectCount; ++i) {

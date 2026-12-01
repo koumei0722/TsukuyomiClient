@@ -1,3 +1,6 @@
+#include <atomic>
+#include <limits>
+#include "core/Notice.h"
 #include "modules/AngleSnap.h"
 
 #include "config/Config.h"
@@ -136,13 +139,20 @@ void AngleSnap::afterTurn(float* look, const float before[3])
     const auto toPlayer = [](const float* f) {
         return Angles{wrapAngle(kPi - (f[kBaseYaw] + f[kYawOffset])), -f[kPitch]};
     };
-    float low = -kPi * 0.5f;
-    float high = kPi * 0.5f;
+    float low = -std::numeric_limits<float>::infinity();
+    float high = std::numeric_limits<float>::infinity();
     if (std::isfinite(now[kPitchLimits]) && std::isfinite(now[kPitchLimits + 1])
-        && now[kPitchLimits] < now[kPitchLimits + 1]) {
+        && now[kPitchLimits] <= now[kPitchLimits + 1]) {
         low = -now[kPitchLimits + 1];
         high = -now[kPitchLimits];
-    }
+    } else { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            log().warn(L"AngleSnap: first-person pitch limits {} / {} (component {:#x})", now[kPitchLimits], now[kPitchLimits + 1],
+                       reinterpret_cast<std::uintptr_t>(look));
+            notice::failOnce("AngleSnap.pitchLimits", L"AngleSnap: pitch clamping stopped because the pitch limits could not be read.", "AngleSnap: pitch clamping stopped because the pitch limits could not be read.");
+        }
+    } while (false); }
     Track& track = trackFor(look);
     const Angles snapped = snap(track, toPlayer(before), toPlayer(now), low, high);
     const float eyeNow = now[kBaseYaw] + now[kYawOffset];
@@ -162,19 +172,27 @@ void AngleSnap::afterOrbitTurn(float* orbit, const float before[2])
     const auto toPlayer = [](float yaw, float polar) {
         return Angles{wrapAngle(yaw + kPi * 0.5f), kPi * 0.5f - polar};
     };
-    float low = -kPi * 0.5f;
-    float high = kPi * 0.5f;
+    float low = -std::numeric_limits<float>::infinity();
+    float high = std::numeric_limits<float>::infinity();
     if (std::isfinite(now[kOrbitPitchLimits]) && std::isfinite(now[kOrbitPitchLimits + 1])
-        && now[kOrbitPitchLimits] < now[kOrbitPitchLimits + 1]) {
+        && now[kOrbitPitchLimits] <= now[kOrbitPitchLimits + 1]) {
         low = kPi * 0.5f - now[kOrbitPitchLimits + 1];
         high = kPi * 0.5f - now[kOrbitPitchLimits];
-    }
+    } else { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            log().warn(L"AngleSnap: orbit pitch limits {} / {}, yaw limits {} / {}, yaw {} polar {} (component {:#x})",
+                       now[kOrbitPitchLimits], now[kOrbitPitchLimits + 1], now[kOrbitYawLimits], now[kOrbitYawLimits + 1],
+                       now[kOrbitYaw], now[kOrbitPitch], reinterpret_cast<std::uintptr_t>(orbit));
+            notice::failOnce("AngleSnap.orbitLimits", L"AngleSnap: orbit pitch clamping stopped because the pitch limits could not be read.", "AngleSnap: orbit pitch clamping stopped because the pitch limits could not be read.");
+        }
+    } while (false); }
     Track& track = trackFor(orbit);
     const Angles snapped =
         snap(track, toPlayer(before[0], before[1]), toPlayer(now[kOrbitYaw], now[kOrbitPitch]), low, high);
     float wrote[2] = {wrapAngle(snapped.yaw - kPi * 0.5f), kPi * 0.5f - snapped.pitch};
     if (std::isfinite(now[kOrbitYawLimits]) && std::isfinite(now[kOrbitYawLimits + 1])
-        && now[kOrbitYawLimits] < now[kOrbitYawLimits + 1]) {
+        && now[kOrbitYawLimits] <= now[kOrbitYawLimits + 1]) {
         wrote[0] = std::clamp(wrote[0], now[kOrbitYawLimits], now[kOrbitYawLimits + 1]);
     }
     if (!memory::writeGuarded(orbit + kOrbitYaw, wrote, sizeof(wrote))) {
@@ -211,7 +229,7 @@ MenuItem AngleSnap::buildMenu()
     return item;
 }
 
-void AngleSnap::loadConfig(const nlohmann::json& section)
+void AngleSnap::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
 
@@ -234,7 +252,7 @@ void AngleSnap::loadConfig(const nlohmann::json& section)
                  std::memory_order_release);
 }
 
-void AngleSnap::saveConfig(nlohmann::json& section) const
+void AngleSnap::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["snapKeys"] = m_snapKey.combo();

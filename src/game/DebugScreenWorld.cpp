@@ -1,4 +1,6 @@
 #include "game/DebugScreenWorld.h"
+#include <format>
+#include "core/Notice.h"
 #include "game/ChunkMemory.h"
 
 #include "core/Logger.h"
@@ -260,7 +262,6 @@ constexpr std::uint32_t kActorOwnerTypeId = 0x85B93800u;
 
 constexpr std::uint32_t kAabbTypeId = 0xBAC1B3CFu;
 constexpr std::size_t kAabbStride = 0x20;
-constexpr int kMaxEntities = 4096;
 
 constexpr std::uint32_t kActorDefinitionTypeId = 0xDEB6534Fu;
 constexpr std::size_t kActorDefinitionStride = 0xb0;
@@ -335,26 +336,17 @@ bool componentAt(std::uintptr_t store, std::uint32_t id, std::size_t stride, std
     }
 }
 
-bool readPacked(std::uintptr_t store, std::uint32_t* out, int cap, int& count)
+bool readPacked(std::uintptr_t store, std::vector<std::uint32_t>& out, int& count)
 {
-    __try {
-        const auto begin = *reinterpret_cast<const std::uintptr_t*>(store + kStorePackedBegin);
-        const auto end = *reinterpret_cast<const std::uintptr_t*>(store + kStorePackedEnd);
-        if (begin == 0 || end < begin || (end - begin) % 4 != 0) {
-            return false;
-        }
-        const std::uintptr_t n = (end - begin) / 4;
-        if (n > static_cast<std::uintptr_t>(cap)) {
-            return false;
-        }
-        for (std::uintptr_t i = 0; i < n; ++i) {
-            out[i] = reinterpret_cast<const std::uint32_t*>(begin)[i];
-        }
-        count = static_cast<int>(n);
-        return true;
-    } __except (accessFilter(GetExceptionCode())) {
-        return false;
-    }
+    std::uintptr_t begin = 0, end = 0;
+    if (!memory::copyGuarded(reinterpret_cast<const void*>(store + kStorePackedBegin), &begin, sizeof(begin))
+        || !memory::copyGuarded(reinterpret_cast<const void*>(store + kStorePackedEnd), &end, sizeof(end))
+        || !begin || end < begin || (end - begin) % sizeof(std::uint32_t)) return false;
+    const auto size = (end - begin) / sizeof(std::uint32_t);
+    if (size > kEntityIndexMask + 1u) return false;
+    try { out.resize(size); } catch (const std::bad_alloc&) { return false; }
+    count = static_cast<int>(size);
+    return !size || memory::copyGuarded(reinterpret_cast<const void*>(begin), out.data(), end - begin);
 }
 
 bool readAabbCenter(std::uintptr_t at, float center[3])
@@ -411,13 +403,14 @@ void collectEntities(Sample& out)
     if (!findStore(registry, kActorOwnerTypeId, owners)) {
         return;
     }
-    static std::uint32_t packed[kMaxEntities];
+    thread_local std::vector<std::uint32_t> packed;
     int count = 0;
-    if (!readPacked(owners, packed, kMaxEntities, count) || count <= 0) {
+    if (!readPacked(owners, packed, count) || count <= 0) {
         return;
     }
     std::uintptr_t boxes = 0;
-    const bool haveBoxes = findStore(registry, kAabbTypeId, boxes);
+
+    if (!findStore(registry, kAabbTypeId, boxes)) return;
     std::unordered_set<std::uint64_t> sections;
     int valid = 0;
     bool sawSelf = false;
@@ -430,12 +423,12 @@ void collectEntities(Sample& out)
         sawSelf = sawSelf || packed[i] == static_cast<std::uint32_t>(selfId);
         std::uintptr_t box = 0;
         float center[3] = {};
-        if (haveBoxes && componentAt(boxes, packed[i], kAabbStride, box) && readAabbCenter(box, center)) {
+        if (componentAt(boxes, packed[i], kAabbStride, box) && readAabbCenter(box, center)) {
             const auto cell = [](float v) {
                 return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(v / 16.0f)) & 0x1fffff);
             };
             sections.insert(cell(center[0]) | (cell(center[1]) << 21) | (cell(center[2]) << 42));
-        }
+        } else return;
     }
     if (!sawSelf) {
         return;
@@ -549,9 +542,9 @@ void* serverActorWithUniqueId(std::int64_t uniqueId)
     if (!findStore(registry, kActorUniqueIdTypeId, uniques) || !findStore(registry, kActorOwnerTypeId, owners)) {
         return nullptr;
     }
-    static std::uint32_t packed[kMaxEntities];
+    thread_local std::vector<std::uint32_t> packed;
     int count = 0;
-    if (!readPacked(uniques, packed, kMaxEntities, count)) {
+    if (!readPacked(uniques, packed, count)) {
         return nullptr;
     }
     for (int i = 0; i < count; ++i) {
@@ -660,7 +653,7 @@ void collectEntityTarget(bool wantTags, Sample& out)
     if (!out.hasEntityHit) {
         static std::atomic<bool> logged{false};
         if (!logged.exchange(true, std::memory_order_relaxed)) {
-            log().warn(L"DebugKeys: the targeted entity's bounding box could not be read (no /summon copy)");
+            notice::failOnce("DebugScreen.entityBox", L"DebugKeys: the targeted entity's bounding box could not be read (no /summon copy)", "Targeted entity copy stopped: its bounding box could not be read");
         }
     }
     if (wantTags) {
@@ -850,7 +843,14 @@ void noteServerMiss(int reason, void* a, void* b)
     static std::atomic<std::uint32_t> told{0};
     const std::uint32_t bit = 1u << (reason & 31);
     if ((told.fetch_or(bit) & bit) == 0) {
-        log().info(L"DebugScreen: the server-side view is not available (reason {}: {} / {})", reason, a, b);
+
+        if (reason == 0) {
+            log().info(L"DebugScreen: the server-side view is not available yet (the server-side player is not found yet)");
+            return;
+        }
+        const std::string key = "DebugScreen.serverView." + std::to_string(reason);
+        notice::failOnce(key, std::format(L"DebugScreen: the server-side view is not available (reason {}: {} / {})", reason, a, b),
+                         modtext::Text{"tsukuyomi.notice.debugScreenServerView", "Server-side debug statistics are unavailable", {}});
     }
 }
 
@@ -952,8 +952,10 @@ void collectLocalDifficulty(void* region, void* clientLevel, int dimensionId, in
     void* level = nullptr;
     ServerView view{};
 
-    if (localServer && serverView(region, view)) level = view.level;
-    else level = clientLevel;
+    if (localServer) {
+        if (!serverView(region, view)) return;
+        level = view.level;
+    } else level = clientLevel;
     float value = 0.0f;
     float xmm3 = 0.0f;
     bool captured = false;
@@ -1023,9 +1025,9 @@ void collectServerEntities(int playerChunkX, int playerChunkZ, int simulationDis
     if (!findStore(registry, kActorOwnerTypeId, owners) || !findStore(registry, kAabbTypeId, boxes)) {
         return;
     }
-    static std::uint32_t packed[kMaxEntities];
+    thread_local std::vector<std::uint32_t> packed;
     int count = 0;
-    if (!readPacked(owners, packed, kMaxEntities, count) || count <= 0) {
+    if (!readPacked(owners, packed, count) || count <= 0) {
         return;
     }
     std::unordered_set<std::uint64_t> sections;
@@ -1147,7 +1149,9 @@ void noteClimateMiss(int reason, const void* a)
     static std::atomic<std::uint32_t> told{0};
     const std::uint32_t bit = 1u << (reason & 31);
     if ((told.fetch_or(bit) & bit) == 0) {
-        log().info(L"DebugScreen: the world generator noise is not available (reason {}: {})", reason, a);
+        const std::string key = "DebugScreen.climate." + std::to_string(reason);
+        notice::failOnce(key, std::format(L"DebugScreen: the world generator noise is not available (reason {}: {})", reason, a),
+                         modtext::Text{"tsukuyomi.notice.debugScreenClimate", "World generator noise statistics are unavailable", {}});
     }
 }
 
@@ -1318,7 +1322,9 @@ void noteSurfaceMiss(int reason, const void* a)
     static std::atomic<std::uint32_t> told{0};
     const std::uint32_t bit = 1u << (reason & 31);
     if ((told.fetch_or(bit) & bit) == 0) {
-        log().info(L"DebugScreen: the preliminary surface level / density is not available (reason {}: {})", reason, a);
+        const std::string key = "DebugScreen.surface." + std::to_string(reason);
+        notice::failOnce(key, std::format(L"DebugScreen: the preliminary surface level / density is not available (reason {}: {})", reason, a),
+                         modtext::Text{"tsukuyomi.notice.debugScreenSurface", "Preliminary surface statistics are unavailable", {}});
     }
 }
 
@@ -1735,6 +1741,7 @@ constexpr std::uint32_t kMobFlagTypeId = 0x14EA24A2u;
 
 bool actorEyeRaw(void* actor, float headYaw, float eye[3], float look[3])
 {
+    if (g_rotationField == 0) return false;
     __try {
         float at[4]{};
         float dir[4]{};
@@ -1742,7 +1749,8 @@ bool actorEyeRaw(void* actor, float headYaw, float eye[3], float look[3])
         const float* rotation = g_rotationField != 0 && std::isfinite(headYaw)
                                     ? *reinterpret_cast<float* const*>(static_cast<std::byte*>(actor) + g_rotationField)
                                     : nullptr;
-        if (rotation != nullptr && std::isfinite(rotation[0])) {
+        if (std::isfinite(headYaw)) {
+            if (rotation == nullptr || !std::isfinite(rotation[0])) return false;
             debuglines::viewVector(rotation[0], headYaw, dir);
         } else {
             g_viewVectorFn(actor, dir, 1.0F);
@@ -1757,6 +1765,54 @@ bool actorEyeRaw(void* actor, float headYaw, float eye[3], float look[3])
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+int collectMobs(void* player, float centerX, float centerZ, float size, MobSighting* out, int cap)
+{
+    if (g_rotationField == 0) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("DebugScreen.rotationField", L"DebugScreen: rotation component field unavailable; entity view arrows omitted", "Entity view arrows stopped: rotation data is unavailable");
+    }
+
+    void* registryPointer = nullptr;
+    std::int32_t selfId = 0;
+    if (player == nullptr || out == nullptr || cap <= 0
+        || !readPointer(static_cast<std::uint8_t*>(player) + kActorRegistry, registryPointer)
+        || !readInt32(static_cast<std::uint8_t*>(player) + kActorEntityId, selfId)
+        || !memory::plausiblePointer(registryPointer)) {
+        return 0;
+    }
+    const auto registry = reinterpret_cast<std::uintptr_t>(registryPointer);
+    std::uintptr_t flags = 0, boxes = 0, definitions = 0;
+    if (!findStore(registry, kMobFlagTypeId, flags) || !findStore(registry, kAabbTypeId, boxes)
+        || !findStore(registry, kActorDefinitionTypeId, definitions)) {
+        return 0;
+    }
+    thread_local std::vector<std::uint32_t> packed;
+    int count = 0;
+    if (!readPacked(flags, packed, count)) {
+        return 0;
+    }
+    const float half = size * 0.5f;
+    int found = 0;
+    for (int i = 0; i < count && found < cap; ++i) {
+        std::uint32_t position = 0;
+        std::uintptr_t box = 0;
+        std::uintptr_t definition = 0;
+        float center[3] = {};
+        if (packed[i] == static_cast<std::uint32_t>(selfId) || !packedIndexOf(flags, packed[i], position)
+            || position != static_cast<std::uint32_t>(i) || !componentAt(boxes, packed[i], kAabbStride, box)
+            || !readAabbCenter(box, center) || std::fabs(center[0] - centerX) > half || std::fabs(center[2] - centerZ) > half
+            || !componentAt(definitions, packed[i], kActorDefinitionStride, definition)
+            || !readGameString(reinterpret_cast<const void*>(definition + kActorDefinitionName), out[found].name, sizeof(out[found].name))) {
+            continue;
+        }
+        out[found].id = static_cast<std::int32_t>(packed[i]);
+        out[found].x = center[0];
+        out[found].z = center[2];
+        ++found;
+    }
+    return found;
 }
 
 int collectHitBoxes(debuglines::HitBox* out, int cap, float range, bool includeSelf)
@@ -1779,9 +1835,9 @@ int collectHitBoxes(debuglines::HitBox* out, int cap, float range, bool includeS
     const bool haveMobs = findStore(registry, kMobFlagTypeId, mobs);
     std::uintptr_t heads = 0;
     const bool haveHeads = findStore(registry, kHeadRotationTypeId, heads);
-    static std::uint32_t packed[kMaxEntities];
+    thread_local std::vector<std::uint32_t> packed;
     int count = 0;
-    if (!readPacked(owners, packed, kMaxEntities, count)) return 0;
+    if (!readPacked(owners, packed, count)) return 0;
     int written = 0;
     const float rangeSquared = range * range;
     for (int i = 0; i < count && written < cap; ++i) {
@@ -2164,7 +2220,7 @@ void setSurfaceTargets(const SurfaceTargetsIn& targets, const SurfaceConstantsIn
     k.topCell = constants.topCell;
 
     if (!dbgsurface::surfaceConstantsLookRight(k)) {
-        log().warn(L"DebugScreen: the preliminary surface loop constants changed; PS is not shown");
+        notice::failOnce("DebugScreen.surfaceConstants", L"DebugScreen: the preliminary surface loop constants changed; PS is not shown", "Preliminary surface statistics stopped: loop constants changed");
         return;
     }
     if (!memory::inGameModule(targets.surfaceSite) || targets.factoryFromSubObject <= 0x100

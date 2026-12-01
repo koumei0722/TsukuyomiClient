@@ -29,10 +29,11 @@ bool hasChunk(std::int32_t chunkX, std::int32_t chunkZ);
 bool handLevelChunk(protocol::Bytes body);
 bool handPacket(protocol::Bytes whole);
 void pump();
-struct Status { int chunks = 0, finished = 0, waiting = 0, loading = 0, loaded = 0; };
+struct Status { int chunks = 0, finished = 0, waiting = 0, loading = 0, loaded = 0, unknown = 0; };
 std::optional<Status> status(std::int32_t chunkX, std::int32_t chunkZ, std::int32_t radius, std::int32_t minIndex, std::int32_t maxIndex);
 struct World { void* level; void* dimension; void* source; };
 std::optional<World> world();
+bool dimensionRef(void** object, void** control);
 void end(bool worldAlive);
 
 }

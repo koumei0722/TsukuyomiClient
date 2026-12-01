@@ -154,4 +154,12 @@ void setDiscardTargets(const void* dbVtable, std::int32_t setHead, std::int32_t 
 void setRegionalDifficultySlot(std::int32_t slot);
 void setRegionalDifficultyTail(const void* tail);
 
+struct MobSighting {
+    std::int32_t id = 0;
+    float x = 0.0f;
+    float z = 0.0f;
+    char name[48] = {};
+};
+int collectMobs(void* player, float centerX, float centerZ, float size, MobSighting* out, int cap);
+
 }

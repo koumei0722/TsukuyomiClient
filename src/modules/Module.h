@@ -1,7 +1,7 @@
 #pragma once
 
 #include <atomic>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 #include <utility>
 #include <vector>
@@ -38,8 +38,8 @@ public:
 
     virtual MenuItem buildMenu();
 
-    virtual void loadConfig(const nlohmann::json& section);
-    virtual void saveConfig(nlohmann::json& section) const;
+    virtual void loadConfig(const tsukuyomi::Json& section);
+    virtual void saveConfig(tsukuyomi::Json& section) const;
 
     virtual void onScansReady() {}
 
@@ -49,6 +49,8 @@ public:
 
     const Hotkey& toggleKey() const { return m_toggleKey; }
 
+    bool configUnreadable() const { return m_configUnreadable; }
+
     bool favorite() const { return m_favorite.load(std::memory_order_acquire); }
     void setFavorite(bool value) { m_favorite.store(value, std::memory_order_release); }
 
@@ -57,6 +59,8 @@ public:
 
 protected:
     Module() = default;
+    void rejectConfig(const char* key) const;
+    std::vector<int> readConfigKeys(const tsukuyomi::Json& section, const char* key, std::vector<int> fallback = {}) const;
 
     virtual void onEnabledChanged(bool ) {}
 
@@ -70,6 +74,7 @@ protected:
 private:
     std::atomic<bool> m_enabled{false};
     std::atomic<bool> m_favorite{false};
+    mutable bool m_configUnreadable = false;
     bool m_writeBlocked = false;
     Module* m_parent = nullptr;
 

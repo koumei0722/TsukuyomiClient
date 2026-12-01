@@ -42,6 +42,8 @@ TkCommandSpec buildTkCommandSpec(std::uint32_t firstEnumIndex, std::optional<std
                                  const std::vector<std::string>& items, const SettingsCompletion& settings = {},
                                  std::optional<std::uint32_t> existingBoolean = std::nullopt);
 
+TkCommandSpec buildRemoteTkCommandSpec(std::uint32_t firstEnumIndex);
+
 std::vector<std::string> itemEnumValues(const std::vector<std::string>& names);
 
 }

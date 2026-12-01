@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -31,7 +32,19 @@ bool inGameModule(const void* address);
 void* ripTarget(const std::byte* at, std::size_t dispOffset);
 
 std::size_t functionSize(const void* address);
+const std::byte* functionStart(const void* address);
 
 void* allocateNear(const void* target, bool executable = false);
+
+using WordFilter = bool (*)(const std::uintptr_t* hit);
+int scanHeapWords(std::uintptr_t needle, void** out, int cap, std::size_t maxRegion = SIZE_MAX,
+                  const std::atomic<bool>* stop = nullptr, WordFilter accept = nullptr);
+bool faultsExpected();
+struct ExpectFaults {
+    ExpectFaults();
+    ~ExpectFaults();
+    ExpectFaults(const ExpectFaults&) = delete;
+    ExpectFaults& operator=(const ExpectFaults&) = delete;
+};
 
 }

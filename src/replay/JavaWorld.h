@@ -1,4 +1,5 @@
 #pragma once
+#include "replay/RecordingIssues.h"
 #include "replay/BedrockLang.h"
 #include "replay/BedrockWorld.h"
 #include <functional>
@@ -12,11 +13,13 @@ class JavaWorld {
 public:
     struct Options { Dimension dim; Uuid localUuid; std::string localName; std::shared_ptr<const BedrockLang> lang; std::uint64_t seed; };
     explicit JavaWorld(Options options);
+    void setIssues(std::shared_ptr<RecordingIssues> issues) { issues_ = std::move(issues); }
     void setLocalIds(std::optional<std::uint64_t> runtimeId, std::optional<std::int64_t> uniqueId);
     void setDimension(Dimension dim);
     void setBlockLookup(std::function<int(int, int, int)> javaStateAt) { blockAt_ = std::move(javaStateAt); }
     void apply(const bedrock::Received& packet, std::vector<Action>& out);
     void applyLocalSlots(std::span<const LocalSlot> slots, int selected, std::vector<Action>& out);
+    void advanceEffects() { world_.advanceEffects(1); }
     void endTick(const PlayerPosition& local, bool localMoved, std::vector<Action>& out);
     void snapshot(std::vector<Action>& out) const;
     void localInventory(std::vector<Action>& out) const;
@@ -28,6 +31,7 @@ private:
         std::map<int, java::EntityData> metadata;
         std::map<int, java::ItemStack> equipment;
     };
+    std::shared_ptr<RecordingIssues> issues_;
     Options options_;
     BedrockWorld world_;
     std::map<std::uint64_t, Entity> entities_;

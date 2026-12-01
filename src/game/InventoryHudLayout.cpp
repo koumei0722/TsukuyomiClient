@@ -1,12 +1,14 @@
 #include "game/InventoryHudLayout.h"
 
-#include <nlohmann/json.hpp>
+#include "game/HudPlacement.h"
+
+#include "core/Json.h"
 
 namespace tsukuyomi::invhud {
 
 namespace {
 
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 
 json named(const std::string& name, const json& body)
 {
@@ -113,16 +115,6 @@ int clampOffset(int value)
     return value > kOffsetMax ? kOffsetMax : value;
 }
 
-const wchar_t* anchorLabel(int anchor)
-{
-    static constexpr const wchar_t* labels[kAnchorCount] = {
-        L"Top left", L"Top middle", L"Top right",
-        L"Left middle", L"Center", L"Right middle",
-        L"Bottom left", L"Bottom middle", L"Bottom right"
-    };
-    return labels[clampAnchor(anchor)];
-}
-
 Placement placementOf(int anchor)
 {
     const int valid = clampAnchor(anchor);
@@ -171,6 +163,7 @@ std::string layoutJson()
                               {"anchor_from", "top_left"},
                               {"anchor_to", "top_left"},
                               {"controls", rows}}));
+    contents.push_back(hudplace::editFrame("tk_invhud_edit"));
 
     const json grid = {{"type", "panel"},
                        {"size", {kWidth, kHeight}},

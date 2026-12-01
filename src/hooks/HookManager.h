@@ -13,8 +13,10 @@ enum class HookGroup : int {
     Fullbright,
     Ability,
     Tool,
-    Fog,
     Particles,
+    BotContainer,
+    Liquid,
+    Hitbox,
     Count
 };
 
@@ -24,12 +26,14 @@ public:
 
     bool initialize();
 
-    void shutdown();
+    bool shutdown();
 
     bool create(void* target, void* detour, void** original, const wchar_t* name,
                 HookGroup group = HookGroup::Always);
 
     bool applyQueued();
+    bool beginDryRun(void* writes, void* sends);
+    void endDryRun();
 
     bool setGroupEnabled(HookGroup group, bool on);
 private:
@@ -40,6 +44,7 @@ private:
         HookGroup group = HookGroup::Always;
     };
 
+    bool m_dryRun = false;
     bool m_initialized = false;
     std::vector<Entry> m_entries;
     std::array<bool, static_cast<std::size_t>(HookGroup::Count)> m_groupOn{true};

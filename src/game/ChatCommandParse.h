@@ -13,7 +13,7 @@ enum class RestockAction { Invalid, Add, Remove, List, Clear };
 RestockAction restockAction(const std::vector<std::string>& args);
 std::vector<std::string> words(std::string_view text);
 std::string normalizeItem(std::string_view text);
-std::vector<std::string> listLines(const std::vector<std::string>& names,
-                                   std::size_t maxLines = 12);
+std::vector<std::string> listLines(const std::vector<std::string>& names, bool includeHeading);
+std::string rawTextJson(std::string_view text);
 
 }

@@ -91,6 +91,12 @@ bool readBool(std::byte* layered, int index)
 
 bool setBool(std::byte* layered, int index, bool wanted)
 {
+    return setBool(layered, index, wanted, nullptr);
+}
+
+bool setBool(std::byte* layered, int index, bool wanted, bool* changed)
+{
+    if (changed) *changed = false;
     std::byte* const slot = slotOf(layered, index);
     std::uint8_t type = 0;
     if (slot == nullptr || !readByte(slot + kTypeOffset, type)
@@ -107,9 +113,9 @@ bool setBool(std::byte* layered, int index, bool wanted)
         }
     }
 
-    if (writeByte(slot + kValueOffset, static_cast<std::uint8_t>(wanted)) && type == kTypeUnset) {
-        writeByte(slot + kTypeOffset, kTypeBool);
-    }
+    if (!writeByte(slot + kValueOffset, static_cast<std::uint8_t>(wanted))) return false;
+    if (type == kTypeUnset && !writeByte(slot + kTypeOffset, kTypeBool)) return false;
+    if (changed) *changed = true;
     return false;
 }
 

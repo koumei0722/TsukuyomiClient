@@ -78,15 +78,20 @@ chatcommand::SettingsCompletion completion()
 void registerCommand()
 {
     cacheIndex(buildIndex(buildTree()));
-    chatcommand::registerRawCommand({"set"}, "/tk set <module> <setting> <value>",
+    chatcommand::registerRawCommand({"set"}, {"tsukuyomi.cmd.set.usage", "/tk set <module> <setting> <value>"},
         [](const auto&, const auto& rawArgs) {
             const auto tree = buildTree();
-            auto result = run(tree, rawArgs);
+            auto result = run(tree, rawArgs, [](std::string_view key, std::string_view pattern,
+                                               const std::vector<std::string>& params) {
+                return params.empty() ? modtext::text(key, pattern) : modtext::format(key, pattern, params);
+            });
             if (result.changed || result.keysChanged || result.padChanged) uiprobe::markSettingsDirty();
             if (result.padChanged && result.changed) g_padDirty.store(true, std::memory_order_release);
             if (result.keysChanged) uiprobe::syncOwnKeyRows();
             cacheIndex(buildIndex(buildTree()));
-            return chatcommand::Reply{std::move(result.lines), result.error};
+            chatcommand::TextReply reply{{}, result.error};
+            for (auto& line : result.lines) reply.lines.push_back({{}, std::move(line), {}});
+            return reply;
         },
         [](const auto& words, std::size_t argument, std::string_view suggestion) {
             std::lock_guard lock(g_indexMutex);
@@ -127,7 +132,7 @@ void savePadKeys()
     if (!g_padDirty.exchange(false, std::memory_order_acq_rel)) return;
     const auto tree = buildTree();
     for (std::size_t i = 0; i < tree.size(); ++i) {
-        auto saved = nlohmann::json::object();
+        auto saved = tsukuyomi::Json::object();
         for (const auto& ref : settingsOf(tree[i], true)) {
             if (ref.item->kind != MenuItemKind::Keybind || !ref.item->getPadKeys) continue;
             const auto combo = ref.item->getPadKeys();

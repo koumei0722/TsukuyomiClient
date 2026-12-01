@@ -11,6 +11,7 @@ public:
     std::optional<std::uint64_t> localRuntime() const { return localRuntime_; }
     std::optional<std::int64_t> localUnique() const { return localUnique_; }
     void reset();
+    void advanceEffects(std::uint64_t ticks);
     std::vector<bedrock::Received> snapshot() const;
 private:
     friend class JavaWorld;

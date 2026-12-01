@@ -1,4 +1,5 @@
 #include "game/FlySpeedLogic.h"
+#include "core/DisplayText.h"
 
 #include <charconv>
 #include <cmath>
@@ -6,6 +7,7 @@
 
 namespace tsukuyomi::flyspeed {
 namespace {
+constexpr displaytext::Literal kInvalidQuotedName{"tsukuyomi.cmd.flyspeed.invalidQuotedPlayerName", "Invalid quoted player name"};
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; }
 bool equalFold(std::string_view a, std::string_view b)
 {
@@ -21,18 +23,45 @@ bool number(std::string_view text, float maximum, float& out)
 }
 }
 
-bool parseFlySpeedArgs(const std::vector<std::string>& rawArgs, FlySpeedRequest& out, std::string& error)
+bool parseFlySpeedArgs(const std::vector<std::string>& rawArgs, FlySpeedRequest& out, modtext::Text& error)
 {
-    error.clear();
+    error = {};
     out = {};
     if (rawArgs.empty() || rawArgs.size() > 3) {
-        error = "Usage: /tk flyspeed <player> [<horizontal> [vertical] | reset]";
+        error = {"tsukuyomi.cmd.flyspeed.playerHorizontalVerticalReset", "Usage: /tk flyspeed <player> [<horizontal> [vertical] | reset]"};
         return false;
     }
-    std::string_view target = rawArgs[0];
+    if (!parsePlayerName(rawArgs[0], out.target, error)) return false;
+    if (rawArgs.size() == 1) return true;
+    if (equalFold(rawArgs[1], "reset")) {
+        if (rawArgs.size() != 2) {
+            error = {"tsukuyomi.cmd.flyspeed.resetTakesNoSpeedArguments", "reset takes no speed arguments"};
+            return false;
+        }
+        out.kind = FlySpeedRequest::Kind::Reset;
+        return true;
+    }
+    out.kind = FlySpeedRequest::Kind::Set;
+    if (!number(rawArgs[1], 2.0f, out.horizontal)) {
+        error = {"tsukuyomi.cmd.flyspeed.horizontalFlySpeedMustNumber", "Horizontal fly speed must be a number from 0 to 2"};
+        return false;
+    }
+    if (rawArgs.size() == 3) {
+        out.hasVertical = true;
+        if (!number(rawArgs[2], 20.0f, out.vertical)) {
+            error = {"tsukuyomi.cmd.flyspeed.verticalFlySpeedMustNumber", "Vertical fly speed must be a number from 0 to 20"};
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parsePlayerName(std::string_view target, std::string& out, modtext::Text& error)
+{
+    out.clear();
     if (!target.empty() && target.front() == '"') {
         if (target.size() < 2 || target.back() != '"') {
-            error = "Invalid quoted player name";
+            error = {kInvalidQuotedName.key, kInvalidQuotedName.english};
             return false;
         }
         target.remove_prefix(1);
@@ -41,44 +70,31 @@ bool parseFlySpeedArgs(const std::vector<std::string>& rawArgs, FlySpeedRequest&
             char c = target[i];
             if (c == '\\') {
                 if (++i == target.size() || (target[i] != '\\' && target[i] != '"')) {
-                    error = "Invalid quoted player name";
+                    error = {kInvalidQuotedName.key, kInvalidQuotedName.english};
                     return false;
                 }
                 c = target[i];
             } else if (c == '"') {
-                error = "Invalid quoted player name";
+                error = {kInvalidQuotedName.key, kInvalidQuotedName.english};
                 return false;
             }
-            out.target += c;
+            out += c;
         }
     } else {
         if (target.find('"') != std::string_view::npos) {
-            error = "Invalid quoted player name";
+            error = {kInvalidQuotedName.key, kInvalidQuotedName.english};
             return false;
         }
-        out.target = target;
+        out = target;
     }
-    if (out.target.empty()) { error = "A player name is required"; return false; }
-    if (rawArgs.size() == 1) return true;
-    if (equalFold(rawArgs[1], "reset")) {
-        if (rawArgs.size() != 2) { error = "reset takes no speed arguments"; return false; }
-        out.kind = FlySpeedRequest::Kind::Reset;
-        return true;
-    }
-    out.kind = FlySpeedRequest::Kind::Set;
-    if (!number(rawArgs[1], 2.0f, out.horizontal)) {
-        error = "Horizontal fly speed must be a number from 0 to 2";
+    if (out.empty()) {
+        error = {"tsukuyomi.cmd.flyspeed.playerNameRequired", "A player name is required"};
         return false;
-    }
-    if (rawArgs.size() == 3) {
-        out.hasVertical = true;
-        if (!number(rawArgs[2], 20.0f, out.vertical)) {
-            error = "Vertical fly speed must be a number from 0 to 20";
-            return false;
-        }
     }
     return true;
 }
+
+bool equalNames(std::string_view a, std::string_view b) { return equalFold(a, b); }
 
 int matchPlayerName(const std::vector<std::string>& names, std::string_view query)
 {
@@ -101,12 +117,4 @@ std::string formatSpeed(float value)
     if (text.back() == '.') text.pop_back();
     return text == "-0" ? "0" : text;
 }
-
-std::string speedReply(std::string_view name, float horizontal, float vertical, bool show, bool saved)
-{
-    return "Fly speed of " + std::string(name) + ": horizontal " + formatSpeed(horizontal)
-        + ", vertical " + formatSpeed(vertical) + (show ? " (default 0.05, 1)"
-        : saved ? " (saved in this world)" : " (this server: your client only, not saved)");
-}
-std::string missingPlayerReply(std::string_view query) { return "No player named " + std::string(query) + " in this world"; }
 }

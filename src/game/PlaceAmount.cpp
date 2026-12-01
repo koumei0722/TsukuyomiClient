@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "game/PlaceAmount.h"
 
 #include "core/Logger.h"
@@ -17,8 +18,8 @@ struct Amount {
 };
 
 std::atomic<int> g_next{0};
+thread_local bool t_failed = false;
 std::atomic<bool> g_available{false};
-std::atomic<int> g_logs{0};
 
 bool rewriteRaw(Amount* a, int items)
 {
@@ -38,6 +39,7 @@ bool rewriteRaw(Amount* a, int items)
 
 void setNext(int items)
 {
+    t_failed = false;
     g_next.store(items, std::memory_order_relaxed);
 }
 
@@ -56,16 +58,23 @@ void markAvailable()
     g_available.store(true, std::memory_order_relaxed);
 }
 
-void apply(void* amount)
+bool failed() { return t_failed; }
+
+bool apply(void* amount)
 {
     const int items = g_next.exchange(0, std::memory_order_relaxed);
-    if (items <= 0 || amount == nullptr) {
-        return;
+    if (items <= 0) return true;
+    if (amount == nullptr || !rewriteRaw(static_cast<Amount*>(amount), items)) {
+        t_failed = true;
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("PlaceAmount.rewrite", L"ItemScroller: the requested placement amount could not be written.", "ItemScroller: the requested placement amount could not be written.");
+            }
+        } while (false);
+        return false;
     }
-    const bool done = rewriteRaw(static_cast<Amount*>(amount), items);
-    if (g_logs.fetch_add(1, std::memory_order_relaxed) < 3) {
-        log().info(L"PlaceAmount: {} items in one click{}", items, done ? L"" : L" (not the place-one shape; left as is)");
-    }
+    return true;
 }
 
 }

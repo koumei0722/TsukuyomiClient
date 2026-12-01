@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::appleskin {
 namespace {
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 constexpr const char* kSaturation[4][9] = {
     {"         ", "         ", "         ", "         ", "      a  ", "      a  ", "     b aa", "      b a", "      bb "},
     {"   c     ", "    d    ", "     a   ", "      a  ", "      a  ", "      a  ", "    bb aa", "      b a", "      bb "},

@@ -45,8 +45,6 @@ private:
     std::string request_, reason_;
     std::shared_ptr<crypto::EcKey> key_;
     std::uint64_t since_ = 0;
-    std::vector<bool> seenIds_ = std::vector<bool>(1024);
-    int loggedIds_ = 0;
 };
 
 }

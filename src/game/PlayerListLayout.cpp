@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::playerlist {
 namespace {
@@ -51,7 +51,7 @@ int asciiWidth(char c)
     }
 }
 
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 json named(const std::string& name, const json& body) { return json{{name, body}}; }
 json binding(const std::string& name, const char* target = nullptr)
 {

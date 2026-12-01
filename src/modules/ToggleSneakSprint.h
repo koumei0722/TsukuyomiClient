@@ -15,8 +15,8 @@ public:
     bool available() const override { return m_keyCallReturn.load(std::memory_order_acquire) != nullptr; }
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void setKeyCallReturn(const void* returnAddress);
 

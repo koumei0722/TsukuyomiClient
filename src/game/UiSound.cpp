@@ -1,3 +1,5 @@
+#include "game/GameData.h"
+#include "game/BlockWrite.h"
 #include "game/UiSound.h"
 
 #include <Windows.h>
@@ -107,11 +109,18 @@ void UiSound::onPlayed(void* self, const void* name, const void* position, float
                        bool c, const void* extra)
 {
     (void)name;
-    if (self == nullptr) {
+    void* const player = GameData::instance().player();
+    if (self == nullptr || !player) {
         return;
     }
 
-    void* const before = m_self.exchange(self, std::memory_order_release);
+    std::lock_guard lock(m_lock);
+    const auto world = blockwrite::worldGeneration();
+    void* const before = m_self;
+    if (world != m_world || m_player != player || before != self) m_ready.store(false);
+    m_player = player;
+    m_world = world;
+    m_self = self;
     if (before != self) {
         static std::atomic<int> said{0};
         if (said.fetch_add(1, std::memory_order_relaxed) < 8) {
@@ -141,14 +150,19 @@ void UiSound::pump()
     if (!m_wanted.exchange(false, std::memory_order_relaxed)) {
         return;
     }
+    std::unique_lock lock(m_lock);
+    if (m_world != blockwrite::worldGeneration() || m_player != GameData::instance().player()) {
+        m_ready.store(false);
+        m_self = nullptr;
+        return;
+    }
     if (g_playSound == nullptr || !m_ready.load(std::memory_order_acquire)) {
         return;
     }
-    void* const self = m_self.load(std::memory_order_acquire);
+    void* const self = m_self;
     if (!selfIsAlive(self)) {
-        void* expected = self;
-        m_self.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel,
-                                       std::memory_order_relaxed);
+        m_self = nullptr;
+        m_ready.store(false);
         static std::atomic<int> said{0};
         if (self != nullptr && said.fetch_add(1, std::memory_order_relaxed) < 8) {
             log().info(L"UiSound: the remembered sound source ({:#x}) is gone; it will be "
@@ -162,7 +176,12 @@ void UiSound::pump()
     std::memcpy(position, static_cast<const char*>(self) + kListener, sizeof(float) * 3);
 
     const SsoString name = makeString("random.click");
-    g_playSound(self, &name, position, m_a, m_b, m_c, m_extra);
+    alignas(16) unsigned char extra[sizeof(m_extra)];
+    std::memcpy(extra, m_extra, sizeof(extra));
+    const float a = m_a, b = m_b;
+    const bool c = m_c;
+    lock.unlock();
+    g_playSound(self, &name, position, a, b, c, extra);
 }
 
 }

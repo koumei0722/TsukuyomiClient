@@ -1,3 +1,6 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/EffectTimer.h"
 
 #include "core/Logger.h"
@@ -139,8 +142,13 @@ void EffectTimer::onScansReady()
     const bool bindings = cui::bindingsAvailable() && cui::floatBindingsAvailable() && cui::persistentBool(0) != nullptr;
     const bool hook = scanner.found(Target::MobEffectsRendererRender);
     if (!fields || !bindings || !hook || !mobeffects::ready()) {
-        log().warn(L"EffectTimer: NOT usable (renderer {} / fields {} / bindings {} / effect list {})", hook, fields,
-                   bindings, mobeffects::ready());
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("EffectTimer.notice158", std::format(L"EffectTimer: NOT usable (renderer {} / fields {} / bindings {} / effect list {})", hook, fields,
+                   bindings, mobeffects::ready()), "EffectTimer: unavailable because a required game function or field was not found");
+            }
+        } while (false);
         return;
     }
     if (const std::byte* const rects = scanner.address(Target::MobEffectsLayoutRects);
@@ -152,15 +160,19 @@ void EffectTimer::onScansReady()
                          && m_iconField + 16 <= kRecordSize;
     }
     if (!m_columnsReady) {
-        log().warn(L"EffectTimer: the effect layout cannot be adjusted; with 2 or more columns the timers overlap the next column");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("EffectTimer.failure168", L"EffectTimer: effect timers stopped because the effect layout cannot be adjusted", "EffectTimer: effect timers stopped because the effect layout cannot be adjusted");
+            }
+        } while (false);
     }
+    if (!m_columnsReady) return;
     hideAll();
     cui::addHudObserver(&EffectTimer::onHudCreated);
     uiprobe::registerDefExtension("hud", "mob_effects_renderer", "", et::layoutJson());
     m_ready.store(true, std::memory_order_relaxed);
-    log().info(L"EffectTimer: ready (layout slot {:#x}, records +{:#x}, background +{:#x}, control position +{:#x}/+{:#x}, "
-               L"GuiData +{:#x}; the timers appear in worlds entered after injection)",
-               m_guiDataSlot, m_recordsField, m_backgroundField, m_positionX, m_positionY, m_realGuiField);
+    log().info(L"EffectTimer: ready (the timers appear in worlds entered after injection)");
 }
 
 void EffectTimer::hideAll()
@@ -205,7 +217,12 @@ void EffectTimer::onHudCreated(void* ctrl)
         if (ok == kWanted) {
             log().info(L"EffectTimer: bound {} values to the HUD controller", ok);
         } else {
-            log().warn(L"EffectTimer: bound only {} of {} values to the HUD controller", ok, kWanted);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("EffectTimer.failure225", std::format(L"EffectTimer: bound only {} of {} values to the HUD controller", ok, kWanted), "EffectTimer: some values could not be bound to the HUD controller");
+                }
+            } while (false);
         }
     }
 }
@@ -231,7 +248,12 @@ void* EffectTimer::guiDataOf(void* client)
             }
         }
         if (m_guiDataField == 0) {
-            log().warn(L"EffectTimer: the GuiData getter of the client is not `mov rax, [rcx+X]; ret`; timers are not shown");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("EffectTimer.failure253", L"EffectTimer: the GuiData getter of the client is not `mov rax, [rcx+X]; ret`; timers are not shown", "EffectTimer: the GuiData getter of the client is not `mov rax, [rcx+X]; ret`; timers are not shown");
+                }
+            } while (false);
         }
     }
     void* gui = nullptr;
@@ -258,7 +280,13 @@ const std::string& EffectTimer::infiniteText()
     if (m_infinite.empty()) {
         alignas(8) unsigned char str[0x20]{};
         if (!hooks::translate(str, kInfiniteKey) || !takeGameString(str, m_infinite) || m_infinite.empty()) {
-            m_infinite = kInfiniteKey;
+            do {
+                static std::atomic_bool nbFixedTold{false};
+                if (!nbFixedTold.exchange(true)) {
+                    notice::failOnce("EffectTimer.infinite", L"EffectTimer: the infinite-duration row was omitted because its translation is unavailable.", "EffectTimer: the infinite-duration row was omitted because its translation is unavailable.");
+                }
+            } while (false);
+            m_infinite.clear();
         }
     }
     return m_infinite;
@@ -287,7 +315,12 @@ bool EffectTimer::render(void* client, void* owner)
     auto fail = [this](const wchar_t* what) {
         if (m_failLogs < kMaxFailLogs) {
             ++m_failLogs;
-            log().warn(L"EffectTimer: {} (the timers are hidden while it fails)", what);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("EffectTimer.failure312", std::format(L"EffectTimer: {} (the timers are hidden while it fails)", what), "EffectTimer: reading the effects failed (the timers are hidden while it fails)");
+                }
+            } while (false);
         }
         return false;
     };
@@ -348,6 +381,7 @@ bool EffectTimer::render(void* client, void* owner)
             std::string text;
             if (e.duration < 0) {
                 text = infiniteText();
+                if (text.empty()) continue;
             } else if (!mobeffects::durationText(e.duration, text)) {
                 return fail(L"the duration text function failed");
             }

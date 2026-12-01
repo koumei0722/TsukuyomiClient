@@ -24,6 +24,13 @@ enum class Target {
     AbilitiesAccess,
 
     PoseDecision,
+
+    RenderCollisionFlagCall,
+
+    ShulkerPushMoveCall,
+    ShulkerPushSendCall,
+
+    PistonPushCall,
     UseItem,
     UseItemTransaction,
 
@@ -34,12 +41,6 @@ enum class Target {
     ItemStackAssign,
     ItemStackDtor,
     ItemStackNetIdAssign,
-    MakeSwapAction,
-    MakeTakeAction,
-    MakePlaceAction,
-    AddRequestAction,
-    BeginRequest,
-    EndRequest,
 
     CraftFromOutput,
 
@@ -47,7 +48,6 @@ enum class Target {
     NotifyInventoryOpen,
     ContainerOpenGetId,
     InventoryContentGetId,
-    HandleItemStackResponse,
     SendCommandRequest,
     CommandRegistryLoadPacket,
 
@@ -59,7 +59,18 @@ enum class Target {
 
     PositionCommandParamSite,
     BlockPositionCommandParamSite,
-    UpdateAbilitiesPacketSite,
+
+    SendAbilitiesUpdate,
+
+    ExecuteCommandCore,
+    SerializeAvailableCommands,
+    ScriptCommandFactorySite,
+    ScriptParamBuild,
+    RegistryRegisterCommand,
+    RegistryRegisterOverload,
+    PlayerOriginGetEntity,
+    PlayerOriginGetPermissions,
+    TextObjectWhisperPacketSite,
 
     CommandParserCtorSite,
     CommandParseSite,
@@ -96,7 +107,6 @@ enum class Target {
     MakeOptionElement,
     ViewVector,
     PlayerVtableRef,
-    NetManagerVtableRef,
     KeyResetVisibleVtableRef,
     BlockRegistryRef,
     SubChunkSetBlock,
@@ -119,11 +129,11 @@ enum class Target {
 
     BlockOutlineDraw,
 
-    FogSettingsFetch,
-    FogColorFetch,
-    FogDistanceClamp,
-
     FogColorDistanceClamp,
+
+    SkyStateFogColorCopy,
+
+    MeshContextFlag,
 
     ItemRegistryLookupByName,
 
@@ -141,7 +151,6 @@ enum class Target {
     GetActorEffect,
 
     FogColorNightVisionSite,
-    OpenInventoryScreen,
     MoveIntentFromInput,
     InputGather,
 
@@ -191,8 +200,6 @@ enum class Target {
     OpenTradingScreenPush,
 
     LegacyParticleRender,
-
-    ContainerCloseGetId,
 
     ShulkerContentsText,
 
@@ -264,6 +271,12 @@ enum class Target {
     GuiDataClearMessages,
     GuiDataFieldSite,
     GamePauseCallSite,
+
+    OpenOptionsScreen,
+
+    OptionsRouteBuild,
+
+    OreUiSceneCanPop,
     EmoteReleased,
     EmoteWheelSelected,
     EmoteWheelCtor,
@@ -300,6 +313,8 @@ enum class Target {
     GuiScaleCompute,
     GuiScaleProviderVtableSite,
     ClientRefreshScreenSize,
+
+    GuiDataScreenSizeSite,
     AccessibilitySettingsBuild,
     VideoSettingsBuild,
 
@@ -317,6 +332,8 @@ enum class Target {
     EnchantCanEnchantCheckSite,
 
     StructureSizeClampServer,
+
+    SeedRowVisible,
 
     MobEffectScreenListLoop,
     MobEffectInstanceDisplayName,
@@ -375,7 +392,9 @@ enum class Target {
     DimensionTimeOfDayBase,
     SkyColorBiomeCall,
     SkyFogBrightnessCall,
-    OverworldFogBrightness,
+    SkyDomeAllowedCall,
+    SkyFadeCall,
+    SkySunsetEndCheckCall,
     DimensionSunAngleBase,
 
     WeatherTickLevels,
@@ -393,6 +412,61 @@ enum class Target {
     HudHotbarScrollPrev,
 
     ReloadUiDefinitions,
+
+    MiniMapServiceCtor,
+    MiniMapServiceTick,
+    MiniMapServiceActive,
+    MiniMapServiceMapSize,
+    MiniMapServiceYLevel,
+    MiniMapServiceVisible,
+    MiniMapServiceBuild,
+    MiniMapHandlerRegister,
+    MiniMapHandlerUpdate,
+    MiniMapHandlerFactorySite,
+    MiniMapAddService,
+    MiniMapPlayerService,
+    MiniMapRegionHost,
+    MiniMapRegionManager,
+    MiniMapProviderGet,
+    MiniMapRegionCtor,
+    MiniMapRegionBlockSite,
+    MiniMapRegionUpdate,
+    MiniMapBlockColorSite,
+    MiniMapSkipBlockSite,
+    MiniMapScanChunkSite,
+
+    IdleTimerRouteLoop,
+
+    HitSelectDraw,
+
+    SelectionCursorSite,
+    BlockActorMeshSubmit,
+
+    PointerLocation,
+    PointerGrab,
+
+    GameModePickRange,
+
+    ChunkLayerLookupSite,
+    ChunkTessellateSite,
+    SmoothLightingGetter,
+
+    BlockAabbClip,
+
+    JeiTabFilter,
+    JeiSearchFilter,
+    JeiCreativeRegistrySite,
+    JeiRecipeBookEntry,
+    JeiRecipePlace,
+    JeiBrewingMixAdd,
+    JeiBrewingContainerAdd,
+
+    BeMeshAssignSite,
+    BePartInsertSite,
+    BeDispatchSite,
+    BeChunkTickSite,
+    BeCameraSite,
+    BeChunkGetBlockEntity,
     Count,
 };
 
@@ -613,6 +687,18 @@ inline constexpr TargetInfo kTargets[] = {
      "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 58 48 8D 6C 24 50 48 C7 45 00 FE FF FF "
      "FF 4C 89 CF 4C 89 45 F8 48 89 D3 4C 8B B5 90 00 00 00"},
 
+    {Target::RenderCollisionFlagCall, L"RenderCollisionFlagCall", L"render setup reads the camera player's collision flag (CreativeNoClip)",
+     "49 83 C7 08 4C 89 F9 BA 30 00 00 00 E8 ? ? ? ? 90 48 8B B5 ? ? ? ? 84 C0 74 ? 48 8B 86 ? ? ? ? 48 85 C0 0F 84"},
+
+    {Target::ShulkerPushMoveCall, L"ShulkerPushMoveCall", L"open shulker box pushes overlapping actors (CreativeNoClip)",
+     "4C 89 E1 48 8D 55 ? E8 ? ? ? ? 49 8B 4C 24 10 41 8B 44 24 18 48 8B 51 ? 4C 8B 41 ? 49 29 D0 49 C1 E8 03 41 FF C8 "
+     "41 81 E0 56 E4 DD 72"},
+    {Target::ShulkerPushSendCall, L"ShulkerPushSendCall", L"open shulker box sends the pushed player's position (CreativeNoClip)",
+     "49 8B 8C 24 ? ? ? ? C6 44 24 20 00 31 D2 41 B0 01 45 31 C9 E8"},
+
+    {Target::PistonPushCall, L"PistonPushCall", L"piston pushes an overlapping actor (CreativeNoClip)",
+     "83 F8 42 41 0F 94 C6 8B 43 08 89 45 ? 48 8B 03 48 89 45 ? 4C 8D 45 ? 48 89 F9 48 89 F2 E8"},
+
     {Target::UseItem, L"useItem", L"item use (FastUseItem)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 03 00 00 48 8D AC 24 80 00 00 00 48 "
      "C7 85 B0 02 00 00 FE FF FF FF 45 88 C7 48 89 D6 48 89 CF"},
@@ -656,32 +742,6 @@ inline constexpr TargetInfo kTargets[] = {
      L"assign an item stack net id (ItemStackOps)",
      "56 57 53 48 83 EC 20 48 8B 32 48 0F BE 46 10 4C 8D 0D ? ? ? ? 49 63 0C 89"},
 
-    {Target::MakeSwapAction, L"makeSwapAction", L"build a swap request action",
-     "41 56 56 57 53 48 83 EC 28 4C 89 C7 48 89 D3 48 89 CE 48 8B 0D ? ? ? ? 48 8B 01 48 "
-     "8B 40 08 BA 68 00 00 00 FF 15 ? ? ? ? 48 85 C0"},
-
-    {Target::MakeTakeAction, L"makeTakeAction", L"build a take request action (ItemStackRequest)",
-     "41 57 41 56 56 57 53 48 83 EC 20 4C 89 CF 4C 89 C3 49 89 D6 48 89 CE 48 8B 0D ? ? ? "
-     "? 48 8B 01 48 8B 40 08 BA 68 00 00 00 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 41 0F B6 "
-     "0E C6 40 08 00 48 8D 15 ? ? ? ? 48 89 10"},
-
-    {Target::MakePlaceAction, L"makePlaceAction", L"build a place request action (ItemStackRequest)",
-     "41 57 41 56 56 57 53 48 83 EC 20 4C 89 CF 4C 89 C3 49 89 D6 48 89 CE 48 8B 0D ? ? ? "
-     "? 48 8B 01 48 8B 40 08 BA 68 00 00 00 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 41 0F B6 "
-     "0E C6 40 08 01 48 8D 15 ? ? ? ? 48 89 10"},
-
-    {Target::AddRequestAction, L"addRequestAction", L"queue a request action (HandRestock/BDS)",
-     "55 48 83 EC 40 48 8D 6C 24 40 48 C7 45 F8 FE FF FF FF 48 8B 09 48 8B 02 "
-     "48 89 55 F0 48 C7 02 00 00 00 00"},
-
-    {Target::BeginRequest, L"_beginRequest", L"open an item stack request (HandRestock/BDS)",
-     "55 41 57 41 56 56 57 53 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF "
-     "48 89 CE 48 8B 41 38 48 8B 48 20 48 85 C9 0F 84"},
-
-    {Target::EndRequest, L"endAndSendRequest", L"close and queue the request (HandRestock/BDS)",
-     "55 41 56 56 57 53 48 83 EC 40 48 8D 6C 24 40 48 C7 45 F8 FE FF FF FF 48 89 CE 48 8D "
-     "55 E8 E8 ? ? ? ? 4C 8B 75 E8"},
-
     {Target::CraftFromOutput, L"craftFromOutput", L"craft from the crafting output (ItemScroller mass craft)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 68 04 00 00 48 8D AC 24 80 00 00 00 0F "
      "29 B5 D0 03 00 00 48 C7 85 C8 03 00 00 FE FF FF FF 4C 89 CB 4C 89 C6 48 89 95 88 03 "
@@ -693,12 +753,12 @@ inline constexpr TargetInfo kTargets[] = {
      "45 31 E4 E9"},
 
     {Target::NotifyInventoryOpen, L"notifyInventoryOpen",
-     L"tell the server the inventory opened (ItemStackRequest)",
+     L"observe inventory opening (FastInventory/InventoryResync)",
      "55 41 56 56 57 53 48 81 EC 90 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 08 FE FF FF "
      "FF 89 D7 48 89 CE 48 8B 01 48 8B 80 F0 00 00 00 FF 15 ? ? ? ?"},
 
     {Target::MoveInputHandler, L"moveInputHandler",
-     L"skip the input reset while we tell the server the inventory opened",
+     L"read movement input (FreeCamera/ClientInstance)",
      "48 83 EC 28 48 8B 01 48 8B 80 F0 00 00 00 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B "
      "50 10 8B 48 18 8B 42 50 4C 8B 42 48 44 29 C0"},
 
@@ -743,11 +803,6 @@ inline constexpr TargetInfo kTargets[] = {
     {Target::InventoryContentGetId, L"InventoryContent::getId",
      L"read the net ids the server sends back (OffhandSwap)", "B8 31 00 00 00 C3 CC CC"},
 
-    {Target::HandleItemStackResponse, L"handleItemStackResponse",
-     L"read the server's verdict on our request (ItemStackRequest)",
-     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 01 00 00 48 8D AC 24 80 00 00 00 48 "
-     "C7 85 00 01 00 00 FE FF FF FF 48 89 4D 38 C6 41 60 01 48 8B 32"},
-
     {Target::SendCommandRequest, L"sendCommandRequest", L"run a chat command (ChatCommand hooks it)",
      "55 41 57 41 56 41 54 56 57 53 48 81 EC 90 01 00 00 48 8D AC 24 80 00 00 00 "
      "48 C7 85 08 01 00 00 FE FF FF FF 45 89 CE 4C 89 C7 48 89 D6 48 89 CB 48 8B 49 10 "
@@ -771,13 +826,43 @@ inline constexpr TargetInfo kTargets[] = {
      "48 8D 05 ? ? ? ? 48 89 05 ? ? ? ? C7 05 ? ? ? ? 08 00 10 00 C3 CC CC CC CC CC CC CC "
      "48 8D 05 ? ? ? ? 48 89 05 ? ? ? ? C7 05 ? ? ? ? 5A 00 10 00"},
 
-    {Target::UpdateAbilitiesPacketSite, L"UpdateAbilitiesPacketSite", L"the UpdateAbilitiesPacket construction in RequestAbilityPacket handling",
-     "41 38 C4 0F 84 ? ? ? ? 48 89 F9 E8 ? ? ? ? 48 8B 00 48 89 45 50 41 0F B6 07 88 45 58 41 "
-     "0F B6 47 01 88 45 59 0F 57 C0 0F 11 45 60 48 C7 45 70 00 00 00 00 48 8D 05 ? ? ? ? 48 89 45 "
-     "B0 48 8D 45 50 48 89 45 B8 48 8D 55 B0 48 89 55 E8 4C 89 F9 E8 ? ? ? ? 90 48 8B 4D E8 48 85 "
-     "C9 74 ? 48 8D 45 B0 48 39 C1 0F 95 C2 48 8B 01 48 8B 40 20 FF 15 ? ? ? ? 48 B8 02 00 00 00 "
-     "01 00 00 00 48 89 45 F8 66 C7 45 00 00 00 0F 57 C0 0F 11 45 08 C7 45 18 00 00 00 00 48 8D 1D ? "
-     "? ? ?"},
+    {Target::SendAbilitiesUpdate, L"SendAbilitiesUpdate", L"send one player's abilities to them (/tk flyspeed, /tk noclip)",
+     "55 56 57 48 81 EC 00 01 00 00 48 8D AC 24 80 00 00 00 48 C7 45 78 FE FF FF FF 48 89 CE E8 ? ? ? ? "
+     "48 89 C7 48 89 F1 E8 ? ? ? ? 48 8B 00 48 89 45 50 0F B6 07 88 45 58 0F B6 47 01 88 45 59"},
+
+    {Target::ExecuteCommandCore, L"ExecuteCommandCore", L"run a parsed command (/tk from other players on your own world)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 40 01 00 00 48 C7 85 38 01 00 00 "
+     "FE FF FF FF 45 89 CF 4C 89 C3 48 89 D6 48 89 CF 49 8B 48 20 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 49 89 C6 31 D2 45 84 FF"},
+
+    {Target::SerializeAvailableCommands, L"SerializeAvailableCommands", L"build the command list sent to players (/tk for other players)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 08 03 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 70 02 00 00 48 C7 85 68 02 00 00 "
+     "FE FF FF FF 48 89 95 A8 01 00 00 0F 57 F6 0F 29 B5 B0 01 00 00 48 C7 85 C0 01 00 00 00 00 00 00 48 8B 91 E0 00 00 00"},
+
+    {Target::ScriptCommandFactorySite, L"ScriptCommandFactorySite", L"the factory of script custom commands (the tk for other players)",
+     "48 8D 05 ? ? ? ? 49 89 06 41 0F 11 76 08 48 8B 45 28 48 85 C0 74 ? F0 FF 40 08"},
+
+    {Target::ScriptParamBuild, L"ScriptParamBuild", L"build script custom command parameters (the tk for other players)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 08 01 00 00 48 8D AC 24 80 00 00 00 0F 29 75 70 48 C7 45 68 FE FF FF FF 44 88 4D 67 "
+     "4C 89 45 A8 48 89 D7 48 89 4D E0"},
+
+    {Target::RegistryRegisterCommand, L"RegistryRegisterCommand", L"register a command (the tk for other players)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 08 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 80 01 00 00 FE FF FF FF 4C 89 45 D8 "
+     "48 89 D7 48 89 8D 70 01 00 00 44 88 8D 7F 01 00 00"},
+
+    {Target::RegistryRegisterOverload, L"RegistryRegisterOverload", L"register a command overload (the tk for other players)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 00 00 00 48 8D AC 24 80 00 00 00 0F 29 75 10 48 C7 45 08 FE FF FF FF 4C 89 CE "
+     "48 89 D7 49 89 CD 4C 89 45 C8"},
+
+    {Target::PlayerOriginGetEntity, L"PlayerOriginGetEntity", L"the player of a player's command origin (/tk from other players)",
+     "48 8B 51 18 48 8B 49 20 48 8B 01 48 8B 80 ? ? ? ? 4C 8B 05 ? ? ? ? 49 FF E0"},
+    {Target::PlayerOriginGetPermissions, L"PlayerOriginGetPermissions",
+     L"the command permission level of a player's command origin (/tk from other players)",
+     "48 83 EC 28 48 8B 51 18 48 8B 49 20 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 85 C0 74 ? 48 8B 08 48 8B 91 ? ? ? ? "
+     "4C 8B 05 ? ? ? ? 48 89 C1 48 89 D0 48 83 C4 28 49 FF E0"},
+
+    {Target::TextObjectWhisperPacketSite, L"TextObjectWhisperPacketSite",
+     L"the game's TextObjectWhisper text packet from strings (replies to /tk from other players)",
+     "E8 ? ? ? ? 48 89 E8 48 89 44 24 30 48 8D 45 ? 48 89 44 24 28 48 8D 45 ? 48 89 44 24 20 4C 8D 45 ? 48 89 F1 B2 09 45 31 C9 E8"},
 
     {Target::FloatCommandParamSite, L"FloatCommandParamSite", L"the float command parameter type registration (playsound)",
      "48 8D 05 ? ? ? ? 48 89 05 ? ? ? ? C7 05 ? ? ? ? 03 00 10 00 C3"},
@@ -924,10 +1009,6 @@ inline constexpr TargetInfo kTargets[] = {
      "48 8D 05 ? ? ? ? 49 89 06 49 8D 8E E0 0C 00 00 49 8B 86 E0 05 00 00 4C 8B 80 B8 00 "
      "00 00 48 89 4D 50"},
 
-    {Target::NetManagerVtableRef, L"netManagerVtableRef", L"lea of the net manager vtable",
-     "48 8D 05 ? ? ? ? 48 89 01 48 8B 89 80 00 00 00 48 85 C9 74 ? F0 FF 49 0C 75 ? 48 8B 01 48 "
-     "8B 40 08 FF 15 ? ? ? ? 48 8B 5E 70"},
-
     {Target::KeyResetVisibleVtableRef, L"keyResetVisibleVtableRef",
      L"lea of the reset-button visibility callable vtable",
      "48 8D 05 ? ? ? ? 48 89 85 00 05 00 00 48 89 9D 08 05 00 00 48 8B 8D 18 06 00 00 "
@@ -982,27 +1063,6 @@ inline constexpr TargetInfo kTargets[] = {
      L"draw the highlight around the block you are looking at",
      "55 41 57 41 56 41 54 56 57 53 48 81 EC 20 02 00 00 48 8D AC 24 80 00 00 00 44 0F 29 "
      "85 90 01 00 00 0F 29 BD 80 01 00 00 0F 29 B5 70 01 00 00"},
-
-    {Target::FogSettingsFetch, L"fog settings fetch",
-     L"copy the current fog distance settings",
-     "48 89 D0 8B 49 08 48 83 F9 05 77 ? 48 8D 15 ? ? ? ? 48 63 0C 8A 48 "
-     "01 D1 FF ? 49 83 C0 30 41 80 78 48 01 74 ? EB ? 49 81 C0 60 01 00 00 "
-     "41 80 78 48 01 74 ? EB ? 49 81 C0 C8 00 00 00 41 80 78 48 01 74 ? EB "
-     "? 49 81 C0 14 01 00 00 41 80 78 48 01 74 ? EB ? 49 83 C0 7C 41 80 78 "
-     "48 01 74 ? EB ? 49 81 C0 AC 01 00 00 41 80 78 48 01 75 ? 41 0F 10 00 "
-     "41 0F 10 48 0C 0F 11 48 0C 0F 11 00 B1 01 88 48 1C C3 4C 8D 05 ? ? ? "
-     "? 41 80 78 48 01 74 ? 31 C9 88 48 1C C3 CC CC"},
-
-    {Target::FogColorFetch, L"fog color fetch", L"sample the current fog RGB curves",
-     "56 57 53 48 83 EC 50 44 0F 29 44 24 40 0F 29 7C 24 30 0F 29 74 24 20 48 89 D0 "
-     "8B 51 08 48 83 FA 04 77 ? 4C 8D 0D ? ? ? ? 49 63 14 91 4C 01 CA FF ? 49 81 C0 F8 01 00 00"},
-
-    {Target::FogDistanceClamp, L"fog distance clamp",
-     L"clamp of the fog start/end handed to the shaders (NoRender fog)",
-     "C7 86 30 04 00 00 00 00 80 3F F3 0F 10 96 34 04 00 00 F3 0F 5D 96 10 04 00 00 F3 0F "
-     "11 96 34 04 00 00 F3 0F 10 96 0C 04 00 00 F3 0F 10 9E 38 04 00 00 0F 28 E2 F3 0F C2 "
-     "E3 01 F3 0F 5F D9 0F 54 D4 0F 55 E3 0F 56 E2 F3 0F 11 A6 38 04 00 00 48 8B 75 28 0F "
-     "11 45 20 48 85 F6 74 ? F0 FF 4E 08"},
 
     {Target::ItemRegistryLookupByName, L"ItemRegistry::lookupByName",
      L"look up an item by its name (stage CQ-9)",
@@ -1061,11 +1121,6 @@ inline constexpr TargetInfo kTargets[] = {
      "48 B8 6C 4E 34 63 95 6C 13 B1 48 89 85 E0 02 00 00 48 8D 15 ? ? ? ? 4C 8D 85 E0 "
      "02 00 00 4C 89 F1 E8 ? ? ? ? 90 48 8B 85 00 03 00 00 48 83 F8 10"},
 
-    {Target::OpenInventoryScreen, L"openInventoryScreen",
-     L"open the player inventory on the client (FastInventory)",
-     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 01 00 00 48 8D AC 24 80 00 00 00 48 "
-     "C7 85 00 01 00 00 FE FF FF FF 48 89 CF 4C 8D 35 ? ? ? ? 4C 89 F1 E8 ? ? ? ?"},
-
     {Target::InputGather, L"input gather",
      L"builds the held-input bits and move amounts (FreeCamera takes them)",
      "0F B7 41 02 84 C0 0F 88 ? ? ? ? A9 00 01 00 00 0F 85 ? ? ? ? A9 "
@@ -1088,11 +1143,17 @@ inline constexpr TargetInfo kTargets[] = {
      "41 FF C9 41 81 E1 50 B5 A1 E6 4E 8D 14 C9 49 8B 48 68"},
 
     {Target::FogColorDistanceClamp, L"fog color distance clamp",
-     L"second clamp of the fog start/end inside the fog color update (NoRender fog)",
+     L"clamp of the fog start/end inside the fog color update (OverworldSky finds the function by it)",
      "C7 86 30 04 00 00 00 00 80 3F F3 0F 10 96 34 04 00 00 F3 0F 5D 96 10 04 00 00 F3 0F "
      "11 96 34 04 00 00 F3 0F 10 96 0C 04 00 00 F3 0F 10 9E 38 04 00 00 0F 28 E2 F3 0F C2 "
      "E3 01 F3 0F 5F D9 0F 28 CC 0F 55 CB 0F 54 E2 0F 56 E1 F3 0F 11 A6 38 04 00 00 0F 11 "
      "45 D0 48 85 FF 74 ? F0 FF 4F 08 75 ?"},
+
+    {Target::SkyStateFogColorCopy, L"SkyStateFogColorCopy", L"fog and sky colors copied into the sky state (NoRender fog)",
+     "41 0F 10 86 ? ? 00 00 0F 11 85 ? ? 00 00 0F 28 85 ? ? 00 00 0F 11 85 ? ? 00 00 8B 85 ? ? 00 00 0A 85 ? ? 00 00 84 85"},
+
+    {Target::MeshContextFlag, L"MeshContextFlag", L"MeshContext.x, the fog off branch of the terrain shaders (NoRender fog)",
+     "0F B6 83 ? ? 00 00 84 C0 75 05 0F 57 C0 EB 08 F3 0F 10 05 ? ? ? ? F3 0F 11 85 ? ? 00 00 48 C7 85 ? ? 00 00 00 00 00 00 C7 85"},
 
     {Target::FogColorNightVisionSite, L"fog color night vision site",
      L"getEffect(night vision) calls inside the fog color update (Fullbright leaves the sky alone)",
@@ -1268,9 +1329,6 @@ inline constexpr TargetInfo kTargets[] = {
     {Target::LegacyParticleRender, L"legacyParticleRender", L"submit the legacy particles (NoRender Particle)",
      "55 41 56 56 57 53 48 81 EC 80 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 F8 FE FF FF FF 4C 89 C6 "
      "49 89 D6 48 89 CF 48 8B 45 50 F3 0F 10 45 58 F3 0F 59 C0 4C 89 45 B0 49 8B 88 ? ? 00 00"},
-
-    {Target::ContainerCloseGetId, L"ContainerClose::getId",
-     L"build the inventory-close packet without a copy (HandRestock)", "B8 2F 00 00 00 C3 CC CC"},
 
     {Target::ShulkerContentsText, L"shulkerContentsText", L"the contents list in a shulker box tooltip (ShulkerPreview)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 10 01 00 00 48 C7 85 08 01 00 00 FE FF FF FF 0F 57 C0 0F 11 01 48 C7 41 10 00 00 00 00 48 89 8D 00 01 00 00 48 C7 41 18 0F 00 00 00 48 85 D2 0F 84 ? ? ? ? 48 89 D6 48 8D 3D ? ? ? ? 48 89 7D C0 48 C7 45 C8 05 00 00 00 48 8D 55 C0 48 89 F1 E8 ? ? ? ? 90 48 85 C0 0F 84 ? ? ? ? 48 89 7D C0 48 C7 45 C8 05 00 00 00 48 8D 55 C0 48 89 F1 E8 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 45 31 E4 48 8D 1D ? ? ? ? 0F 57 F6 4C 8D B5 C0 00 00 00 31 F6 EB ? 0F 1F 40 00 41 FF C4 FF C6 48 8B 47 08 48 8B 4F 10 48 29 C1 48 C1 E9 03 39 CE 0F 8D ? ? ? ? 83 FE 04 77 ? 89 F1 4C 8B 3C C8 49 8B 07 48 8B 40 28 4C 89 F9 FF 15 ? ? ? ? 90 3C 0A 75 ? 48 8D 4D C0 E8 ? ? ? ? 90 48 89 5D C0 C7 45 40 00 00 00 00 C6 45 50 00 48 8D 4D C0 4C 89 FA E8 ? ? ? ? 90 48 8B 45 C8 48 85 C0 74 ? 48 8B 08 48 85 C9 74 ? 48 8B 01 48 8B 80 58 03 00 00 48 8D 55 C0 FF 15 ? ? ? ?"},
@@ -1495,6 +1553,17 @@ inline constexpr TargetInfo kTargets[] = {
     {Target::GamePauseCallSite, L"gamePauseCallSite", L"pause model calls (DebugKeys F3+Esc)",
      "48 8B 89 ? ? 00 00 B2 01 E8 ? ? ? ? 48 8B 8E ? ? 00 00 B2 01 E8 ? ? ? ? 48 8B 8E ? ? 00 00 E8"},
 
+    {Target::OpenOptionsScreen, L"openOptionsScreen", L"navigate to the options screen (ClickGUI)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 04 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 03 00 00 "
+     "FE FF FF FF 44 89 CB 45 89 C6 89 D7 48 89 CE 48 8B 41 48 48 85 C0 0F 84"},
+
+    {Target::OptionsRouteBuild, L"optionsRouteBuild", L"build the options screen route (ClickGUI)",
+     "55 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 30 FE FF FF FF 44 89 C3 48 89 CE 48 8D 7D 08 48 89 F9 E8"},
+
+    {Target::OreUiSceneCanPop, L"oreUiSceneCanPop", L"can an Ore UI screen be popped yet (NoScreenDelay)",
+     "48 83 EC 28 48 8B 41 38 48 85 C0 74 ? 80 38 00 75 ? C7 04 25 00 00 00 00 DE C0 AD DE 48 8B 49 48 "
+     "48 8B 01 48 8B 80 88 00 00 00 FF 15 ? ? ? ? 3C 03 0F 95 C0 48 83 C4 28 C3"},
+
     {Target::EmoteReleased, L"emoteReleased", L"vanilla emote button release (DebugKeys F3+F4)",
      "55 41 56 56 57 53 48 83 EC 50 48 8D 6C 24 50 48 C7 45 F8 FE FF FF FF 48 89 CF E8 ? "
      "? ? ? 84 C0 0F 85 ? ? ? ? 48 8B 07 48 8B 80 F0 00 00 00 48 89 F9 FF 15 ? ? "
@@ -1705,6 +1774,9 @@ inline constexpr TargetInfo kTargets[] = {
      "56 57 53 48 83 EC 40 48 89 CE 48 8B 01 48 8B 80 C0 06 00 00 48 8D 54 24 28 FF 15 ? ? "
      "? ? 48 8B 44 24 28"},
 
+    {Target::GuiDataScreenSizeSite, L"GuiDataScreenSizeSite", L"GuiData screen size field (thick debug lines)",
+     "48 83 C7 ? 48 8B 06 48 8B 80 ? ? ? ? 48 8D 5C 24 28 48 89 F1 48 89 DA FF 15 ? ? ? ? 48 89 F1 48 89 FA 49 89 D8 E8"},
+
     {Target::AccessibilitySettingsBuild, L"AccessibilitySettingsBuild", L"accessibility settings group builder (CustomGuiScale)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC F8 06 00 00 48 8D AC 24 80 00 00 00 0F "
      "29 B5 60 06 00 00 48 C7 85 58 06 00 00 FE FF FF FF 48 8B 79 08 0F 57 C0 0F 11 02"},
@@ -1752,6 +1824,11 @@ inline constexpr TargetInfo kTargets[] = {
      "41 83 FA 40 BE 40 00 00 00 44 0F 4D D6 41 83 F9 02 45 0F 4C CB 44 8B 7D "
      "70 41 83 FF 02 45 0F 4D DF 41 83 FB 40 44 0F 4D DE 44 89 5D 70 44 89 4D "
      "74 44 89 55 78 41 FF CA 0F 57 C0"},
+
+    {Target::SeedRowVisible, L"SeedRowVisible", L"whether the world seed rows are shown in Settings > Game (ShowSeed)",
+     "56 57 48 83 EC 38 48 8B 05 ? ? ? ? 48 31 E0 48 89 44 24 30 48 8B 71 08 41 8B 38 48 8B 06 48 8B 80 ? ? ? ? "
+     "48 89 F1 FF 15 ? ? ? ? 84 C0 74 ? 48 8B 06 48 8B 80 ? ? ? ? 48 89 F1 BA 05 00 00 00 FF 15 ? ? ? ? 89 C1 31 C0 "
+     "84 C9 74 ? 48 8B 06 48 8B 80 ? ? ? ? 48 89 F1 FF 15 ? ? ? ? 84 C0 74"},
 
     {Target::MobEffectScreenListLoop, L"MobEffectScreenListLoop",
      L"vanilla mob effect screen's effect list walk (InventoryEffects)",
@@ -1910,10 +1987,14 @@ inline constexpr TargetInfo kTargets[] = {
      "FF 15 ? ? ? ? 90 0F 10 45 40 0F 29 85 10 01 00 00 48 8B 96 88 09 00 00 48 8D 4D "
      "40"},
 
-    {Target::OverworldFogBrightness, L"OverworldFogBrightness", L"overworld fog color brightness (OverworldSky)",
-     "48 89 D0 41 0F 10 00 0F 11 02 F3 0F 10 05 ? ? ? ? F3 0F 59 C3 F3 0F 58 05 ? ? "
-     "? ? F2 0F 10 0A 0F 14 C0 0F 59 C1 0F 13 02 F3 0F 59 1D ? ? ? ? F3 0F 58 1D ? "
-     "? ? ? F3 0F 59 5A 08 F3 0F 11 5A 08 C3 CC"},
+    {Target::SkyDomeAllowedCall, L"SkyDomeAllowedCall", L"whether the sky dome is drawn (OverworldSky)",
+     "48 8B 85 ? ? 00 00 48 8B 88 88 09 00 00 48 8B 01 48 8B 80 F0 00 00 00 FF 15 ? ? ? ? 90 84 C0 0F 84"},
+
+    {Target::SkyFadeCall, L"SkyFadeCall", L"how much of the sky color the dome keeps (OverworldSky)",
+     "48 8B 06 48 8B 80 A0 00 00 00 48 89 F1 FF 15 ? ? ? ? 90 F3 0F 11 85 ? ? 00 00 48 8B 8E 88 09 00 00"},
+
+    {Target::SkySunsetEndCheckCall, L"SkySunsetEndCheckCall", L"no sunset in the fog of the End (OverworldSky)",
+     "48 89 CF 48 8B 05 ? ? ? ? 48 31 E0 48 89 44 24 28 48 8B 01 48 8B 40 18 48 8D 54 24 24 FF 15 ? ? ? ? 83 7C 24 24 02 0F 57 FF 0F 84"},
 
     {Target::DimensionSunAngleBase, L"DimensionSunAngleBase", L"Dimension::getSunAngle used by the overworld (OverworldSky)",
      "56 57 48 83 EC 48 0F 29 7C 24 30 0F 29 74 24 20 0F 28 FA 48 89 D6 48 89 CF C6 42 10 00 48 8B 89 ? ? 00 00 "
@@ -1930,6 +2011,229 @@ inline constexpr TargetInfo kTargets[] = {
     {Target::ReloadUiDefinitions, L"reloadUiDefinitions", L"reload the UI definitions like F3+T (after a late injection)",
      "55 56 57 48 83 EC 40 48 8D 6C 24 40 48 C7 45 F8 FE FF FF FF 48 89 CE 48 8B 01 48 85 "
      "C0 0F 84 ? ? ? ? 80 38 00"},
+
+    {Target::MiniMapServiceCtor, L"MiniMapServiceCtor", L"EditorClientMinimapService ctor (this, owner)",
+     "55 41 57 41 56 41 54 56 57 53 48 81 EC E0 01 00 00 48 8D AC 24 80 00 00 "
+     "00 48 C7 85 58 01 00 00 FE FF FF FF 48 89 CE E8 ? ? ? ? 48 8D 05 ? "
+     "? ? ?"},
+
+    {Target::MiniMapServiceTick, L"MiniMapServiceTick", L"EditorClientMinimapService tick (this, owner)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 68 04 00 00 48 8D AC 24 80 "
+     "00 00 00 44 0F 29 8D D0 03 00 00 44 0F 29 85 C0 03 00 00 66 0F 29 BD B0 "
+     "03 00 00"},
+
+    {Target::MiniMapServiceActive, L"MiniMapServiceActive", L"minimap active status payload handler",
+     "55 41 57 41 56 56 57 53 48 83 EC 28 48 8D 6C 24 20 48 C7 45 00 FE FF FF "
+     "FF 48 89 D3 48 89 CF 48 8D 72 08 80 7A 19 01"},
+
+    {Target::MiniMapServiceMapSize, L"MiniMapServiceMapSize", L"minimap size payload handler",
+     "55 56 57 53 48 83 EC 28 48 8D 6C 24 20 48 C7 45 00 FE FF FF FF 48 89 D3 "
+     "48 89 CF 48 8D 72 08 48 89 F2 E8 ? ? ? ? 48 8B 4B 18 48 89 48 18 8B "
+     "05 ? ? ? ?"},
+
+    {Target::MiniMapServiceYLevel, L"MiniMapServiceYLevel", L"minimap y level payload handler",
+     "55 41 57 41 56 56 57 53 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF "
+     "FF 49 89 D6 48 89 CF 48 8D 72 08 48 89 F2 E8 ? ? ? ? 48 89 C3 41 8B "
+     "46 18 89 43 34 48 89 F9 48 89 F2 E8 ? ? ? ?"},
+
+    {Target::MiniMapServiceVisible, L"MiniMapServiceVisible", L"minimap UI visibility (iface +0x28)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 "
+     "00 00 00 48 C7 45 30 FE FF FF FF 44 89 C3 48 89 D6 48 89 CF 48 8B 12 4C "
+     "8B 46 08"},
+
+    {Target::MiniMapServiceBuild, L"MiniMapServiceBuild", L"minimap image build (iface +0x28, uuid, position)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 01 00 00 48 8D AC 24 80 "
+     "00 00 00 0F 29 BD 90 00 00 00 0F 29 B5 80 00 00 00 48 C7 45 78 FE FF FF "
+     "FF 48 89 CB 48 8B 0A 48 8B 7A 08 4C 69 DF 1F 1F 1F 1F"},
+
+    {Target::MiniMapHandlerRegister, L"MiniMapHandlerRegister", L"minimap resource handler: request an image",
+     "56 57 48 83 EC 28 48 89 D6 48 89 CF E8 ? ? ? ? 84 C0 74 ? 48 8B 47 "
+     "08"},
+
+    {Target::MiniMapHandlerUpdate, L"MiniMapHandlerUpdate", L"minimap resource handler: per-frame update",
+     "55 41 57 41 56 41 54 56 57 53 48 83 EC 50 48 8D 6C 24 50 48 C7 45 F8 FE "
+     "FF FF FF 48 89 CE 8B 05 ? ? ? ?"},
+
+    {Target::MiniMapHandlerFactorySite, L"MiniMapHandlerFactorySite", L"minimap resource handler factory (uploader and handler vtables)",
+     "48 8D 05 ? ? ? ? 48 89 07 4C 89 77 08 0F 57 C0 0F 11 47 10 4C 89 65 "
+     "D0 4C 89 7D D8 0F 29 45 00 48 8D 05 ? ? ? ?"},
+
+    {Target::MiniMapAddService, L"MiniMapAddService", L"editor service: add to the provider collection",
+     "55 41 57 41 56 56 57 53 48 81 EC 78 01 00 00 48 8D AC 24 80 00 00 00 48 "
+     "C7 85 F0 00 00 00 FE FF FF FF 48 8D 5A 28 48 85 D2 48 0F 44 DA 48 89 CE "
+     "48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 18 00 00 00 FF 15 ? ? ? "
+     "? 48 85 C0 0F 84 ? ? ? ? 48 B9 01 00 00 00 01 00 00 00 48 89 48 08 "
+     "48 8D 0D ? ? ? ? 48 89 08 48 89 58 10 48 89 9D 80 00 00 00 48 89 85 "
+     "88 00 00 00 0F 57 C0 0F 29 45 B0 48 8D 05 ? ? ? ? 48 89 45 00 48 89 "
+     "E8 48 89 45 38 48 8B 3D ? ? ? ? 48 89 F8 48 85 FF 75 ? C6 85 EF 00 "
+     "00 00 01 E8 ? ? ? ? 90 48 8B 3D ? ? ? ? 48 8D 0D ? ? ? ? 48 "
+     "89 8D B8 00 00 00 C7 85 C8 00 00 00 04 60 26 FE"},
+
+    {Target::MiniMapPlayerService, L"MiniMapPlayerService", L"editor service provider: player service getter",
+     "55 56 57 53 48 81 EC A8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 20 FE "
+     "FF FF FF 48 89 CE 48 8B 3D ? ? ? ? 48 85 FF 75 ? E8 ? ? ? ? 90 "
+     "48 89 C7 48 89 F9 E8 ? ? ? ? 48 89 C3 48 8B 05 ? ? ? ? 48 85 C0 "
+     "75 ? E8 ? ? ? ? 90 48 39 C7 75 ? 8B 7B 08 48 89 C1 E8 ? ? ? ? "
+     "3B 78 08 74 ? 48 8B 03 8B 40 04 48 8B 0E 48 8B 51 08 80 7A 19 00 48 89 "
+     "CF 75 ? 48 89 CF 66 90 45 31 C0 39 42 20 41 0F 92 C0 48 0F 43 FA 41 C1 "
+     "E0 04 4A 8B 14 02 80 7A 19 00 74 ? 80 7F 19 00 74 ? 31 F6 48 89 F0 48 "
+     "81 C4 A8 00 00 00 5B 5F 5E 5D C3 31 F6 48 39 CF 74 ? 3B 47 20 72 ? 48 "
+     "8B 4F 28 E8 ? ? ? ? 84 C0 74 ? 48 8B 4F 28 48 8D 75 E0 48 89 F2 E8 "
+     "? ? ? ? 81 7D 00 EA 11 A2 DF 74 ?"},
+
+    {Target::MiniMapRegionHost, L"MiniMapRegionHost", L"editor service provider: region host getter",
+     "55 56 57 53 48 81 EC A8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 20 FE "
+     "FF FF FF 48 89 CE 48 8B 3D ? ? ? ? 48 85 FF 75 ? E8 ? ? ? ? 90 "
+     "48 89 C7 48 89 F9 E8 ? ? ? ? 48 89 C3 48 8B 05 ? ? ? ? 48 85 C0 "
+     "75 ? E8 ? ? ? ? 90 48 39 C7 75 ? 8B 7B 08 48 89 C1 E8 ? ? ? ? "
+     "3B 78 08 74 ? 48 8B 03 8B 40 04 48 8B 0E 48 8B 51 08 80 7A 19 00 48 89 "
+     "CF 75 ? 48 89 CF 66 90 45 31 C0 39 42 20 41 0F 92 C0 48 0F 43 FA 41 C1 "
+     "E0 04 4A 8B 14 02 80 7A 19 00 74 ? 80 7F 19 00 74 ? 31 F6 48 89 F0 48 "
+     "81 C4 A8 00 00 00 5B 5F 5E 5D C3 31 F6 48 39 CF 74 ? 3B 47 20 72 ? 48 "
+     "8B 4F 28 E8 ? ? ? ? 84 C0 74 ? 48 8B 4F 28 48 8D 75 E0 48 89 F2 E8 "
+     "? ? ? ? 81 7D 00 A6 09 59 B3 74 ?"},
+
+    {Target::MiniMapRegionManager, L"MiniMapRegionManager", L"editor region manager getter",
+     "55 56 57 53 48 81 EC A8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 20 FE "
+     "FF FF FF 48 89 CE 48 8B 3D ? ? ? ? 48 85 FF 75 ? E8 ? ? ? ? 90 "
+     "48 89 C7 48 89 F9 E8 ? ? ? ? 48 89 C3 48 8B 05 ? ? ? ? 48 85 C0 "
+     "75 ? E8 ? ? ? ? 90 48 39 C7 75 ? 8B 7B 08 48 89 C1 E8 ? ? ? ? "
+     "3B 78 08 74 ? 48 8B 03 8B 40 04 48 8B 0E 48 8B 51 08 80 7A 19 00 48 89 "
+     "CF 75 ? 48 89 CF 66 90 45 31 C0 39 42 20 41 0F 92 C0 48 0F 43 FA 41 C1 "
+     "E0 04 4A 8B 14 02 80 7A 19 00 74 ? 80 7F 19 00 74 ? 31 F6 48 89 F0 48 "
+     "81 C4 A8 00 00 00 5B 5F 5E 5D C3 31 F6 48 39 CF 74 ? 3B 47 20 72 ? 48 "
+     "8B 4F 28 E8 ? ? ? ? 84 C0 74 ? 48 8B 4F 28 48 8D 75 E0 48 89 F2 E8 "
+     "? ? ? ? 81 7D 00 31 87 D9 A1 74 ?"},
+
+    {Target::MiniMapProviderGet, L"MiniMapProviderGet", L"minimap resource handler: service provider",
+     "55 56 57 53 48 81 EC C8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 40 FE "
+     "FF FF FF 48 8B 41 08 48 85 C0 0F 84 ? ? ? ?"},
+
+    {Target::MiniMapRegionCtor, L"MiniMapRegionCtor", L"editor project region ctor",
+     "55 41 56 56 57 53 48 81 EC 00 01 00 00 48 8D AC 24 80 00 00 00 0F 29 75 "
+     "70 48 C7 45 68 FE FF FF FF 4C 89 CB"},
+
+    {Target::MiniMapRegionBlockSite, L"MiniMapRegionBlockSite", L"editor project region shared block vtable",
+     "48 B8 01 00 00 00 01 00 00 00 49 89 45 08 48 8D 05 ? ? ? ? 49 89 45 "
+     "00 49 83 C6 10 41 0F 10 07 0F 29 45 E0"},
+
+    {Target::MiniMapRegionUpdate, L"MiniMapRegionUpdate", L"editor project region: apply the pending bounds",
+     "55 41 57 41 56 41 54 56 57 53 48 81 EC B0 02 00 00 48 8D AC 24 80 00 00 "
+     "00 0F 29 B5 20 02 00 00 48 C7 85 18 02 00 00 FE FF FF FF 48 89 CE 80 "
+     "B9 50 01 00 00 01"},
+
+    {Target::MiniMapBlockColorSite, L"MiniMapBlockColorSite", L"minimap scan: block map color and tint provider calls",
+     "48 89 C3 48 89 C1 E8 ? ? ? ? 90 48 89 C6 48 85 C0 74 4E 0F B6 4E 10 E8 ? ? ? ? 90 48 8B 08"},
+
+    {Target::MiniMapSkipBlockSite, L"MiniMapSkipBlockSite", L"minimap scan: block types skipped from the top",
+     "48 8B 40 68 48 8B 80 E0 00 00 00 48 3B 05 ? ? ? ? 0F 85 ? ? ? ? 8B 85 24 11 00 00 8D 48 FF 89 8D 24 "
+     "11 00 00 39 D8 0F 8E ? ? ? ? 48 8B 07 48 8B 40 10 48 89 F9 48 8D 95 20 11 00 00 FF 15 ? ? ? ? 90 48 FF "
+     "C6 4C 8B 68 68 49 8B 8D E0 00 00 00 48 3B 0D ? ? ? ? 75 97"},
+
+    {Target::MiniMapScanChunkSite, L"MiniMapScanChunkSite", L"minimap scan: queue insert and the chunk-ready check",
+     "83 BD 0C 11 00 00 1E 7C ? 48 8D 8D B0 0F 00 00 48 8D 55 B0 4D 89 F8 E8 ? ? ? ? 90 48 FF 85 50 10 00 00 49 83 C7 08 4C 3B "
+     "BD F8 0F 00 00 75 ? E9 ? ? ? ? 41 8B 1F 41 8B 77 04 89 F0 C1 E0 04 89 D9 C1 E1 04 89 8D 34 10 00 00 C7 85 38 10 00 00 00 "
+     "00 00 00 89 85 3C 10 00 00 48 8B 8D C0 10 00 00 48 8D 95 34 10 00 00 E8 ? ? ? ? 90 84 C0"},
+
+    {Target::IdleTimerRouteLoop, L"IdleTimerRouteLoop", L"the idle timer walks the input entries (NoIdleScreen)",
+     "41 80 7F 58 01 75 ? F3 41 0F 10 47 38 F3 0F 5A C0 66 0F 28 CE F2 0F 5C C8 F2 41 0F 10 47 48 "
+     "66 0F 2E C1 73 ? 41 80 7F 50 01 75 ? 41 80 7F 3C 00 75 ? 41 0F B6 47 10"},
+
+    {Target::HitSelectDraw, L"HitSelectDraw", L"pick the block outline or the block overlay (BlockSelection)",
+     "41 57 41 56 56 57 55 53 48 83 EC 48 4D 89 CE 4C 89 C6 48 89 D7 48 89 CB 48 8B 05 ? ? ? ? 48 31 E0 "
+     "48 89 44 24 40 49 8B 00 48 8B 40 10 4C 89 C1 4C 89 CA FF 15 ? ? ? ? 49 89 C7 48 89 D9 48 89 C2 "
+     "E8 ? ? ? ? 84 C0 0F 84 ? ? ? ? 0F B6 AC 24 A0 00 00 00 48 8B 8B ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? "
+     "FF 15 ? ? ? ? 48 8B 08 4C 8B 89 ? ? ? ? 48 8D 54 24 38 48 89 C1 41 B8"},
+
+    {Target::SelectionCursorSite, L"SelectionCursorSite", L"make the selection render context and draw the cursor (BlockSelection)",
+     "4C 8B 86 ? ? ? ? 48 8D 4D ? 4C 89 EA E8 ? ? ? ? 49 8B 07 48 8B 80 ? ? ? ? 4C 89 F9 FF 15 ? ? ? ? 90 48 83 C0 20 "
+     "45 84 E4 0F 95 44 24 20 48 8D 55 ? 48 89 F9 4D 89 F0 49 89 C1 E8 ? ? ? ? 90 48 8D 4D ? E8"},
+
+    {Target::BlockActorMeshSubmit, L"BlockActorMeshSubmit", L"submit a block entity mesh (BlockSelection)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 30 FE FF FF FF 4C 89 CF "
+     "4C 89 45 F8 48 89 D6 48 8B 85 A0 00 00 00 48 89 45 20 4D 8B B9 ? ? ? ? 49 8B 81 ? ? ? ? 48 89 45 F0 49 39 C7 4C 89 4D 28 0F 85"},
+
+    {Target::PointerLocation, L"PointerLocation", L"receive the pointer location (HUDEditor drag, container hover)",
+     "41 56 56 57 53 48 81 EC 88 00 00 00 48 89 D7 48 89 CE 44 88 44 24 2F 48 8B 01 48 8B 80 ? ? ? ? 48 8D 54 24 30 "
+     "FF 15 ? ? ? ? 48 8B 44 24 30 48 85 C0 0F 84 ? ? ? ? 80 38 00 75 ? C7 04 25 00 00 00 00 DE C0 AD DE 48 8B 44 24 40 "
+     "8B 4F 04 89 48 ?"},
+
+    {Target::PointerGrab, L"PointerGrab", L"grab the pointer (gameplay screen check)",
+     "56 57 53 48 83 EC 60 48 89 CE 48 8B 05 ? ? ? ? 48 31 E0 48 89 44 24 58 80 B9 ? ? ? ? 00 0F 85 ? ? ? ? 31 C9 "
+     "FF 15 ? ? ? ? 85 C0 78 ? 48 8B 3D"},
+
+    {Target::GameModePickRange, L"GameModePickRange", L"block pick range by input mode (MobileReach)",
+     "56 57 48 83 EC 28 8B 02 83 F8 01 74 ? 83 F8 03 75 ? F3 0F 10 05 ? ? ? ? EB ? F3 0F 10 05 ? ? ? ? EB ? "
+     "48 8B 79 08 48 8D 4F 08 E8"},
+
+    {Target::ChunkLayerLookupSite, L"ChunkLayerLookupSite", L"render layer lookup in the chunk mesh builder (LiquidView)",
+     "48 8B 95 A0 0A 00 00 4C 8D 85 30 0A 00 00 E8 ? ? ? ? 88 85 20 0A 00 00 48 8B 8D A0 0A 00 00 48 8B 01 48 8B 40 20"},
+
+    {Target::ChunkTessellateSite, L"ChunkTessellateSite", L"tessellate one block in the chunk mesh builder (LiquidView)",
+     "49 8B 4C 24 10 49 8B 94 24 B0 02 00 00 C6 44 24 20 01 49 89 D9 E8 ? ? ? ? 90 48 8B 05"},
+
+    {Target::SmoothLightingGetter, L"smoothLightingGetter", L"options.smooth_lighting getter (LiquidView chunk rebuild)",
+     "48 83 EC 38 48 8B 05 ? ? ? ? 48 31 E0 48 89 44 24 30 48 8B 01 48 8B 40 08 48 8D 54 24 28 41 B8 29 00 00 00 FF 15 ? ? ? ? 48 8B 4C 24 28"},
+
+    {Target::BlockAabbClip, L"BlockAabbClip", L"intersect a ray with one block's box (FullBlockHitbox)",
+     "41 57 41 56 41 54 56 57 55 53 48 81 EC 40 02 00 00 44 0F 29 BC 24 30 02 00 00 44 0F 29 B4 24 20 02 00 00 "
+     "44 0F 29 AC 24 10 02 00 00 44 0F 29 A4 24 00 02 00 00 44 0F 29 9C 24 F0 01 00 00 44 0F 29 94 24 E0 01 00 00 "
+     "44 0F 29 8C 24 D0 01 00 00 44 0F 29 84 24 C0 01 00 00 0F 29 BC 24 B0 01 00 00 0F 29 B4 24 A0 01 00 00 "
+     "48 8B 84 24 A0 02 00 00 4C 8B 15 ? ? ? ? 49 31 E2 4C 89 94 24 98 01 00 00 F3 44 0F 10 20 F3 0F 10 48 0C "
+     "44 0F 2E E1 0F 83"},
+
+    {Target::JeiTabFilter, L"JeiTabFilter", L"recipe book tab filter (JEI)",
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF "
+     "48 89 D6 48 8B 79 08 41 0F B6 18 48 8B 07 48 8B 80 ? ? ? ? 48 89 F9 FF 15 ? ? ? ? 84 C0 74 ? "
+     "48 89 F9 48 89 F2 41 89 D8 E8 ? ? ? ? 83 F8 03 41 BE 02 00 00 00 44 0F 45 F0 E9 ? ? ? ? "
+     "48 89 F9 48 89 F2 E8 ? ? ? ? 41 BE 03 00 00 00 84 C0"},
+
+    {Target::JeiSearchFilter, L"JeiSearchFilter", L"recipe book search filter (JEI)",
+     "55 41 57 41 56 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF "
+     "48 89 D3 48 8B 71 08 45 0F B6 30 48 89 F1 E8 ? ? ? ? 84 C0 74 ? 48 89 F1 48 89 DA 41 B8 01 00 00 00 "
+     "E8 ? ? ? ? BF 03 00 00 00 83 F8 03 0F 84 ? ? ? ? 41 89 C7 48 89 F1 48 89 DA 45 89 F0 E8"},
+
+    {Target::JeiCreativeRegistrySite, L"JeiCreativeRegistrySite", L"where the item registry keeps the creative item list (JEI)",
+     "48 C7 81 C0 00 00 00 00 00 00 00 E8 ? ? ? ? 90 49 8B 8E ? ? ? ? 48 8B 45 78 49 89 86 ? ? ? ? 48 85 C9 74 ? "
+     "48 8B 01 48 8B 00 BA 01"},
+
+    {Target::JeiRecipeBookEntry, L"JeiRecipeBookEntry", L"recipe book entry at an index (JEI)",
+     "55 56 57 48 81 EC 80 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 F8 FE FF FF FF 48 89 CE 48 8D 7D A8 48 89 F9 "
+     "E8 ? ? ? ? 48 8B 06 48 8B 80 ? ? ? ? 48 8D 55 D0 48 89 F1 49 89 F8 FF 15 ? ? ? ? 90 48 8B 45 C0 48 83 F8 10 "
+     "72 ? 48 8B 4D A8 48 8D 50 01 48 81 FA 00 10 00 00 72 ? 4C 8B 41 F8 48 83 C1 F8 4C 29 C1 48 83 F9 20 0F 83 ? ? ? ? "
+     "48 83 C0 28 48 89 C2 4C 89 C1 E8 ? ? ? ? 48 83 7D E0 00 48 8D 05 ? ? ? ? 74 ? 44 8B 45 F0 41 83 F8 FF 74 ? "
+     "48 8B 06 48 8B 80"},
+
+    {Target::JeiRecipePlace, L"JeiRecipePlace", L"recipe book place handler (JEI)",
+     "48 83 EC 28 4C 89 C2 48 8B 49 08 45 8B 01 C6 81 ? ? ? ? 01 45 31 C9 E8"},
+
+    {Target::JeiBrewingMixAdd, L"JeiBrewingMixAdd", L"potion brewing mix table (JEI)",
+     "4C 8B 35 ? ? ? ? 4C 8B 3D ? ? ? ? 4D 39 F7 74 ? 49 83 C7 18 4D 89 FC EB ? 0F 1F 84 00 00 00 00 00 49 8D 44 24 28 "
+     "49 83 C4 10 4D 39 F4 49 89 C4 74 ? 4D 8D 7C 24 E8 4C 89 F9 48 89 F2 41 B0 01 E8 ? ? ? ? 84 C0 74 ? F3 0F 7E 07 "
+     "F3 41 0F 7E 4C 24 F8"},
+
+    {Target::JeiBrewingContainerAdd, L"JeiBrewingContainerAdd", L"potion brewing container table (JEI)",
+     "4C 8B 35 ? ? ? ? 48 8B 05 ? ? ? ? 49 89 C7 4C 39 F0 74 ? 0F B7 8E ? ? ? ? F3 0F 7E 03 0F B7 97 ? ? ? ? 49 89 C7 "
+     "EB ? 66 66 66 66 2E 0F 1F 84 00 00 00 00 00 49 83 C7 18 4D 39 F7 0F 84 ? ? ? ? 4D 8B 07 66 41 39 88 ? ? ? ? 75 ? "
+     "F3 41 0F 7E 4F 08 66 0F 76 C8 66 0F 70 C9 50 66 44 0F 50 C1 41 83 F8 03 75 ? 4D 8B 47 10"},
+
+    {Target::BeMeshAssignSite, L"BeMeshAssignSite", L"copy the built skinned mesh into the mesh holder (BlockEntityOptimizer)",
+     "48 8D 55 A8 4C 89 F9 E8 ? ? ? ? 90 48 8D 4D A8 E8 ? ? ? ? 48 8B 46 08 48 8B 4E 10 48 8B 10"},
+
+    {Target::BePartInsertSite, L"BePartInsertSite", L"insert one skinned mesh of a model part (BlockEntityOptimizer)",
+     "48 89 FA 49 89 F0 45 31 C9 E8 ? ? ? ? 90 49 83 C4 10 4D 39 F4 0F 85 ? ? ? ? 4C 8D 85 78 01 00 00 48 0F BE 8D C0 01 00 00"},
+
+    {Target::BeDispatchSite, L"BeDispatchSite", L"dispatch one block entity to its renderer (BlockEntityOptimizer)",
+     "48 89 F2 E8 ? ? ? ? 49 83 C7 08 4D 39 E7 0F 84 ? ? ? ? 49 8B 0F 48 8B 01 48 8B 40 68"},
+
+    {Target::BeChunkTickSite, L"BeChunkTickSite", L"tick the block entities of one chunk (BlockEntityOptimizer animations)",
+     "48 8B 01 48 8B 40 20 48 8B 55 ? FF 15 ? ? ? ? 90 E9 ? ? ? ? 48 8B 86 ? ? ? ? 48 3B 86 ? ? ? ? 74"},
+
+    {Target::BeCameraSite, L"BeCameraSite", L"subtract the camera position from a block entity box (BlockEntityOptimizer)",
+     "48 8D 8E ? ? ? ? F3 0F 10 40 14 F3 0F 10 8E ? ? ? ? F3 0F 5C C1 F2 0F 10 50 0C F2 0F 10 9E ? ? ? ? 0F 5C D3"},
+
+    {Target::BeChunkGetBlockEntity, L"BeChunkGetBlockEntity", L"look up a block entity of a chunk by its chunk position (BlockEntityOptimizer)",
+     "41 56 56 57 53 44 0F B6 42 01 44 0F B7 4A 02 44 89 CF C1 EF 08 0F B6 12 48 B8 25 23 22 84 E4 9C F2 CB"},
 };
 
 static_assert(std::size(kTargets) == static_cast<size_t>(Target::Count));

@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "RakNetLink.h"
 #include "BotNet.h"
 #include "BotSignatures.h"
@@ -93,7 +94,7 @@ bool initialize()
     g_ready = false;
     auto* const create = net::site(Site::RakPeerCreateSite);
     auto* const send = net::site(Site::RakNetPeerSendSite);
-    if (!create || !send) { log().warn(L"Bot: a RakNet signature is missing - bots on extra connections are unavailable on RakNet servers"); return false; }
+    if (!create || !send) { (notice::failOnce("RakNetLink.nbD102", L"Bot: a RakNet signature is missing - bots on extra connections are unavailable on RakNet servers", "Bot: a RakNet signature is missing - bots on extra connections are unavailable on RakNet servers"), log().warn(L"Bot: a RakNet signature is missing - bots on extra connections are unavailable on RakNet servers")); return false; }
     g.global = ripTarget(Site::RakPeerCreateSite, 0x3, 0x8);
     g.create = ripTarget(Site::RakPeerCreateSite, 0x1d, 0x21);
     g.unassigned = ripTarget(Site::RakPeerCreateSite, 0x69, 0x6d);
@@ -125,9 +126,7 @@ bool initialize()
         && g.unassignedSize >= 0x10 && g.unassignedSize <= 0x88 && g.connectAttempts && g.connectAttempts < 100 && g.connectInterval < 10000
         && g.shutdownMs < 5000 && g.peerRakPeer % 8 == 0 && g.peerGuid % 8 == 0;
     for (const auto value : g.reliability) ok = ok && value < 16;
-    if (!ok) { log().warn(L"Bot: cannot read the RakNet slots - bots on extra connections are unavailable on RakNet servers"); return false; }
-    log().info(L"Bot: RakPeer slots startup {:#x} connect {:#x} receive {:#x} dealloc {:#x} send {:#x} shutdown {:#x} address {:#x}; packet guid +{:#x} length +{:#x} data +{:#x}",
-        g.startupSlot, g.connectSlot, g.receiveSlot, g.deallocSlot, g.sendSlot, g.shutdownSlot, g.addressSlot, g.packetGuid, g.packetLength, g.packetData);
+    if (!ok) { (notice::failOnce("RakNetLink.nbD135", L"Bot: cannot read the RakNet slots - bots on extra connections are unavailable on RakNet servers", "Bot: cannot read the RakNet slots - bots on extra connections are unavailable on RakNet servers"), log().warn(L"Bot: cannot read the RakNet slots - bots on extra connections are unavailable on RakNet servers")); return false; }
     g_ready = true;
     return true;
 }
@@ -178,8 +177,8 @@ bool Link::open(const Address& server, std::string& error)
     const void* startup = slotOf(peer_, g.startupSlot);
     const void* connect = slotOf(peer_, g.connectSlot);
     if (!timeout || !ping || !startup || !connect) { fail("the RakPeer has unexpected slots"); error = reason_; return false; }
-    call(timeout, p, g.timeoutMs, reinterpret_cast<u64>(g.unassigned));
-    call(ping, p, 1);
+    if (!call(timeout, p, g.timeoutMs, reinterpret_cast<u64>(g.unassigned)) || !call(ping, p, 1))
+        notice::failCounted("RakNetLink.options", "Bot: RakNet options could not be applied");
     alignas(8) unsigned char descriptor[kSocketDescriptorSize]{};
     const std::uint16_t family = server.host.find(':') != std::string::npos ? kAfInet6 : kAfInet;
     std::memcpy(descriptor + kSocketFamily, &family, 2);
@@ -219,6 +218,7 @@ void Link::tick()
                 if (state_ == State::Open && length > 1) {
                     std::string payload(length - 1, '\0');
                     if (memory::copyGuarded(data + 1, payload.data(), payload.size())) incoming_.push_back(std::move(payload));
+                    else notice::failCounted("RakNetLink.copy", "Bot: a RakNet packet could not be copied");
                 }
             } else if (id == kConnectionRequestAccepted) {
                 if (state_ == State::Connecting && memory::copyGuarded(at + g.packetGuid, guid_, sizeof guid_)) {
@@ -241,7 +241,7 @@ void Link::tick()
                 }
                 if (why) { call(dealloc, p, packet); fail(why); return; }
             }
-        }
+        } else notice::failCounted("RakNetLink.packet", "Bot: a RakNet packet was unreadable and was dropped");
         call(dealloc, p, packet);
     }
     if (state_ == State::Connecting && GetTickCount64() - since_ > kConnectTimeoutMs) fail("the RakNet connection timed out");
@@ -259,7 +259,11 @@ bool Link::sendBatch(const std::string& bytes, int reliability)
     alignas(16) unsigned char target[0xa0]{};
     std::memcpy(target, guid_, sizeof guid_);
     memory::copyGuarded(g.unassigned, target + 0x10, g.unassignedSize);
-    const auto rakReliability = reliability >= 0 && reliability < 4 ? g.reliability[reliability] : g.reliability[3];
+    if (reliability < 0 || reliability >= 4) {
+        notice::failCounted("RakNetLink.reliability", "Bot: a packet has an unknown reliability and was not sent");
+        return false;
+    }
+    const auto rakReliability = g.reliability[reliability];
     u64 receipt = 0;
     if (!call(send, reinterpret_cast<u64>(peer_), reinterpret_cast<u64>(framed.data()), framed.size(), g.sendPriority, rakReliability, 0,
               reinterpret_cast<u64>(target), 0, 0, 0, &receipt))

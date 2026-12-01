@@ -1,3 +1,7 @@
+#include "core/Client.h"
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/Zoom.h"
 
 #include "config/Config.h"
@@ -9,6 +13,9 @@
 #include "memory/Scanner.h"
 
 #include <algorithm>
+#include <thread>
+#include <chrono>
+#include "core/ShutdownGate.h"
 
 namespace tsukuyomi {
 
@@ -20,12 +27,14 @@ Zoom& Zoom::instance()
 
 namespace {
 using TangentFn = float (*)(float);
+ShutdownGate g_projectionCalls;
 TangentFn g_projectionTangent = nullptr;
 
 float projectionTangent(float halfFov)
 {
+    const ShutdownGate::Guard call(g_projectionCalls);
     const float tangent = g_projectionTangent(halfFov);
-    return Zoom::instance().scaleProjection(tangent);
+    return call ? Zoom::instance().scaleProjection(tangent) : tangent;
 }
 }
 
@@ -56,7 +65,12 @@ void Zoom::onScansReady()
     Patch* const patches[] = {&m_projection[0], &m_projection[1]};
     if (!Patch::setAll(patches, true)) {
         Patch::setAll(patches, false);
-        log().warn(L"Zoom: the projection calls could not be redirected");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("Zoom.failure60", L"Zoom: the projection calls could not be redirected", "Zoom: the projection calls could not be redirected");
+            }
+        } while (false);
     }
 }
 
@@ -64,6 +78,13 @@ float Zoom::scaleProjection(float tangent) const
 {
     if (!zooming()) return tangent;
     return zoomlogic::scaleProjection(tangent,
+        std::clamp(m_activeFactor.load(std::memory_order_acquire), kMinFactor, kMaxFactor));
+}
+
+float Zoom::lookScale() const
+{
+    if (!zooming() || !m_scaleSensitivity.load(std::memory_order_relaxed)) return 1.0f;
+    return zoomlogic::lookScale(
         std::clamp(m_activeFactor.load(std::memory_order_acquire), kMinFactor, kMaxFactor));
 }
 
@@ -135,6 +156,13 @@ MenuItem Zoom::buildMenu()
         L"Factor", [this] { return m_factor; },
         [this](float value) { m_factor = std::clamp(value, kMinFactor, kMaxFactor); }, false,
         kMinFactor, kMaxFactor));
+    auto sensitivity = menu::toggle(
+        L"Scale sensitivity", [this] { return m_scaleSensitivity.load(std::memory_order_relaxed); },
+        [this] {
+            m_scaleSensitivity.store(!m_scaleSensitivity.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        });
+    sensitivity.available = [] { return Scanner::instance().found(Target::CameraDirectLookTurn); };
+    children.push_back(std::move(sensitivity));
 
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
@@ -142,36 +170,39 @@ MenuItem Zoom::buildMenu()
     return item;
 }
 
-void Zoom::loadConfig(const nlohmann::json& section)
+void Zoom::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
 
-    std::vector<int> combo;
-    if (const auto it = section.find("zoomKeys"); it != section.end() && it->is_array()) {
-        for (const auto& value : *it) {
-            if (value.is_number_integer()) {
-                combo.push_back(value.get<int>());
-            }
-        }
-    }
-    m_zoomKey.set(std::move(combo));
+    m_zoomKey.set(readConfigKeys(section, "zoomKeys"));
 
     m_factor = std::clamp(Config::getFloat(section, "factor", kDefaultFactor), kMinFactor,
                           kMaxFactor);
+    m_scaleSensitivity.store(Config::getBool(section, "scaleSensitivity", false), std::memory_order_relaxed);
 }
 
-void Zoom::saveConfig(nlohmann::json& section) const
+void Zoom::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["zoomKeys"] = m_zoomKey.combo();
     section["factor"] = m_factor;
+    section["scaleSensitivity"] = m_scaleSensitivity.load(std::memory_order_relaxed);
 }
 
 void Zoom::shutdown()
 {
     m_zooming.store(false, std::memory_order_release);
     Patch* const patches[] = {&m_projection[0], &m_projection[1]};
-    Patch::setAll(patches, false);
+    bool restored = false;
+    for (int attempt = 0; attempt < 100 && !(restored = Patch::setAll(patches, false)); ++attempt) {
+        notice::failOnce("Zoom.restore", L"Zoom: waiting for projection calls to be restored.", "Zoom: unload is waiting for projection restoration.");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!restored) {
+        log().warn(L"Zoom: the projection calls could not be restored; the DLL stays loaded");
+        Client::instance().markUnsafeToUnload();
+    }
+    g_projectionCalls.close();
 }
 
 }

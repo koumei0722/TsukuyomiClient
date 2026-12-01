@@ -8,7 +8,7 @@ public:
     const wchar_t* name() const override { return L"Bot"; }
     bool available() const override;
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
+    void loadConfig(const tsukuyomi::Json& section) override;
     void onScansReady() override;
     void onPlayerViewUpdate();
     void shutdown() override;

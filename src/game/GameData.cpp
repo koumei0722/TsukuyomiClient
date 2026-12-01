@@ -1,4 +1,5 @@
 #include "game/GameData.h"
+#include "game/ServerPlayers.h"
 
 #include <format>
 
@@ -29,7 +30,56 @@ void GameData::setPlayerView(const PlayerView& view)
         m_view = view;
         m_valid = true;
     }
-    m_viewAt.store(GetTickCount64(), std::memory_order_relaxed);
+    const unsigned long long nowMs = GetTickCount64();
+    const std::uint64_t frame = m_frames.load(std::memory_order_relaxed);
+    const unsigned long long lastMs = m_viewAt.exchange(nowMs, std::memory_order_relaxed);
+    const std::uint64_t lastFrame = m_viewFrame.exchange(frame, std::memory_order_relaxed);
+    m_viewGapFrames.store(lastMs == 0 ? ~0ULL : frame - lastFrame, std::memory_order_relaxed);
+    m_viewGapMs.store(lastMs == 0 ? ~0ULL : nowMs - lastMs, std::memory_order_relaxed);
+}
+
+void GameData::noteFrame()
+{
+    m_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+GameData::Moment GameData::now() const
+{
+    return {m_frames.load(std::memory_order_relaxed), GetTickCount64()};
+}
+
+bool GameData::elapsed(const Moment& at, std::uint64_t frames, unsigned long long ms) const
+{
+    if (at.ms == 0) {
+        return true;
+    }
+    const Moment current = now();
+    if (current.ms - at.ms <= ms) {
+        return false;
+    }
+    return current.frame == 0 || current.frame - at.frame > frames;
+}
+
+bool GameData::uiPassed(unsigned long long atMs, std::uint64_t atFrame, unsigned long long ms) const
+{
+    if (atMs == 0) return true;
+    const Moment current = now();
+    if (current.ms - atMs < ms) return false;
+    return current.frame == 0 || current.frame - atFrame >= framesFor(ms);
+}
+
+bool GameData::viewLost(std::uint64_t frames, unsigned long long ms) const
+{
+    return elapsed({m_viewFrame.load(std::memory_order_relaxed), m_viewAt.load(std::memory_order_relaxed)}, frames, ms);
+}
+
+bool GameData::viewResumedAfter(std::uint64_t frames, unsigned long long ms) const
+{
+    const unsigned long long gapMs = m_viewGapMs.load(std::memory_order_relaxed);
+    if (gapMs <= ms) {
+        return false;
+    }
+    return m_frames.load(std::memory_order_relaxed) == 0 || m_viewGapFrames.load(std::memory_order_relaxed) > frames;
 }
 
 unsigned long long GameData::msSinceView() const
@@ -44,7 +94,44 @@ unsigned long long GameData::msSinceView() const
 
 void GameData::noteClientSession()
 {
+    m_clientSessionFrame.store(m_frames.load(std::memory_order_relaxed), std::memory_order_relaxed);
     m_clientSessionAt.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+void GameData::notePacketReceived()
+{
+    m_serverClock.notePacket(GetTickCount64());
+}
+
+replywait::Mark GameData::replyMark() const
+{
+    return {serverAliveMs(), GetTickCount64()};
+}
+
+bool GameData::replyOverdue(const replywait::Mark& from, unsigned long long minMs) const
+{
+    return replywait::overdue(from, serverAliveMs(), GetTickCount64(), minMs);
+}
+
+void GameData::noteContainerContent(int containerId)
+{
+    if (containerId == 0) m_inventoryContents.fetch_add(1, std::memory_order_acq_rel);
+    if (containerId < 1 || containerId > 100) return;
+    m_containerContentMs.store(GetTickCount64(), std::memory_order_relaxed);
+    m_containerContentOf.store(m_containerOpens.load(std::memory_order_acquire), std::memory_order_release);
+}
+
+unsigned long long GameData::containerContentArrivedAt() const
+{
+    const std::uint64_t opens = m_containerOpens.load(std::memory_order_acquire);
+    if (opens == 0 || m_containerContentOf.load(std::memory_order_acquire) != opens) return 0;
+    return m_containerContentMs.load(std::memory_order_relaxed);
+}
+
+bool GameData::clientSessionLost(std::uint64_t frames, unsigned long long ms) const
+{
+    return elapsed({m_clientSessionFrame.load(std::memory_order_relaxed), m_clientSessionAt.load(std::memory_order_relaxed)},
+                   frames, ms);
 }
 
 unsigned long long GameData::msSinceClientSession() const
@@ -115,12 +202,10 @@ void GameData::setGameMode(void* gameMode)
 {
     if (gameMode == nullptr) {
         m_droppedGameMode.store(this->gameMode(), std::memory_order_relaxed);
-        m_gameMode.store(nullptr, std::memory_order_relaxed);
         return;
     }
     void* dropped = gameMode;
     m_droppedGameMode.compare_exchange_strong(dropped, nullptr, std::memory_order_relaxed);
-    m_gameMode.store(gameMode, std::memory_order_relaxed);
 }
 
 void GameData::setPlayerGameModeOffset(std::size_t offset)
@@ -133,7 +218,7 @@ void* GameData::gameMode() const
     void* current = nullptr;
     void* const player = m_player.load(std::memory_order_relaxed);
     if (player == nullptr) {
-        current = m_gameMode.load(std::memory_order_relaxed);
+        return nullptr;
     } else {
         const std::size_t offset = m_playerGameModeOffset.load(std::memory_order_relaxed);
         if (offset == 0) {
@@ -151,7 +236,15 @@ void* GameData::gameMode() const
 
 void GameData::setPlayer(void* player)
 {
-    m_player.store(player, std::memory_order_relaxed);
+    if (playerVtable() == nullptr) return;
+    adoptPlayer(player);
+}
+
+void GameData::adoptPlayer(void* player)
+{
+    if (m_player.exchange(player, std::memory_order_acq_rel) != player) {
+        m_playerAlt.store(nullptr, std::memory_order_release);
+    }
     m_playerSerial.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -343,6 +436,7 @@ bool GameData::playerBoxFeet(float& outX, float& outY, float& outZ) const
     if (self == nullptr) {
         return false;
     }
+    const memory::ExpectFaults expect;
     float box[kAabbShapeStride / sizeof(float)]{};
     if (!gdCopyComponent(self, kAabbShapeTypeId, kAabbShapeStride, box)) {
         return false;
@@ -375,6 +469,7 @@ bool GameData::hasLivePlayer() const
     if (p == nullptr) {
         return false;
     }
+    const memory::ExpectFaults expect;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
@@ -383,53 +478,37 @@ bool GameData::hasLivePlayer() const
     }
     const void* const vtable = playerVtable();
     void* head = nullptr;
-    if (vtable != nullptr && (!gdReadPointer(p, head) || head != vtable)) {
+    if (vtable == nullptr || !gdReadPointer(p, head) || head != vtable) {
         return false;
     }
     return true;
 }
 
-bool GameData::findPlayerFromClient(void* clientInstance)
+bool GameData::plausibleLocalPlayer(void* candidate) const
 {
-    if (clientInstance == nullptr) {
-        return false;
-    }
     const void* const vtable = playerVtable();
-    if (vtable == nullptr) {
+    void* head = nullptr;
+    if (vtable == nullptr || !memory::plausiblePointer(candidate) || !gdReadPointer(candidate, head) || head != vtable) {
         return false;
     }
-
-    constexpr std::size_t kSpan = 0x8000;
-    auto* const base = static_cast<std::byte*>(clientInstance);
-    for (std::size_t at = 0; at + sizeof(void*) <= kSpan; at += sizeof(void*)) {
-        void* candidate = nullptr;
-        if (!gdReadPointer(base + at, candidate) || candidate == nullptr) {
-            continue;
-        }
-        void* head = nullptr;
-        if (!gdReadPointer(candidate, head) || head != vtable) {
-            continue;
-        }
-        float x = 0.0f;
-        float y = 0.0f;
-        float z = 0.0f;
-        if (!rawPosOf(candidate, x, y, z)) {
-            continue;
-        }
-        constexpr float kWorldLimit = 3.0e7f;
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)
-            || std::fabs(x) > kWorldLimit || std::fabs(y) > kWorldLimit
-            || std::fabs(z) > kWorldLimit) {
-            continue;
-        }
-        m_player.store(candidate, std::memory_order_relaxed);
-        m_playerSerial.fetch_add(1, std::memory_order_acq_rel);
-        return true;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    if (!rawPosOf(candidate, x, y, z)) {
+        return false;
     }
-    log().info(L"GameData: no player object inside ClientInstance {:#x} (span {:#x})",
-               reinterpret_cast<std::uintptr_t>(clientInstance),
-               kSpan);
-    return false;
+    constexpr float kWorldLimit = 3.0e7f;
+    return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && std::fabs(x) <= kWorldLimit
+           && std::fabs(y) <= kWorldLimit && std::fabs(z) <= kWorldLimit;
+}
+
+bool GameData::adoptLocalPlayer(void* candidate)
+{
+    if (!plausibleLocalPlayer(candidate)) {
+        return false;
+    }
+    adoptPlayer(candidate);
+    return true;
 }
 
 bool GameData::adoptPlayerFromEntity(void* entityContext)
@@ -484,8 +563,7 @@ bool GameData::adoptPlayerFromEntity(void* entityContext)
         || (dx * dx + dy * dy + dz * dz) > 1.0f) {
         return false;
     }
-    m_player.store(candidate, std::memory_order_relaxed);
-    m_playerSerial.fetch_add(1, std::memory_order_acq_rel);
+    adoptPlayer(candidate);
     return true;
 }
 
@@ -527,9 +605,9 @@ bool GameData::previousPosOf(const void* player, float& outX, float& outY, float
 
 bool GameData::setPlayerAlt(void* player)
 {
-    if (!isServerPlayer(player)) {
-        return false;
-    }
+    std::int64_t host = 0, candidate = 0;
+    if (!isServerPlayer(player) || !serverplayers::ownId(host)
+        || !serverplayers::playerId(player, candidate) || host != candidate) return false;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
@@ -540,7 +618,8 @@ bool GameData::setPlayerAlt(void* player)
     float px = 0.0f;
     float py = 0.0f;
     float pz = 0.0f;
-    if (rawPlayerPos(px, py, pz)) {
+    if (!rawPlayerPos(px, py, pz)) return false;
+    {
         const double distance = std::hypot(x - px, y - py, z - pz);
         if (distance > kAltMaxDistance) {
             return false;
@@ -583,7 +662,6 @@ void GameData::onScansReady()
         vtable = memory::ripTarget(ref, kServerPlayerVtableDisp);
     }
     m_serverPlayerVtable.store(vtable, std::memory_order_release);
-    const auto* const exe = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
 
     constexpr std::size_t kPlayerVtableDisp = 3;
     const void* playerVt = nullptr;
@@ -593,12 +671,11 @@ void GameData::onScansReady()
     m_playerVtable.store(playerVt, std::memory_order_release);
     if (playerVt == nullptr) {
         notice::failOnce("GameData.playerVtable",
-                         L"GameData: the Player vtable was not found; the local player is only picked up through /gamemode",
-                         "Most features stay idle until you run /gamemode once: the player type could not be found");
+                         L"GameData: the Player vtable was not found; local player acquisition stopped",
+                         "Most features stopped: the player type could not be found");
     }
     if (vtable != nullptr) {
-        log().info(L"GameData: telling the server-side player apart by the ServerPlayer type (vtable rva {:#x})",
-                   static_cast<std::uintptr_t>(static_cast<const std::byte*>(vtable) - exe));
+        log().info(L"GameData: telling the server-side player apart by the ServerPlayer type");
     } else {
         notice::failOnce("GameData.serverPlayerVtable",
                          L"GameData: the ServerPlayer vtable was not found; the server-side player of a local world is "

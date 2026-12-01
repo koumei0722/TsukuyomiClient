@@ -1,3 +1,4 @@
+#include "core/TextKey.h"
 #include "game/SettingsCommandLogic.h"
 
 #include <algorithm>
@@ -11,7 +12,7 @@
 #include "input/Keys.h"
 #include "input/PadKeys.h"
 
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::settingscommand {
 
@@ -33,6 +34,13 @@ std::string slug(std::wstring_view label)
 }
 
 namespace {
+
+std::string show(Translate translate, std::string_view key, std::string_view pattern,
+                 const std::vector<std::string>& params = {})
+{
+    if (translate) return translate(key, pattern, params);
+    return params.empty() ? std::string(pattern) : textkey::substitute(pattern, params);
+}
 bool supported(const MenuItem& item)
 {
     switch (item.kind) {
@@ -77,11 +85,11 @@ struct BindingValue {
     std::vector<int> pad;
 };
 
-bool parseBinding(const std::string& text, BindingValue& out, std::string& error)
+bool parseBinding(const std::string& text, BindingValue& out, std::string& error, Translate translate)
 {
-    const auto json = nlohmann::json::parse(text, nullptr, false);
+    const auto json = tsukuyomi::Json::parse(text, nullptr, false);
     if (json.is_discarded() || !json.is_object() || json.empty()) {
-        error = "Invalid binding: " + text;
+        error = show(translate, "tsukuyomi.cmd.set.invalidBinding", "Invalid binding: %s", {std::string(text)});
         return false;
     }
     for (const auto& [name, value] : json.items()) {
@@ -90,12 +98,13 @@ bool parseBinding(const std::string& text, BindingValue& out, std::string& error
             joined = value.get<std::string>();
         } else if (value.is_array()) {
             for (const auto& part : value) {
-                if (!part.is_string()) { error = "\"" + name + "\" must be a name or a list of names"; return false; }
+                if (!part.is_string()) { error = show(translate, "tsukuyomi.cmd.set.mustNameOrListNames",
+                    "\"%s\" must be a name or a list of names", {std::string(name)}); return false; }
                 if (!joined.empty()) joined += " + ";
                 joined += part.get<std::string>();
             }
         } else {
-            error = "\"" + name + "\" must be a name or a list of names";
+            error = show(translate, "tsukuyomi.cmd.set.mustNameOrListNames", "\"%s\" must be a name or a list of names", {std::string(name)});
             return false;
         }
         if (name == "key") {
@@ -103,12 +112,14 @@ bool parseBinding(const std::string& text, BindingValue& out, std::string& error
             std::string lowered = joined;
             for (char& c : lowered) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
             if (lowered == "default" || lowered == "reset") out.keyDefault = true;
-            else if (!keys::parseCombo(toUtf16(joined), out.key)) { error = "Unknown key: " + joined; return false; }
+            else if (!keys::parseCombo(toUtf16(joined), out.key)) { error = show(translate, "tsukuyomi.cmd.set.unknownKey",
+                "Unknown key: %s", {std::string(joined)}); return false; }
         } else if (name == "pad") {
             out.hasPad = true;
-            if (!padkeys::parseCombo(joined, out.pad)) { error = "Unknown controller button: " + joined; return false; }
+            if (!padkeys::parseCombo(joined, out.pad)) { error = show(translate, "tsukuyomi.cmd.set.unknownControllerButton",
+                "Unknown controller button: %s", {std::string(joined)}); return false; }
         } else {
-            error = "Unknown field: " + name + " (use \"key\" and \"pad\")";
+            error = show(translate, "tsukuyomi.cmd.set.unknownFieldUseKeyAnd", "Unknown field: %s (use \"key\" and \"pad\")", {std::string(name)});
             return false;
         }
     }
@@ -150,7 +161,7 @@ int resolve(const std::vector<std::string>& names, std::string_view input)
     return -1;
 }
 
-void packed(Result& result, const std::vector<std::string>& entries, std::string prefix = {})
+void packed(Result& result, Translate translate, const std::vector<std::string>& entries, std::string prefix = {})
 {
     std::vector<std::string> lines;
     std::vector<std::size_t> counts;
@@ -184,7 +195,7 @@ void packed(Result& result, const std::vector<std::string>& entries, std::string
         result.lines.insert(result.lines.end(), lines.begin(), lines.begin() + (room - 1));
         std::size_t remaining = 0;
         for (std::size_t i = room - 1; i < counts.size(); ++i) remaining += counts[i];
-        result.lines.push_back("... and " + std::to_string(remaining) + " more");
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.andMore", "... and %s more", {std::to_string(remaining)}));
     }
 }
 
@@ -238,12 +249,13 @@ std::string range(const MenuItem& item)
     return std::format("{:g}..{:g}", item.numberMin, item.numberMax);
 }
 
-std::string hint(const MenuItem& item)
+std::string hint(const MenuItem& item, Translate translate)
 {
     switch (item.kind) {
-    case MenuItemKind::Toggle: return " (true|false|toggle)";
+    case MenuItemKind::Toggle: return show(translate, "tsukuyomi.cmd.set.trueFalseToggle", " (true|false|toggle)");
     case MenuItemKind::Cycle: {
-        if (item.choices.empty()) return " (next or a value it cycles through; quote names containing spaces or symbols)";
+        if (item.choices.empty()) return show(translate, "tsukuyomi.cmd.set.nextOrValueCyclesThrough",
+            " (next or a value it cycles through; quote names containing spaces or symbols)");
         auto names = choiceNames(item);
         const auto display = choiceDisplayNames(item);
         for (std::size_t i = 0; i < names.size(); ++i) {
@@ -256,15 +268,19 @@ std::string hint(const MenuItem& item)
             }
             name = quoted + "\"";
         }
-        return " (choices: " + joined(names, ", ") + "; next)";
+        return show(translate, "tsukuyomi.cmd.set.choicesNext", " (choices: %s; next)", {std::string(joined(names, ", "))});
     }
     case MenuItemKind::Number:
-        return std::string(item.numberIsInteger ? " (whole number" : " (number")
-               + (item.numberMin < item.numberMax ? " " + range(item) : "") + ")";
-    case MenuItemKind::Text: return item.textInput == TextInputKind::FreeText ? " (text)" : " (int)";
+        if (item.numberMin < item.numberMax)
+            return item.numberIsInteger ? show(translate, "tsukuyomi.cmd.set.integerRange", " (whole number %s)", {range(item)})
+                                        : show(translate, "tsukuyomi.cmd.set.numberRange", " (number %s)", {range(item)});
+        return item.numberIsInteger ? show(translate, "tsukuyomi.cmd.set.integer", " (whole number)")
+                                    : show(translate, "tsukuyomi.cmd.set.number", " (number)");
+    case MenuItemKind::Text: return item.textInput == TextInputKind::FreeText ? show(translate, "tsukuyomi.cmd.set.text",
+        " (text)") : show(translate, "tsukuyomi.cmd.set.int", " (int)");
     case MenuItemKind::Keybind:
         return " (f6, pad_lb, none, default, pad_none or {\"key\":[\"ctrl\",\"r\"],\"pad\":[\"lb\",\"x\"]})";
-    case MenuItemKind::Action: return " (action: run)";
+    case MenuItemKind::Action: return show(translate, "tsukuyomi.cmd.set.actionRun", " (action: run)");
     default: return {};
     }
 }
@@ -278,7 +294,7 @@ std::vector<SettingRef> settingsOf(const MenuItem& module, bool includeHidden)
     return result;
 }
 
-Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& args)
+Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& args, Translate translate)
 {
     Result result;
     result.error = true;
@@ -287,33 +303,34 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
     if (args.empty()) {
         std::vector<std::string> visible;
         for (std::size_t i = 0; i < tree.size(); ++i) if (!tree[i].hidden) visible.push_back(modules[i]);
-        packed(result, visible, "Modules: ");
-        result.lines.push_back("Usage: /tk set <module> <setting> <value>");
+        packed(result, translate, visible, show(translate, "tsukuyomi.cmd.set.moduleList", "Modules: "));
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.usageWithPrefix", "Usage: /tk set <module> <setting> <value>"));
         return result;
     }
     const auto moduleName = lower(args[0]);
     const int moduleAt = resolve(modules, moduleName);
     if (moduleAt < 0) {
-        result.lines.push_back("Unknown module: " + args[0]);
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownModule", "Unknown module: %s", {std::string(args[0])}));
         return result;
     }
     const auto& module = tree[static_cast<std::size_t>(moduleAt)];
     const std::string label = toUtf8(module.labelText());
     if (module.hidden) {
-        result.lines.push_back(label + " is hidden: a hook or patch it needs is turned off in hooks.json");
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.hiddenHookOrPatchNeeds",
+            "%s is hidden: a hook or patch it needs is turned off in hooks.json", {std::string(label)}));
         return result;
     }
     const auto settings = settingsOf(module);
     if (args.size() == 1) {
         if (!module.isAvailable()) {
-            result.lines.push_back(label + " is not available");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.notAvailable", "%s is not available", {std::string(label)}));
             return result;
         }
-        result.lines.push_back(label + " (" + std::to_string(settings.size()) + " settings) - /tk set "
-                               + modules[static_cast<std::size_t>(moduleAt)] + " <setting> <value>");
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.settingList",
+            "%s (%s settings) - /tk set %s <setting> <value>", {std::string(label), std::to_string(settings.size()), std::string(modules[static_cast<std::size_t>(moduleAt)])}));
         std::vector<std::string> entries;
         for (const auto& ref : settings) entries.push_back(ref.name + ": " + describe(*ref.item));
-        packed(result, entries);
+        packed(result, translate, entries);
         result.error = false;
         return result;
     }
@@ -322,19 +339,20 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
     const std::string settingName = lower(args[1]);
     const int at = resolve(names, settingName);
     if (at < 0) {
-        result.lines.push_back("Unknown setting: " + args[1]);
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownSetting", "Unknown setting: %s", {std::string(args[1])}));
         return result;
     }
     const auto& ref = settings[static_cast<std::size_t>(at)];
     const auto& item = *ref.item;
     const std::string title = label + " " + ref.name;
     if (!module.isAvailable() || !item.isAvailable()) {
-        result.lines.push_back(title + " is not available");
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.notAvailable", "%s is not available", {std::string(title)}));
         return result;
     }
     const std::string before = describe(item);
     if (args.size() == 2) {
-        result.lines.push_back(title + ": " + before + hint(item));
+        result.lines.push_back(show(translate, "tsukuyomi.cmd.set.currentValue",
+            "%s: %s%s", {std::string(title), std::string(before), std::string(hint(item, translate))}));
         result.error = false;
         return result;
     }
@@ -349,10 +367,12 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         if (normalized == "true") desired = true;
         else if (normalized == "false") desired = false;
         else if (normalized == "toggle") desired = !current;
-        else { result.lines.push_back("Unknown value: " + value + " (true|false|toggle)"); return result; }
+        else { result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownValueTrueFalseToggle",
+            "Unknown value: %s (true|false|toggle)", {std::string(value)})); return result; }
         if (current != desired) item.activate();
         if (item.isOn() != desired) {
-            result.lines.push_back("could not turn " + title + (desired ? " on" : " off") + " (see Tsukuyomi.log)");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.toggleFailed",
+                "could not turn %s%s (see Tsukuyomi.log)", {std::string(title), std::string((desired ? " on" : " off"))}));
             return result;
         }
         result.changed = current != desired;
@@ -362,7 +382,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         std::string target;
         bool quoted = false;
         if (!choiceValue(value, target, quoted)) {
-            result.lines.push_back("Unknown value: " + value + " (use a choice name, next or a quoted display name)");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownValueUseChoiceName",
+                "Unknown value: %s (use a choice name, next or a quoted display name)", {std::string(value)}));
             return result;
         }
         if (!item.choices.empty() && item.getChoice && item.setChoice) {
@@ -376,7 +397,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
                 selected = resolve(quoted ? choiceDisplayNames(item) : choices, target);
             }
             if (selected < 0) {
-                result.lines.push_back("Unknown value: " + value + " (choices: " + joined(choices, ", ") + ")");
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownValueChoices",
+                    "Unknown value: %s (choices: %s)", {std::string(value), std::string(joined(choices, ", "))}));
                 return result;
             }
             const int previous = item.getChoice();
@@ -400,7 +422,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
             }
             result.changed = before != describe(item);
             if (!matched) {
-                result.lines.push_back("Unknown value: " + value + " (choices: " + joined(seen, ", ") + ")");
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownValueChoices",
+                    "Unknown value: %s (choices: %s)", {std::string(value), std::string(joined(seen, ", "))}));
                 return result;
             }
         }
@@ -413,14 +436,15 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         const auto parsed = std::from_chars(typed.data(), typed.data() + typed.size(), number);
         if (typed.empty() || typed.starts_with('+') || (typed.starts_with('-') && value.starts_with('+'))
             || parsed.ec != std::errc{} || parsed.ptr != typed.data() + typed.size() || !std::isfinite(number)) {
-            result.lines.push_back("Unknown number: " + value); return result;
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownNumber", "Unknown number: %s", {std::string(value)})); return result;
         }
         if (item.numberIsInteger && std::trunc(number) != number) {
-            result.lines.push_back(title + " needs a whole number"); return result;
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.needsWholeNumber",
+                "%s needs a whole number", {std::string(title)})); return result;
         }
         if (item.numberMin < item.numberMax) {
             const float clamped = std::clamp(number, item.numberMin, item.numberMax);
-            if (clamped != number) suffix = " (clamped to " + range(item) + ")";
+            if (clamped != number) suffix = show(translate, "tsukuyomi.cmd.set.clamped", " (clamped to %s)", {std::string(range(item))});
             number = clamped;
         }
         const float previous = item.getNumber();
@@ -436,14 +460,15 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
             const auto parsed = std::from_chars(numberText.data(), numberText.data() + numberText.size(), number);
             if (numberText.empty() || (value.starts_with('+') && numberText.starts_with('-'))
                 || parsed.ec != std::errc{} || parsed.ptr != numberText.data() + numberText.size()) {
-                result.lines.push_back("Unknown integer: " + value); return result;
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownInteger",
+                    "Unknown integer: %s", {std::string(value)})); return result;
             }
         }
         std::string text = value;
         if (item.textInput == TextInputKind::FreeText && value.starts_with('"')) {
             bool quoted = false;
             if (!choiceValue(value, text, quoted, false)) {
-                result.lines.push_back("Unknown text: " + value); return result;
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownText", "Unknown text: %s", {std::string(value)})); return result;
             }
         }
         const auto previous = item.getText();
@@ -451,7 +476,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         item.setText(typed);
         const auto current = item.getText();
         if (current == previous && current != typed) {
-            result.lines.push_back("Value not accepted: " + value); return result;
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.valueNotAccepted",
+                "Value not accepted: %s", {std::string(value)})); return result;
         }
         after = toUtf8(current);
         result.changed = previous != current;
@@ -462,12 +488,14 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         if (!value.empty() && value.front() == '{') {
             BindingValue binding;
             std::string error;
-            if (!parseBinding(value, binding, error)) {
-                result.lines.push_back(error + " (e.g. {\"key\":\"C\",\"pad\":[\"lb\",\"x\"]}, {\"pad\":[]})");
+            if (!parseBinding(value, binding, error, translate)) {
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.bindingExample",
+                    "%s (e.g. {\"key\":\"C\",\"pad\":[\"lb\",\"x\"]}, {\"pad\":[]})", {std::string(error)}));
                 return result;
             }
             if (binding.hasPad && (!item.setPadKeys || !item.getPadKeys)) {
-                result.lines.push_back(ref.name + " has no controller binding");
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.hasNoControllerBinding",
+                    "%s has no controller binding", {std::string(ref.name)}));
                 return result;
             }
             const auto beforeKeys = item.getKeys();
@@ -489,17 +517,19 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
             return normalized == "pad_" + lower(std::string(b.name));
         });
         if (!keyboardValue && !padValue && normalized != "none" && normalized != "default" && normalized != "pad_none") {
-            result.lines.push_back("Unknown key: " + value + " (use f6, pad_lb or a json binding)");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownKeyUseFPad",
+                "Unknown key: %s (use f6, pad_lb or a json binding)", {std::string(value)}));
             return result;
         }
         if (padkeys::isPadValue(value)) {
             if (!item.setPadKeys || !item.getPadKeys) {
-                result.lines.push_back(ref.name + " has no controller binding");
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.hasNoControllerBinding",
+                    "%s has no controller binding", {std::string(ref.name)}));
                 return result;
             }
             if (!padkeys::parseCombo(value, combo)) {
-                result.lines.push_back("Unknown controller button: " + value
-                    + " (use pad_lb, pad_rt, pad_none or a json binding)");
+                result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownControllerButtonUsePad",
+                    "Unknown controller button: %s (use pad_lb, pad_rt, pad_none or a json binding)", {std::string(value)}));
                 return result;
             }
             const auto previous = item.getPadKeys();
@@ -510,7 +540,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
         }
         if (normalized == "default") combo = item.defaultKeys;
         else if (!keys::parseCombo(toUtf16(value), combo)) {
-            result.lines.push_back("Unknown key: " + value + " (use f6, mouse4, none, default or a json binding)");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.unknownKeyUseFMouse",
+                "Unknown key: %s (use f6, mouse4, none, default or a json binding)", {std::string(value)}));
             return result;
         }
         const auto previous = item.getKeys();
@@ -521,7 +552,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
     }
     case MenuItemKind::Action:
         if (normalized != "run") {
-            result.lines.push_back(ref.name + " is an action: /tk set " + modules[static_cast<std::size_t>(moduleAt)] + " " + ref.name + " run");
+            result.lines.push_back(show(translate, "tsukuyomi.cmd.set.actionTkSetRun",
+                "%s is an action: /tk set %s %s run", {std::string(ref.name), std::string(modules[static_cast<std::size_t>(moduleAt)]), std::string(ref.name)}));
             return result;
         }
         item.activate();
@@ -530,8 +562,8 @@ Result run(const std::vector<MenuItem>& tree, const std::vector<std::string>& ar
     default: break;
     }
     if (item.kind != MenuItemKind::Text) after = describe(item);
-    result.lines.push_back(result.changed ? title + ": " + before + " -> " + after + suffix
-                                         : title + " is already " + after + suffix);
+    result.lines.push_back(result.changed ? show(translate, "tsukuyomi.cmd.set.changed",
+        "%s: %s -> %s%s", {std::string(title), std::string(before), std::string(after), std::string(suffix)}) : show(translate, "tsukuyomi.cmd.set.already", "%s is already %s%s", {std::string(title), std::string(after), std::string(suffix)}));
     result.error = false;
     return result;
 }

@@ -1,4 +1,5 @@
 #include "Clipboard.h"
+#include "game/SystemInfo.h"
 
 #include <windows.h>
 
@@ -27,7 +28,8 @@ bool putText(const std::string& utf8)
         GlobalFree(memory);
         return false;
     }
-    if (!OpenClipboard(nullptr)) {
+    const HWND owner = static_cast<HWND>(sysinfo::mainWindow());
+    if (!owner || !IsWindow(owner) || !OpenClipboard(owner)) {
         GlobalFree(memory);
         return false;
     }

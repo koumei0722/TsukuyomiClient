@@ -7,7 +7,7 @@ namespace tsukuyomi::schematicworld {
 
 struct VerifierPair {
     schematic::DiffKind kind = schematic::DiffKind::Missing;
-    std::uint16_t wantEntry = 0xFFFF;
+    std::uint32_t wantEntry = UINT32_MAX;
     const void* real = nullptr;
     std::size_t count = 0;
     std::int32_t nearest[3]{};
@@ -26,7 +26,7 @@ struct VerifierSelection {
     bool active = false;
     schematic::DiffKind kind = schematic::DiffKind::Missing;
     bool pair = false;
-    std::uint16_t wantEntry = 0xFFFF;
+    std::uint32_t wantEntry = UINT32_MAX;
     const void* real = nullptr;
     int scopeOwner = -1;
     bool operator==(const VerifierSelection&) const = default;
@@ -54,10 +54,19 @@ struct FrameInput {
     int radiusChunks = 18;
     schematic::LayerFilter layer;
     bool ghostOverMismatch = true;
-    unsigned compareBudgetUs = 0;
-    unsigned learnPerFrame = 96;
+    bool progress = false;
 };
 void frame(const FrameInput& in);
+struct Progress {
+    bool active = false;
+    std::size_t sections = 0, surveyed = 0, compared = 0;
+    std::uint64_t total = 0, placed = 0;
+    bool layerOn = false;
+    int axis = 1;
+    std::int32_t lo = 0, hi = 0;
+    std::uint64_t layerTotal = 0, layerPlaced = 0;
+};
+Progress progress();
 struct SchematicHit {
     bool hit = false;
     std::int32_t pos[3]{};
@@ -66,8 +75,13 @@ struct SchematicHit {
     double dist = 0;
     bool realEmpty = false;
 };
-SchematicHit traceSchematic(const float eye[3], const float dir[3], double reach);
+struct RayPass {
+    std::int32_t stop[3]{};
+    double distance = 0;
+};
+SchematicHit traceSchematic(const float eye[3], const float dir[3], double reach, const RayPass* pass = nullptr);
 const void* realBlockAt(const std::int32_t pos[3]);
+int realWaterAt(const std::int32_t pos[3]);
 bool emptyBlock(const void* block);
 std::shared_ptr<const schematic::RenderSnapshot> renderSnapshot();
 std::size_t takeBoxDirty(std::vector<schematic::SectionKey>& out);

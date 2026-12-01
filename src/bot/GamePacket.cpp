@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "GamePacket.h"
 #include "BotNet.h"
 #include "GameString.h"
@@ -126,7 +127,7 @@ bool initialize()
     std::int32_t rel = 0;
     if (!create || !stream || !send || !memory::copyGuarded(create + 10, &maxId, sizeof maxId) || !memory::copyGuarded(stream + 3, &rel, sizeof rel)
         || !memory::copyGuarded(send + 3, &g_modesOffset, sizeof g_modesOffset) || !memory::copyGuarded(send + 0x4f, &g_contextOffset, sizeof g_contextOffset)) {
-        log().warn(L"Bot: the game's packet functions are unavailable");
+        (notice::failOnce("GamePacket.nbD141", L"Bot: the game's packet functions are unavailable", "Bot: the game's packet functions are unavailable"), log().warn(L"Bot: the game's packet functions are unavailable"));
         return false;
     }
     g_create = create; g_maxId = maxId;
@@ -134,12 +135,12 @@ bool initialize()
     Packet probe = gamepacket::create(0x1f);
     std::uint32_t id = 0;
     if (!probe || !getIdGuarded(probe.object(), &id) || id != 0x1f) {
-        log().error(L"Bot: the game's packet factory did not give the expected packet (id {:#x})", id);
+        (notice::failOnce("GamePacket.nbD150", L"Bot: the game's packet factory did not give the expected packet", "Bot: the game's packet factory did not give the expected packet"), log().error(L"Bot: the game's packet factory did not give the expected packet (id {:#x})", id));
         g_create = nullptr;
         return false;
     }
     g_ready.store(true, std::memory_order_release);
-    log().info(L"Bot: the game's packet functions are ready (ids up to {:#x}, context +{:#x}, modes +{:#x})", g_maxId, g_contextOffset, g_modesOffset);
+    log().info(L"Bot: the game's packet functions are ready");
     return true;
 }
 bool available() { return g_ready.load(std::memory_order_acquire); }
@@ -156,14 +157,19 @@ Packet create(std::uint16_t id)
 
 std::optional<std::string> write(const Packet& packet)
 {
+    if (!packet) return std::nullopt;
+    return writeObject(packet.id(), packet.object());
+}
+std::optional<std::string> writeObject(std::uint16_t id, void* object)
+{
     void* context = nullptr;
     std::uint64_t mode = 0;
-    if (!packet || !g_streamVtable || !contextGuarded(packet.id(), &context, &mode)) return std::nullopt;
+    if (!object || !g_streamVtable || !contextGuarded(id, &context, &mode)) return std::nullopt;
     GameBuffer buffer;
     Stream stream;
     initStream(stream, buffer.string, 0, buffer.string);
-    if (!writeGuarded(packet.object(), &stream, context, mode)) return std::nullopt;
-    auto bytes = gamestring::read(buffer.string);
+    if (!writeGuarded(object, &stream, context, mode)) return std::nullopt;
+    auto bytes = gamestring::read(buffer.string, std::size_t{64} << 20);
     return bytes;
 }
 

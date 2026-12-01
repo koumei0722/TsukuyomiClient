@@ -10,14 +10,6 @@
 
 namespace tsukuyomi::bot::skin {
 
-struct PlayerListRow {
-    bool add = false;
-    possess::Uuid uuid{};
-    std::int64_t uniqueId = 0;
-    std::string name, xuid;
-    Skin skin;
-};
-std::optional<std::vector<PlayerListRow>> readPlayerList(protocol::Bytes body);
 struct ListedPlayer {
     possess::Uuid uuid{};
     std::string name, xuid;

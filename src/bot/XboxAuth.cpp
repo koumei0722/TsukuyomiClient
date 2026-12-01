@@ -2,7 +2,7 @@
 #include "Base64.h"
 #include "core/Strings.h"
 #include <winhttp.h>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -10,7 +10,7 @@
 
 namespace tsukuyomi::bot {
 namespace {
-using Json = nlohmann::json;
+using Json = tsukuyomi::Json;
 constexpr char kClientId[] = "0000000048183522";
 constexpr char kScope[] = "service::user.auth.xboxlive.com::MBI_SSL";
 constexpr char kXboxAgent[] = "XAL Android 2025.04.20250326.000";

@@ -1,6 +1,6 @@
 #include "Rta.h"
 #include "core/Strings.h"
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <Windows.h>
 #include <winhttp.h>
 #include <vector>
@@ -81,7 +81,7 @@ std::string Rta::connectionId(const std::string& authorization, std::string& err
     }
     WinHttpCloseHandle(request);
     if (!upgraded) { close(); return {}; }
-    const std::string subscribe = nlohmann::json::array({1, 1, kConnections}).dump();
+    const std::string subscribe = tsukuyomi::Json::array({1, 1, kConnections}).dump();
     if (const DWORD code = WinHttpWebSocketSend(static_cast<HINTERNET>(socket_), WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
             const_cast<char*>(subscribe.data()), static_cast<DWORD>(subscribe.size())); code != NO_ERROR) {
         error = winHttpError("send subscribe", code); close(); return {};
@@ -89,12 +89,12 @@ std::string Rta::connectionId(const std::string& authorization, std::string& err
     for (int i = 0; i < kMaxMessages; ++i) {
         std::string message;
         if (!receiveMessage(static_cast<HINTERNET>(socket_), message, error)) { close(); return {}; }
-        const auto reply = nlohmann::json::parse(message, nullptr, false);
+        const auto reply = tsukuyomi::Json::parse(message, nullptr, false);
         if (!reply.is_array() || reply.size() < 3 || reply[0] != 1 || reply[1] != 1) continue;
         if (!reply[2].is_number_integer() || reply[2].get<int>() != 0) {
             error = "RTA refused the subscription (status " + reply[2].dump() + ")"; close(); return {};
         }
-        const auto& data = reply.size() > 4 ? reply[4] : nlohmann::json();
+        const auto& data = reply.size() > 4 ? reply[4] : tsukuyomi::Json();
         if (data.is_object() && data.contains("ConnectionId") && data["ConnectionId"].is_string() && !data["ConnectionId"].get<std::string>().empty()) {
             id_ = data["ConnectionId"].get<std::string>();
             return id_;

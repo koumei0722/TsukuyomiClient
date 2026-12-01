@@ -1,3 +1,4 @@
+#include "game/ModText.h"
 #include "input/GameButtons.h"
 
 #include "core/Logger.h"
@@ -210,7 +211,7 @@ bool readChordTable(ChordVector* address, ChordTable& table, const wchar_t*& rea
         return false;
     }
     const std::size_t bytes = end - begin;
-    if (bytes >= 0x1000) {
+    if (cap - begin >= 0x1000) {
         reason = L"a gameplay chord vector is too large";
         return false;
     }
@@ -439,15 +440,15 @@ GameButtons& GameButtons::instance()
 int GameButtons::attach(std::vector<int> combo, const char* output)
 {
     if (combo.size() > gamebuttonlogic::kMaxComboKeys) {
-        fail(L"a hotkey has more than 4 keys");
+        notice::failOnce("GameButtons.comboSize", L"A hotkey exceeds four keys", "A hotkey exceeds four keys");
         return -1;
     }
     const std::lock_guard guard(m_attachMutex);
     const int slot = m_allocator.attach();
     if (slot < 0) {
         static std::atomic<bool> warned{false};
-        static_assert(gamebuttonlogic::kMaxSlots == 128);
-        if (!warned.exchange(true)) fail(L"all 128 hotkey slots are in use");
+        static_assert(gamebuttonlogic::kMaxSlots == 256);
+        if (!warned.exchange(true)) fail(L"all 256 hotkey slots are in use");
         return -1;
     }
     Slot& state = m_slots[slot];
@@ -473,7 +474,7 @@ int GameButtons::watchKey(int vk)
     const int slot = m_allocator.attach();
     if (slot < 0) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().error(L"GameButtons: all {} key slots are in use", gamebuttonlogic::kMaxSlots);
+        if (!warned.exchange(true)) fail(L"all key slots are in use");
         return -1;
     }
     m_keyWatch[slot] = true;
@@ -497,7 +498,7 @@ int GameButtons::watchButton(const char* buttonName)
     }
     if (count == gamebuttonlogic::kMaxWatchedButtons) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().error(L"GameButtons: all 32 button watches are in use");
+        if (!warned.exchange(true)) fail(L"all button watches are in use");
         return -1;
     }
     m_watches[count].name = buttonName;
@@ -509,8 +510,8 @@ void GameButtons::setKeys(int slot, std::vector<int> combo)
 {
     if (slot < 0 || slot >= m_count.load(std::memory_order_acquire)) return;
     if (combo.size() > gamebuttonlogic::kMaxComboKeys) {
-        fail(L"a hotkey has more than 4 keys");
-        combo.clear();
+        notice::failOnce("GameButtons.comboSize", L"A hotkey exceeds four keys", "A hotkey exceeds four keys");
+        return;
     }
     const std::lock_guard guard(m_attachMutex);
     Slot& state = m_slots[slot];
@@ -929,8 +930,7 @@ void GameButtons::onInputUpdate(void* self)
         static bool toldRegistered = false;
         if (!toldRegistered && count > 0 && m_registeredCount.load(std::memory_order_acquire) >= count) {
             toldRegistered = true;
-            log().info(L"GameButtons: registered {} button handler(s) on the input handler {:#x} (field +{:#x})", count,
-                       reinterpret_cast<std::uintptr_t>(handler), m_handlerOffset);
+            log().info(L"GameButtons: registered {} button handler(s) on the input handler", count);
         }
     } else {
         const bool changed = m_registeredHandler != nullptr;
@@ -1183,11 +1183,12 @@ void GameButtons::pumpNotice()
     if (reason == nullptr || m_noticeShown.load(std::memory_order_acquire)) {
         return;
     }
-    std::string text = "[Tsukuyomi] Hotkeys are not working: ";
+    std::string detail;
     for (const wchar_t* c = reason; *c != 0; ++c) {
-        text.push_back(*c < 0x80 ? static_cast<char>(*c) : '?');
+        detail.push_back(*c < 0x80 ? static_cast<char>(*c) : '?');
     }
-    text += ". See Tsukuyomi.log (END still unloads).";
+    const std::string text = clientchat::kChatPrefix + modtext::format("tsukuyomi.chat.gameButtons.unavailable",
+        "Hotkeys are not working: %s. See Tsukuyomi.log (END still unloads).", {detail});
     if (clientchat::printLocal(text)) {
         m_noticeShown.store(true, std::memory_order_release);
     }

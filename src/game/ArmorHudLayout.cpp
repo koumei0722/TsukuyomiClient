@@ -1,12 +1,14 @@
 #include "game/ArmorHudLayout.h"
 
-#include <nlohmann/json.hpp>
+#include "game/HudPlacement.h"
+
+#include "core/Json.h"
 
 namespace tsukuyomi::armorhud {
 
 namespace {
 
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 
 json named(const std::string& name, const json& body)
 {
@@ -135,6 +137,7 @@ json cell(int form, int item)
                                                           : label(item, "bottom_middle", 0))
         });
     }
+    body["controls"].push_back(hudplace::editFrame("tk_ahud_e" + suffix));
     return named("tk_ahud_c" + suffix, body);
 }
 

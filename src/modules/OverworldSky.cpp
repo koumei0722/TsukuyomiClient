@@ -1,9 +1,10 @@
+#include "config/WriteSwitches.h"
+#include <format>
 #include "modules/OverworldSky.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
-#include "game/SkyFogColor.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 
@@ -20,9 +21,11 @@ namespace tsukuyomi {
 namespace {
 
 constexpr std::size_t kDimensionIdSlot = 0x18 / sizeof(void*);
-constexpr std::size_t kFogBrightnessSlot = 0xC0 / sizeof(void*);
 constexpr std::size_t kTimeOfDaySlot = 0xF8 / sizeof(void*);
 constexpr std::size_t kSunAngleSlot = 0x108 / sizeof(void*);
+constexpr std::size_t kSkyDomeSlot = 0xF0 / sizeof(void*);
+constexpr std::size_t kCameraSkyFadeSlot = 0xA0 / sizeof(void*);
+constexpr std::ptrdiff_t kCameraDimension = 0x988;
 
 constexpr int kOverworld = 0;
 constexpr int kNether = 1;
@@ -31,19 +34,12 @@ constexpr int kTheEnd = 2;
 using DimensionIdFn = int* (*)(void* dimension, int* out);
 using TimeOfDayFn = float (*)(void* dimension, int time, float alpha);
 using SunAngleFn = float* (*)(void* dimension, float* out, float alpha);
-using FogBrightnessFn = float* (*)(void* dimension, float* out, const float* color, float brightness);
 using BiomeSkyColorFn = float* (*)(float* out, const void* biome, float temperature);
 
 constexpr float kOverworldSkyColor[4] = {120.0f / 255.0f, 167.0f / 255.0f, 1.0f, 1.0f};
-constexpr float kOverworldFogColor[4] = {171.0f / 255.0f, 210.0f / 255.0f, 1.0f, 1.0f};
-constexpr float kOverworldFogStart = 0.92f;
-constexpr float kOverworldFogEnd = 1.0f;
-constexpr std::uint32_t kFogRenderDistance = 1;
-constexpr std::uint32_t kFogKindAir = 0;
 constexpr float kTwoPi = 6.2831855f;
 
 TimeOfDayFn g_baseTimeOfDay = nullptr;
-FogBrightnessFn g_overworldFogBrightness = nullptr;
 SunAngleFn g_baseSunAngle = nullptr;
 BiomeSkyColorFn g_biomeSkyColor = nullptr;
 std::atomic<void*> g_dimensionIdFn{nullptr};
@@ -147,6 +143,15 @@ int* dimensionIdAsOverworld(void* dimension, int* out)
     return result;
 }
 
+int* sunsetDimensionIdAsOverworld(void* dimension, int* out)
+{
+    int* const result = reinterpret_cast<DimensionIdFn>(vtableOf(dimension)[kDimensionIdSlot])(dimension, out);
+    if (out != nullptr && isNetherOrEnd(*out) && g_netherEnd.load(std::memory_order_relaxed)) {
+        *out = kTheEnd;
+    }
+    return result;
+}
+
 float timeOfDayAsOverworld(void* dimension, int time, float alpha)
 {
     applyWeather(dimension);
@@ -184,13 +189,20 @@ float* sunAngleAsOverworld(void* dimension, float* out, float alpha)
     return result;
 }
 
-float* fogBrightnessAsOverworld(void* dimension, float* out, const float* color, float brightness)
+bool skyDomeAllowedAsOverworld(void* dimension)
 {
     if (drawsAsOverworld(dimension)) {
-        return g_overworldFogBrightness(dimension, out, color, brightness);
+        return true;
     }
-    return reinterpret_cast<FogBrightnessFn>(vtableOf(dimension)[kFogBrightnessSlot])(dimension, out, color,
-                                                                                      brightness);
+    return reinterpret_cast<bool (*)(void*)>(vtableOf(dimension)[kSkyDomeSlot])(dimension);
+}
+
+float skyFadeAsOverworld(void* camera)
+{
+    if (drawsAsOverworld(*reinterpret_cast<void**>(static_cast<char*>(camera) + kCameraDimension))) {
+        return 1.0f;
+    }
+    return reinterpret_cast<float (*)(void*)>(vtableOf(camera)[kCameraSkyFadeSlot])(camera);
 }
 
 float* biomeSkyColorAsOverworld(float* out, const void* biome, float temperature)
@@ -341,14 +353,21 @@ void OverworldSky::onScansReady()
     std::byte* const stateSite = scanner.address(Target::SkyStateEndCheckCalls);
     std::byte* const skyColorSite = scanner.address(Target::SkyColorBiomeCall);
     std::byte* const fogBrightnessSite = scanner.address(Target::SkyFogBrightnessCall);
+    std::byte* const domeSite = scanner.address(Target::SkyDomeAllowedCall);
+    std::byte* const fadeSite = scanner.address(Target::SkyFadeCall);
+    std::byte* const sunsetSite = scanner.address(Target::SkySunsetEndCheckCall);
     std::byte* const renderSite = scanner.address(Target::NameTagStageCaller);
     std::byte* const fogDistanceSite = scanner.address(Target::FogColorDistanceClamp);
     g_baseTimeOfDay = reinterpret_cast<TimeOfDayFn>(scanner.address(Target::DimensionTimeOfDayBase));
-    g_overworldFogBrightness = reinterpret_cast<FogBrightnessFn>(scanner.address(Target::OverworldFogBrightness));
     g_baseSunAngle = reinterpret_cast<SunAngleFn>(scanner.address(Target::DimensionSunAngleBase));
-    if (g_baseSunAngle == nullptr || descriptionSite == nullptr || stateSite == nullptr || skyColorSite == nullptr || fogBrightnessSite == nullptr
-        || renderSite == nullptr || fogDistanceSite == nullptr || g_baseTimeOfDay == nullptr
-        || g_overworldFogBrightness == nullptr || scanner.address(Target::FogColorFetch) == nullptr) {
+    if (domeSite == nullptr || fadeSite == nullptr || sunsetSite == nullptr || g_baseSunAngle == nullptr || descriptionSite == nullptr || stateSite == nullptr || skyColorSite == nullptr || fogBrightnessSite == nullptr
+        || renderSite == nullptr || fogDistanceSite == nullptr || g_baseTimeOfDay == nullptr) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("OverworldSky.signature", L"OverworldSky: stopped because a required sky function or call site is unavailable.", "OverworldSky: stopped because a required sky function or call site is unavailable.");
+            }
+        } while (false);
         return;
     }
 
@@ -384,17 +403,23 @@ void OverworldSky::onScansReady()
         Calls calls = collectCalls(begin, end);
         if (calls.dimensionId.size() != function.dimensionId || calls.timeOfDay.size() != function.timeOfDay
             || calls.fogBrightness.size() != function.fogBrightness || calls.sunAngle.size() != function.sunAngle) {
-            log().warn(L"OverworldSky: {} has {} getDimensionId / {} getTimeOfDay / {} fog brightness / {} sun angle calls "
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("OverworldSky.notice464", std::format(L"OverworldSky: {} has {} getDimensionId / {} getTimeOfDay / {} fog brightness / {} sun angle calls "
                        L"(want {} / {} / {} / {})",
                        function.name, calls.dimensionId.size(), calls.timeOfDay.size(), calls.fogBrightness.size(),
                        calls.sunAngle.size(), function.dimensionId, function.timeOfDay, function.fogBrightness,
-                       function.sunAngle);
+                       function.sunAngle), "OverworldSky: the sky function has unexpected calls");
+                }
+            } while (false);
             fail(std::wstring(L"the calls in the ") + function.name + L" function did not match");
             return;
         }
-        all.dimensionId.insert(all.dimensionId.end(), calls.dimensionId.begin(), calls.dimensionId.end());
+        if (function.site != fogDistanceSite) {
+            all.dimensionId.insert(all.dimensionId.end(), calls.dimensionId.begin(), calls.dimensionId.end());
+        }
         all.timeOfDay.insert(all.timeOfDay.end(), calls.timeOfDay.begin(), calls.timeOfDay.end());
-        all.fogBrightness.insert(all.fogBrightness.end(), calls.fogBrightness.begin(), calls.fogBrightness.end());
         if (function.redirectSunAngle) {
             all.sunAngle.insert(all.sunAngle.end(), calls.sunAngle.begin(), calls.sunAngle.end());
         }
@@ -422,8 +447,13 @@ void OverworldSky::onScansReady()
         all.dimensionId.insert(all.dimensionId.end(), calls.dimensionId.begin(), calls.dimensionId.end());
     }
     if (helpers != kHelpers || helperTime != kHelperTime || helperDimensionId != kHelperDimensionId) {
-        log().warn(L"OverworldSky: {} helper functions with {} getTimeOfDay / {} getDimensionId calls (want {} / {} / {})",
-                   helpers, helperTime, helperDimensionId, kHelpers, kHelperTime, kHelperDimensionId);
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("OverworldSky.notice508", std::format(L"OverworldSky: {} helper functions with {} getTimeOfDay / {} getDimensionId calls (want {} / {} / {})",
+                   helpers, helperTime, helperDimensionId, kHelpers, kHelperTime, kHelperDimensionId), "OverworldSky: the sky helper functions have unexpected calls");
+            }
+        } while (false);
         fail(L"the helper functions of the sky did not match");
         return;
     }
@@ -442,12 +472,19 @@ void OverworldSky::onScansReady()
     all.dimensionId.push_back(descriptionSite + 21);
 
     const void* const cell = indirectCallCell(descriptionSite + 21);
-    for (const auto* list : {&all.dimensionId, &all.timeOfDay, &all.fogBrightness, &all.sunAngle}) {
+    for (const auto* list : {&all.dimensionId, &all.timeOfDay, &all.sunAngle}) {
         for (std::byte* call : *list) {
             if (call[0] != std::byte{0xFF} || call[1] != std::byte{0x15} || indirectCallCell(call) != cell) {
                 fail(L"a sky call is not the usual indirect call");
                 return;
             }
+        }
+    }
+
+    for (std::byte* call : {domeSite + 24, fadeSite + 13, sunsetSite + 30}) {
+        if (indirectCallCell(call) != cell) {
+            fail(L"a sky call is not the usual indirect call");
+            return;
         }
     }
 
@@ -458,9 +495,11 @@ void OverworldSky::onScansReady()
         }
     };
     redirect(all.dimensionId, reinterpret_cast<const void*>(&dimensionIdAsOverworld), "OverworldSky.dimension");
+    patches.push_back(makeIndirectCallPatch(sunsetSite + 30, reinterpret_cast<const void*>(&sunsetDimensionIdAsOverworld), "OverworldSky.dimension"));
     redirect(all.timeOfDay, reinterpret_cast<const void*>(&timeOfDayAsOverworld), "OverworldSky.timeOfDay");
     redirect(all.sunAngle, reinterpret_cast<const void*>(&sunAngleAsOverworld), "OverworldSky.timeOfDay");
-    redirect(all.fogBrightness, reinterpret_cast<const void*>(&fogBrightnessAsOverworld), "OverworldSky.fog");
+    patches.push_back(makeIndirectCallPatch(domeSite + 24, reinterpret_cast<const void*>(&skyDomeAllowedAsOverworld), "OverworldSky.dome"));
+    patches.push_back(makeIndirectCallPatch(fadeSite + 13, reinterpret_cast<const void*>(&skyFadeAsOverworld), "OverworldSky.fade"));
     void* biomeSkyColor = nullptr;
     patches.push_back(makeDirectCallPatch(skyColorSite + 25, reinterpret_cast<const void*>(&biomeSkyColorAsOverworld),
                                           &biomeSkyColor, "OverworldSky.skyColor"));
@@ -471,7 +510,21 @@ void OverworldSky::onScansReady()
     g_biomeSkyColor = reinterpret_cast<BiomeSkyColorFn>(biomeSkyColor);
     for (const Patch& patch : patches) {
         if (!patch.valid()) {
-            log().warn(L"OverworldSky: a call could not be redirected (disabled in hooks.json or no page near the game)");
+            if (writes::blocked("OverworldSky")) {
+                do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("OverworldSky.writeBlocked", L"OverworldSky: stopped because a required patch is disabled in hooks.json.", "OverworldSky: stopped because a required patch is disabled in hooks.json.");
+                    }
+                } while (false);
+                return;
+            }
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("OverworldSky.failure568", L"OverworldSky: a call could not be redirected (no executable page could be allocated near the game)", "OverworldSky: a call could not be redirected (no executable page could be allocated near the game)");
+                }
+            } while (false);
             return;
         }
     }
@@ -503,10 +556,15 @@ void OverworldSky::readWeatherFields()
     if (darken[43] != fields.dimension || fields.inDimension == 0 || fields.inDimension >= 0x10000
         || fields.oldRain + 4 != fields.rain || fields.oldLightning + 4 != fields.lightning
         || fields.rain >= fields.dimension || fields.lightning >= fields.dimension) {
-        log().warn(L"OverworldSky: weather fields did not match (dimension +{:#x}, weather +{:#x}/+{:#x}, "
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("OverworldSky.notice604", std::format(L"OverworldSky: weather fields did not match (dimension +{:#x}, weather +{:#x}/+{:#x}, "
                    L"rain +{:#x}/+{:#x}, lightning +{:#x}/+{:#x})",
                    fields.inDimension, fields.dimension, darken[43], fields.oldRain, fields.rain, fields.oldLightning,
-                   fields.lightning);
+                   fields.lightning), "OverworldSky: the weather fields did not match");
+            }
+        } while (false);
         notice::failOnce("OverworldSky.weather", L"OverworldSky: the weather fields did not match; Weather is off",
                          "OverworldSky Weather is off: the weather code did not match");
         return;
@@ -540,7 +598,7 @@ MenuItem OverworldSky::buildMenu()
     return item;
 }
 
-void OverworldSky::loadConfig(const nlohmann::json& section)
+void OverworldSky::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     g_netherEnd.store(Config::getBool(section, "netherEnd", true), std::memory_order_relaxed);
@@ -549,46 +607,12 @@ void OverworldSky::loadConfig(const nlohmann::json& section)
                     std::memory_order_relaxed);
 }
 
-void OverworldSky::saveConfig(nlohmann::json& section) const
+void OverworldSky::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["netherEnd"] = g_netherEnd.load(std::memory_order_relaxed);
     section["time"] = clampChoice(g_time.load(std::memory_order_relaxed), kTimeCount);
     section["weather"] = clampChoice(g_weather.load(std::memory_order_relaxed), kWeatherCount);
-}
-
-void OverworldSky::adjustFog(const void* settings, void* out) const
-{
-    if (!m_ready || !enabled() || settings == nullptr || out == nullptr || !g_netherEnd.load(std::memory_order_relaxed)
-        || !isNetherOrEnd(g_lastDimension.load(std::memory_order_relaxed))) {
-        return;
-    }
-    std::uint32_t kind = 0;
-    if (!memory::copyGuarded(static_cast<const unsigned char*>(settings) + 8, &kind, sizeof(kind))) return;
-    auto* const bytes = static_cast<unsigned char*>(out);
-    unsigned char present = 0;
-    if (kind != kFogKindAir || !memory::copyGuarded(bytes + 0x1c, &present, sizeof(present)) || present != 1) {
-        return;
-    }
-    memory::writeGuarded(bytes, kOverworldFogColor, sizeof(kOverworldFogColor));
-    memory::writeGuarded(bytes + 0x10, &kOverworldFogStart, sizeof(kOverworldFogStart));
-    memory::writeGuarded(bytes + 0x14, &kOverworldFogEnd, sizeof(kOverworldFogEnd));
-    memory::writeGuarded(bytes + 0x18, &kFogRenderDistance, sizeof(kFogRenderDistance));
-}
-
-void OverworldSky::adjustFogColor(const void* settings, void* out) const
-{
-    if (settings == nullptr || out == nullptr) return;
-    const bool active = m_ready && enabled() && g_netherEnd.load(std::memory_order_relaxed);
-    if (!active) return;
-    std::uint32_t kind = 0;
-    unsigned char present = 0;
-    if (!memory::copyGuarded(static_cast<const unsigned char*>(settings) + 8, &kind, sizeof(kind))
-        || !memory::copyGuarded(static_cast<const unsigned char*>(out) + 0xc, &present, sizeof(present))) return;
-    float rgb[3]{};
-    if (skyfog::overworldColor(active, g_lastDimension.load(std::memory_order_relaxed), kind, present == 1, rgb)) {
-        memory::writeGuarded(out, rgb, sizeof(rgb));
-    }
 }
 
 void OverworldSky::onEnabledChanged(bool enabled)

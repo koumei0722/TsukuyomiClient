@@ -1,5 +1,7 @@
+#include "core/Notice.h"
 #include "ContainerScreen.h"
 #include "BotNet.h"
+#include "BotScreen.h"
 #include "BotSignatures.h"
 #include "core/Logger.h"
 #include "game/GameData.h"
@@ -14,6 +16,7 @@
 namespace tsukuyomi::bot::containerscreen {
 namespace {
 constexpr std::uint8_t kChestType = 2;
+constexpr std::uint8_t kEnderChestType = 0x17;
 constexpr int kSlots = 54;
 constexpr std::uint8_t kNoWindow = 0xff;
 const char kScreenName[] = "chest.large_chest_screen";
@@ -44,6 +47,7 @@ struct Layout {
     void* nameAt = nullptr;
     void* customNameAt = nullptr;
     std::uint32_t refPosition = 0, refRuntime = 0, refWeak = 0, runtimeField = 0;
+    std::uint32_t refOwnerActor = 0, refOwnerPlayer = 0, refOwnerPosition = 0, refOwnerType = 0, enderField = 0;
 };
 Layout g;
 bool g_ready = false;
@@ -70,6 +74,10 @@ void* __fastcall countsGetDeleter(const Counts*, const void*) { return nullptr; 
 void* const kCountsVtable[] = {reinterpret_cast<void*>(&countsDestroy), reinterpret_cast<void*>(&countsDeleteThis),
                                reinterpret_cast<void*>(&countsGetDeleter)};
 Counts* g_owner = nullptr;
+void __fastcall enderCountsNothing(Counts*) {}
+void* const kEnderCountsVtable[] = {reinterpret_cast<void*>(&enderCountsNothing), reinterpret_cast<void*>(&enderCountsNothing),
+                                    reinterpret_cast<void*>(&countsGetDeleter)};
+Counts g_enderCounts{kEnderCountsVtable, 0x40000000, 0x40000000, nullptr};
 bool g_gone = false;
 int g_logs = 0;
 bool canLog() { return g_logs < 40 && ++g_logs; }
@@ -200,6 +208,29 @@ bool writeGameStringGuarded(void* out, const char* text, std::size_t size)
         return true;
     } __except (filter(GetExceptionCode())) { return false; }
 }
+bool fillEnderRefGuarded(std::byte* out, void* model)
+{
+    __try {
+        auto* const m = static_cast<std::byte*>(model);
+        if (m[g.refOwnerType] != static_cast<std::byte>(kEnderChestType) || *reinterpret_cast<const std::int64_t*>(m + g.refOwnerActor) != -1)
+            return false;
+        void* const player = *reinterpret_cast<void**>(m + g.refOwnerPlayer);
+        if (!player || !botscreen::holds(player)) return false;
+        void* const container = *reinterpret_cast<void**>(static_cast<std::byte*>(player) + g.enderField);
+        if (!container || *reinterpret_cast<const std::int64_t*>(out) == -1 || *reinterpret_cast<void**>(out + g.refWeak)
+            || *reinterpret_cast<void**>(out + g.refWeak + 8)
+            || *reinterpret_cast<const std::uint32_t*>(out + g.refRuntime)
+                != *reinterpret_cast<const std::uint32_t*>(static_cast<const std::byte*>(container) + g.runtimeField))
+            return false;
+        *reinterpret_cast<std::int64_t*>(out) = -1;
+        *reinterpret_cast<std::uint32_t*>(out + 8) = 0;
+        std::memcpy(out + g.refPosition, m + g.refOwnerPosition, sizeof g_position);
+        _InterlockedIncrement(&g_enderCounts.weaks);
+        *reinterpret_cast<void**>(out + g.refWeak) = container;
+        *reinterpret_cast<void**>(out + g.refWeak + 8) = &g_enderCounts;
+        return true;
+    } __except (filter(GetExceptionCode())) { return false; }
+}
 void fillWeakRefGuarded(std::byte* out, void* container, Counts* owner)
 {
     __try {
@@ -228,7 +259,7 @@ bool initialize()
     auto* const nameAt = net::site(Site::ContainerNameAt);
     auto* const customNameAt = net::site(Site::ContainerCustomNameAt);
     if (!at || !range || !openSite || !createSite || !simpleSite || !modelSite || !weakRef || !weakSite || !nameAt || !customNameAt) {
-        log().warn(L"Bot: the chest screen signatures are missing; inventory views are unavailable");
+        (notice::failOnce("ContainerScreen.nbD247", L"Bot: the chest screen signatures are missing; inventory views are unavailable", "Bot: the chest screen signatures are missing; inventory views are unavailable"), log().warn(L"Bot: the chest screen signatures are missing; inventory views are unavailable"));
         return false;
     }
     Layout l;
@@ -248,6 +279,16 @@ bool initialize()
     l.weakRef = weakRef; l.nameAt = nameAt; l.customNameAt = customNameAt;
     l.refPosition = static_cast<std::uint8_t>(weakSite[0x18]); l.runtimeField = field(weakSite, 0x24);
     l.refRuntime = static_cast<std::uint8_t>(weakSite[0x2a]); l.refWeak = static_cast<std::uint8_t>(weakSite[0x31]);
+    {
+        const auto* const w = static_cast<const std::byte*>(weakRef);
+        l.refOwnerActor = field(w, 0xf); l.refOwnerPlayer = field(w, 0x20); l.refOwnerPosition = field(weakSite, 0x11); l.enderField = field(at, 0x11);
+        std::byte code[0x180] = {};
+        if (memory::copyGuarded(w, code, sizeof code))
+            for (std::size_t i = 0; i + 7 <= sizeof code; ++i)
+                if (code[i] == std::byte{0x80} && code[i + 1] == std::byte{0xBF} && code[i + 6] == std::byte{kEnderChestType}) {
+                    l.refOwnerType = field(code + i, 2); break;
+                }
+    }
     DWORD64 imageBase = 0;
     const auto* entry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(weakSite), &imageBase, nullptr);
     const bool sameFunction = entry && reinterpret_cast<std::byte*>(imageBase + entry->BeginAddress) == weakRef;
@@ -265,16 +306,14 @@ bool initialize()
         || !inMainModule(l.modelVtable) || !plausibleOffset(l.clientField) || !plausibleOffset(l.stackSlot) || !plausibleOffset(l.factorySlot)
         || !plausibleOffset(l.openModelField) || !plausibleOffset(l.pushSlot) || !plausibleOffset(l.sizeField) || l.itemsField != l.sizeField + 8
         || !plausibleOffset(l.positionField) || !plausibleOffset(l.actorField) || !plausibleOffset(l.typeField) || !sameFunction
-        || l.refPosition + sizeof g_position > l.refRuntime || l.refRuntime >= l.refWeak || !plausibleOffset(l.runtimeField)) {
-        log().warn(L"Bot: cannot read the chest screen fields; inventory views are unavailable");
+        || l.refPosition + sizeof g_position > l.refRuntime || l.refRuntime >= l.refWeak || !plausibleOffset(l.runtimeField)
+        || !plausibleOffset(l.refOwnerActor) || !plausibleOffset(l.refOwnerPlayer) || !plausibleOffset(l.refOwnerPosition)
+        || !plausibleOffset(l.refOwnerType) || !plausibleOffset(l.enderField)) {
+        (notice::failOnce("ContainerScreen.nbD287", L"Bot: cannot read the chest screen fields; inventory views are unavailable", "Bot: cannot read the chest screen fields; inventory views are unavailable"), log().warn(L"Bot: cannot read the chest screen fields; inventory views are unavailable"));
         return false;
     }
     g = l;
     g_ready = true;
-    log().info(L"Bot: chest screen without blocks: client +{:#x}, stack slot +{:#x}, factory slot +{:#x}, push slot +{:#x}, "
-               L"container {:#x} items +{:#x} runtime id +{:#x}, model position +{:#x} type +{:#x} window +{:#x}, weak ref +{:#x}/+{:#x}/+{:#x}",
-               l.clientField, l.stackSlot, l.factorySlot, l.pushSlot, l.sizeField, l.itemsField, l.runtimeField, l.positionField, l.typeField,
-               l.idField, l.refPosition, l.refRuntime, l.refWeak);
     return true;
 }
 void* containerAtTarget() { return g.containerAt; }
@@ -294,6 +333,8 @@ void* onWeakRef(WeakRefFn original, void* model, void* out)
 {
     void* const result = original(model, out);
     if (g_active.load(std::memory_order_acquire) && out && g_container && g_owner) fillWeakRefGuarded(static_cast<std::byte*>(out), g_container, g_owner);
+    if (out && model && botscreen::anyBotPlayerScreen() && fillEnderRefGuarded(static_cast<std::byte*>(out), model) && canLog())
+        log().info(L"Bot: pointed a bot's ender chest screen at the bot's own ender chest");
     return result;
 }
 void* onNameAt(NameAtFn original, void* model, void* out, const void* position)
@@ -301,6 +342,8 @@ void* onNameAt(NameAtFn original, void* model, void* out, const void* position)
     if (g_active.load(std::memory_order_acquire) && out && position && samePosition(position)
         && writeGameStringGuarded(out, g_title.data(), g_title.size()))
         return out;
+    if (g_active.load(std::memory_order_acquire) && out && position && samePosition(position))
+        notice::failOnce("ContainerScreen.name", L"Bot: container name could not be written", "Bot container name could not be displayed");
     return original(model, out, position);
 }
 bool onCustomNameAt(CustomNameAtFn original, void* controller, const void* position)

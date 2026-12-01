@@ -100,7 +100,7 @@ MenuItem JavaUI::buildMenu()
     return item;
 }
 
-void JavaUI::loadConfig(const nlohmann::json& section)
+void JavaUI::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
 
@@ -109,19 +109,23 @@ void JavaUI::loadConfig(const nlohmann::json& section)
         const auto it = section.find(key);
         if (it != section.end() && it->is_object()) {
             part.module->loadConfig(*it);
+            if (part.module->configUnreadable()) rejectConfig(key.c_str());
+        } else if (it != section.end()) {
+            rejectConfig(key.c_str());
+            part.module->loadConfig(tsukuyomi::Json{{"enabled", false}});
         } else {
-            const nlohmann::json defaults = {{"enabled", true}};
+            const tsukuyomi::Json defaults = {{"enabled", true}};
             part.module->loadConfig(defaults);
         }
     }
 }
 
-void JavaUI::saveConfig(nlohmann::json& section) const
+void JavaUI::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     for (const Part& part : m_parts) {
-        nlohmann::json& sub = section[toUtf8(part.module->name())];
-        sub = nlohmann::json::object();
+        tsukuyomi::Json& sub = section[toUtf8(part.module->name())];
+        sub = tsukuyomi::Json::object();
         part.module->saveConfig(sub);
     }
 }

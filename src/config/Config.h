@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 #include <string>
 #include <string_view>
@@ -17,20 +17,21 @@ public:
     bool save();
     bool saveIfChanged();
 
-    nlohmann::json& section(std::string_view name);
+    tsukuyomi::Json& section(std::string_view name);
 
     void pruneUnclaimed();
-    static bool ensureBool(nlohmann::json& node, std::string_view key, bool fallback);
-    static void keepOnly(nlohmann::json& node, std::initializer_list<std::string_view> keys);
+    static bool ensureBool(tsukuyomi::Json& node, std::string_view key, bool fallback);
+    static void keepOnly(tsukuyomi::Json& node, std::initializer_list<std::string_view> keys);
 
-    static int getInt(const nlohmann::json& node, std::string_view key, int fallback);
-    static float getFloat(const nlohmann::json& node, std::string_view key, float fallback);
-    static bool getBool(const nlohmann::json& node, std::string_view key, bool fallback);
+    static void noteWrongType(std::string_view key);
+    static int getInt(const tsukuyomi::Json& node, std::string_view key, int fallback);
+    static float getFloat(const tsukuyomi::Json& node, std::string_view key, float fallback);
+    static bool getBool(const tsukuyomi::Json& node, std::string_view key, bool fallback);
 
 private:
     Config() = default;
 
-    nlohmann::json m_root = nlohmann::json::object();
+    tsukuyomi::Json m_root = tsukuyomi::Json::object();
     std::set<std::string, std::less<>> m_claimed;
     std::set<std::string, std::less<>> m_dropped;
     std::string m_written;

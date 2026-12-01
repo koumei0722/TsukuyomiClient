@@ -3,6 +3,7 @@
 #include "game/EasyPlaceLogic.h"
 #include "game/FlexibleLogic.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -20,6 +21,8 @@ private:
     void* m_player = nullptr;
     void* m_rotation = nullptr;
     flexible::Look m_saved;
+    void* m_head = nullptr;
+    float m_savedHead[2]{};
     bool m_ok = false;
 };
 class ScopedPosition {
@@ -44,11 +47,32 @@ struct Request {
     float click[3]{};
     flexible::Look look;
     std::function<bool()> stillValid;
+    std::function<void(bool attempted, bool placed)> done;
     const char* owner = "";
 };
 bool busy();
 bool lastSentLook(flexible::Look& out);
 std::uint64_t inputsSent();
+
+class InputStamp {
+public:
+    InputStamp() = default;
+    InputStamp(const InputStamp& other) { *this = other; }
+    InputStamp& operator=(const InputStamp& other)
+    {
+        m_input.store(other.m_input.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        m_ms.store(other.m_ms.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        return *this;
+    }
+    void mark();
+    void clear() { m_input.store(0, std::memory_order_relaxed); }
+    bool marked() const { return m_input.load(std::memory_order_relaxed) != 0; }
+    bool within(std::uint64_t inputs, unsigned long long capMs) const;
+    bool advanced(unsigned long long capMs) const;
+private:
+    std::atomic<std::uint64_t> m_input{0};
+    std::atomic<unsigned long long> m_ms{0};
+};
 bool readMotion(easyplace::Motion& out);
 std::wstring motionFailure();
 bool schedule(Request request);

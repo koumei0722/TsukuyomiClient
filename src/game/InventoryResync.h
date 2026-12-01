@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include "game/GameData.h"
 #include "game/StackIdentity.h"
 
 namespace tsukuyomi {
@@ -42,6 +43,7 @@ private:
 
     static constexpr unsigned long long kAnswerWaitMs = 3000;
     static constexpr unsigned long long kSettleMs = 100;
+    static constexpr std::uint64_t kSettleFrames = 1;
     static constexpr unsigned long long kOffhandGraceMs = 500;
     static constexpr int kMaxLogs = 40;
 
@@ -64,6 +66,7 @@ private:
     std::atomic<int> m_wantedBy{0};
 
     std::atomic<unsigned long long> m_sentAtMs{0};
+    std::atomic<std::uint64_t> m_sentAlive{0};
     unsigned m_sentSerial = 0;
     std::array<std::int32_t, kSlotCount> m_beforeNet{};
     std::array<inventoryresync::StackIdentity, kSlotCount> m_beforeIdentity{};
@@ -72,10 +75,12 @@ private:
     std::mutex m_arrivedLock;
     bool m_arrived = false;
     unsigned long long m_arrivedAtMs = 0;
+    GameData::Moment m_arrivedMoment{};
+    replywait::Mark m_arrivedMark{};
     Window m_arrivedSlots{};
     bool m_arrivedOffhandSeen = false;
     Entry m_arrivedOffhand{};
-    unsigned long long m_arrivedOffhandAtMs = 0;
+    GameData::Moment m_arrivedOffhandMoment{};
 
     std::atomic<int> m_logs{0};
 };

@@ -12,19 +12,15 @@ Bytes bytes(std::string_view value);
 void writeVarUInt32(std::string&, std::uint32_t);
 void writeVarUInt64(std::string&, std::uint64_t);
 void writeVarInt32(std::string&, std::int32_t);
-void writeVarInt64(std::string&, std::int64_t);
 bool writeString(std::string&, std::string_view);
 class Reader {
 public:
     explicit Reader(Bytes data) : data_(data) {}
     std::optional<std::uint32_t> varUInt32();
-    std::optional<std::uint64_t> varUInt64();
     std::optional<std::int32_t> varInt32();
-    std::optional<std::int64_t> varInt64();
     std::optional<std::uint8_t> byte();
     std::optional<bool> boolean();
     std::optional<std::string> string();
-    std::optional<std::uint64_t> fixed64();
     std::optional<float> float32();
     std::optional<std::uint64_t> fixedBytes(unsigned count);
     std::size_t remaining() const { return data_.size() - position_; }

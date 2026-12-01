@@ -2,7 +2,7 @@
 
 namespace tsukuyomi::bot::mpsd {
 namespace {
-using Json = nlohmann::json;
+using Json = tsukuyomi::Json;
 constexpr char kMinecraftScid[] = "4fc10100-5f7a-4470-899b-280835760c07";
 constexpr char kSessionDirectory[] = "https://sessiondirectory.xboxlive.com";
 constexpr int kNoncePolls = 45;
@@ -81,6 +81,13 @@ Result<std::optional<SessionRef>> findSession(IHttp& http, const std::string& au
     if (found.status != 200) return {std::nullopt, failure(found, "handles/query")};
     return {findByNetherNetId(Json::parse(found.body, nullptr, false), netherNetId), {}};
 }
+static Result<bool> leaveMember(IHttp& http, const std::string& authorization, const SessionRef& ref)
+{
+    const Json leaving{{"members", {{"me", nullptr}}}};
+    const auto left = http.send({"PUT", sessionUrl(ref), headers(authorization, true), leaving.dump()});
+    if (left.status != 200 && left.status != 201 && left.status != 204) return {std::nullopt, failure(left, "leaving the Xbox session")};
+    return {true, {}};
+}
 Result<std::string> joinAndGetNonce(IHttp& http, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId,
     const std::function<bool(std::chrono::milliseconds)>& wait, const ActiveMember* active)
 {
@@ -93,23 +100,25 @@ Result<std::string> joinAndGetNonce(IHttp& http, const std::string& authorizatio
         {"subscription", {{"id", active->subscription}, {"changeTypes", Json::array({"everything"})}}}}}};
     const auto joined = http.send({"PUT", sessionUrl(*ref), headers(authorization, true), join.dump()});
     if (joined.status != 200 && joined.status != 201) return {std::nullopt, failure(joined, "joining the Xbox session")};
+    const auto cancelJoin = [&](std::string error) -> Result<std::string> {
+        const auto left = leaveMember(http, authorization, *ref);
+        if (!left.value) error += "; " + left.error;
+        return {std::nullopt, std::move(error)};
+    };
     if (const auto nonce = nonceFor(Json::parse(joined.body, nullptr, false), xuid)) return {*nonce, {}};
     for (int i = 0; i < kNoncePolls; ++i) {
-        if (!wait(kNonceInterval)) return {std::nullopt, "cancelled"};
+        if (!wait(kNonceInterval)) return cancelJoin("cancelled");
         const auto read = http.send({"GET", sessionUrl(*ref), headers(authorization, false), {}});
-        if (read.status != 200) return {std::nullopt, failure(read, "reading the Xbox session")};
+        if (read.status != 200) return cancelJoin(failure(read, "reading the Xbox session"));
         if (const auto nonce = nonceFor(Json::parse(read.body, nullptr, false), xuid)) return {*nonce, {}};
     }
-    return {std::nullopt, "the host did not hand out a join nonce in 90 seconds"};
+    return cancelJoin("the host did not hand out a join nonce in 90 seconds");
 }
 Result<bool> leave(IHttp& http, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId)
 {
     const auto session = findSession(http, authorization, xuid, netherNetId);
     if (!session.value) return {std::nullopt, session.error};
     if (!*session.value) return {true, {}};
-    const Json leaving{{"members", {{"me", nullptr}}}};
-    const auto left = http.send({"PUT", sessionUrl(**session.value), headers(authorization, true), leaving.dump()});
-    if (left.status != 200 && left.status != 201 && left.status != 204) return {std::nullopt, failure(left, "leaving the Xbox session")};
-    return {true, {}};
+    return leaveMember(http, authorization, **session.value);
 }
 }

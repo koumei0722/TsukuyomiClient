@@ -1,3 +1,5 @@
+#include <format>
+#include "core/Notice.h"
 #include "modules/ArmorHUD.h"
 
 #include "config/Config.h"
@@ -132,16 +134,21 @@ ArmorHUD& ArmorHUD::instance()
 
 bool ArmorHUD::available() const
 {
-    return m_definitionRegistered;
+    return m_definitionRegistered && !m_readFailed.load();
 }
 
 void ArmorHUD::onScansReady()
 {
     if (!cui::bindingsAvailable() || !cui::floatBindingsAvailable() || cui::persistentBool(0) == nullptr) {
-        log().warn(L"ArmorHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ArmorHUD.notice167", std::format(L"ArmorHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
                    cui::bindingsAvailable() ? L"ready" : L"missing",
                    cui::floatBindingsAvailable() ? L"ready" : L"missing",
-                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing");
+                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "ArmorHUD: unavailable because UI bindings or value storage are missing.");
+            }
+        } while (false);
         return;
     }
     Scanner& scanner = Scanner::instance();
@@ -183,18 +190,25 @@ void ArmorHUD::onScansReady()
         }
     }
 
-    log().info(L"ArmorHUD: equipment component stride {:#x} armor field {:#x}, container items {:#x} stride {:#x}, "
-               L"durability {}, inventory +{:#x} (selected +{:#x} / container id +{:#x})",
-               m_equipStride, m_armorField, m_itemsOffset, m_stackStride,
-               m_maxDamageSlot != 0 && m_damageValue != nullptr ? L"ready" : L"missing", m_inventoryField,
-               m_selectedField, m_containerIdField);
+    log().info(L"ArmorHUD: durability {}", m_maxDamageSlot != 0 && m_damageValue != nullptr ? L"ready" : L"missing");
     if (m_inventoryField == 0) {
-        log().warn(L"ArmorHUD: the player inventory cannot be located; the main hand is not shown");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ArmorHUD.failure222", L"ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable", "ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable");
+            }
+        } while (false);
     }
     if (m_equipStride == 0 || m_itemsOffset == 0) {
-        log().warn(L"ArmorHUD: the armor container cannot be located; only the hands are shown");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ArmorHUD.failure226", L"ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable", "ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable");
+            }
+        } while (false);
     }
 
+    if (m_inventoryField == 0 || m_equipStride == 0 || m_itemsOffset == 0) return;
     publish();
     cui::addHudObserver(&ArmorHUD::onHudCreated);
     uiprobe::registerDefExtension("hud", "hud_content", "", ah::layoutJson());
@@ -204,7 +218,7 @@ void ArmorHUD::onScansReady()
 
 bool ArmorHUD::wanted() const
 {
-    return enabled() && !m_shuttingDown.load(std::memory_order_relaxed);
+    return enabled() && available() && !m_shuttingDown.load(std::memory_order_relaxed);
 }
 
 void ArmorHUD::publish()
@@ -237,6 +251,42 @@ void ArmorHUD::publish()
     }
 }
 
+bool ArmorHUD::hudShown() const
+{
+    if (!wanted() || !available()) return false;
+    for (int i = 0; i < ah::kItems; ++i) {
+        if (shown(i)) return true;
+    }
+    return false;
+}
+
+hudplace::Size ArmorHUD::hudSize() const
+{
+    const int form = ah::formOf(orientation(), textMode());
+    const ah::FormSize size = ah::formSize(form);
+    int hidden = 0;
+    for (int i = 0; i < ah::kItems; ++i) {
+        hidden += shown(i) ? 0 : 1;
+    }
+    const float removed = static_cast<float>(hidden * ah::itemStep(form));
+    const bool vertical = orientation() == ah::kVertical;
+    return {static_cast<float>(size.width) - (vertical ? 0.0f : removed),
+            static_cast<float>(size.height) - (vertical ? removed : 0.0f)};
+}
+
+hudplace::Placement ArmorHUD::hudPlacement() const
+{
+    return {anchor(), offsetX(), offsetY()};
+}
+
+void ArmorHUD::setHudPlacement(const hudplace::Placement& placement)
+{
+    m_anchor.store(ah::clampAnchor(placement.anchor), std::memory_order_relaxed);
+    m_offsetX.store(ah::clampOffset(placement.offsetX), std::memory_order_relaxed);
+    m_offsetY.store(ah::clampOffset(placement.offsetY), std::memory_order_relaxed);
+    publish();
+}
+
 void* ArmorHUD::hudManager()
 {
     return g_hudMc.load(std::memory_order_relaxed);
@@ -244,7 +294,7 @@ void* ArmorHUD::hudManager()
 
 const void* ArmorHUD::stackOf(int index) const
 {
-    if (index < 0 || index >= ah::kItems) {
+    if (m_readFailed.load() || index < 0 || index >= ah::kItems) {
         return nullptr;
     }
     void* const player = GameData::instance().player();
@@ -257,13 +307,25 @@ const void* ArmorHUD::stackOf(int index) const
         || !memory::copyGuarded(base + kMainhandOffset, &hands[1], sizeof(void*))
         || hands[0] == nullptr || hands[0] != hands[1]) {
         if (!g_handsMismatchLogged.exchange(true, std::memory_order_relaxed)) {
-            log().warn(L"ArmorHUD: cannot read the hands of the player; nothing is shown");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ArmorHUD.failure335", L"ArmorHUD: cannot read the hands of the player; nothing is shown", "ArmorHUD: cannot read the hands of the player; nothing is shown");
+                }
+            } while (false);
         }
         return nullptr;
     }
     void* const stackVtable = hands[0];
     if (index == ah::kMainhand) {
-        return selectedStack(base, stackVtable);
+        const void* stack = selectedStack(base, stackVtable);
+        if (!stack) { m_readFailed.store(true); do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("ArmorHUD.mainhand", L"ArmorHUD: stopped because the main-hand stack could not be read.", "ArmorHUD: stopped because the main-hand stack could not be read.");
+            }
+        } while (false); }
+        return stack;
     }
     if (index == ah::kOffhand) {
         return base + kOffhandOffset;
@@ -352,12 +414,41 @@ void ArmorHUD::onPlayerViewUpdate()
             }
         }
         if (container == nullptr && !g_armorMissingLogged.exchange(true, std::memory_order_relaxed)) {
-            log().warn(L"ArmorHUD: the player has no readable armor container; the armor slots stay empty");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ArmorHUD.failure434", L"ArmorHUD: the player has no readable armor container; ArmorHUD is stopped", "ArmorHUD: the player has no readable armor container; ArmorHUD is stopped");
+                }
+            } while (false);
         }
+    }
+    if (wanted() && memory::plausiblePointer(player) && container == nullptr) {
+        m_readFailed.store(true);
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("ArmorHUD.armor", L"ArmorHUD: stopped because the armor container could not be read.", "ArmorHUD: stopped because the armor container could not be read.");
+            }
+        } while (false);
+        publish(); return;
     }
     m_armorOwner.store(player, std::memory_order_release);
     m_armorContainer.store(container, std::memory_order_release);
 
+    if (wanted() && memory::plausiblePointer(player)) {
+        for (int i = 0; i < ah::kItems; ++i) {
+            if (stackOf(i) == nullptr) {
+                m_readFailed.store(true);
+                do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("ArmorHUD.equipment", L"ArmorHUD: stopped because an equipment stack could not be read.", "ArmorHUD: stopped because an equipment stack could not be read.");
+                    }
+                } while (false);
+                publish(); return;
+            }
+        }
+    }
     const int mode = textMode();
     const bool textForm = wanted() && mode != ah::kNoText && m_maxDamageSlot != 0 && m_damageValue != nullptr;
     for (int i = 0; i < ah::kItems; ++i) {
@@ -429,10 +520,20 @@ void ArmorHUD::onHudCreated(void* ctrl)
         if (ok == kWanted) {
             log().info(L"ArmorHUD: bound {} values to the HUD controller", ok);
         } else {
-            log().warn(L"ArmorHUD: bound only {} of {} values to the HUD controller", ok, kWanted);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ArmorHUD.failure518", std::format(L"ArmorHUD: bound only {} of {} values to the HUD controller", ok, kWanted), "ArmorHUD: some values could not be bound to the HUD controller");
+                }
+            } while (false);
         }
         if (mc == nullptr) {
-            log().warn(L"ArmorHUD: the HUD container manager is unknown; the items stay empty");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ArmorHUD.failure521", L"ArmorHUD: the HUD container manager is unknown; the items stay empty", "ArmorHUD: the HUD container manager is unknown; the items stay empty");
+                }
+            } while (false);
         }
     }
 }
@@ -470,30 +571,11 @@ MenuItem ArmorHUD::buildMenu()
             [this](int value) { m_text.store(ah::clampTextMode(value), std::memory_order_relaxed); }));
     }
     {
-        std::vector<std::wstring> anchors;
-        for (int i = 0; i < invhud::kAnchorCount; ++i) {
-            anchors.emplace_back(invhud::anchorLabel(i));
-        }
-        children.push_back(menu::choice(
-            L"Anchor", std::move(anchors), [this] { return anchor(); },
-            [this](int value) { m_anchor.store(ah::clampAnchor(value), std::memory_order_relaxed); }));
-    }
-    children.push_back(menu::number(
-        L"Offset X", [this] { return static_cast<float>(offsetX()); },
-        [this](float value) {
-            m_offsetX.store(ah::clampOffset(static_cast<int>(std::lround(value))), std::memory_order_relaxed);
-        },
-        true, static_cast<float>(ah::kOffsetMin), static_cast<float>(ah::kOffsetMax)));
-    children.push_back(menu::number(
-        L"Offset Y", [this] { return static_cast<float>(offsetY()); },
-        [this](float value) {
-            m_offsetY.store(ah::clampOffset(static_cast<int>(std::lround(value))), std::memory_order_relaxed);
-        },
-        true, static_cast<float>(ah::kOffsetMin), static_cast<float>(ah::kOffsetMax)));
-    {
-        MenuItem reset = menu::action(L"Reset offset", [this] {
-            m_offsetX.store(0, std::memory_order_relaxed);
-            m_offsetY.store(0, std::memory_order_relaxed);
+        MenuItem edit = menu::action(L"Edit position", [] { HUDEditor::instance().requestOpen(); });
+        edit.value = [] { return std::wstring(L"Open"); };
+        children.push_back(std::move(edit));
+        MenuItem reset = menu::action(L"Reset position", [this] {
+            setHudPlacement({ah::kDefaultAnchor, ah::kDefaultOffsetX, ah::kDefaultOffsetY});
         });
         reset.value = [] { return std::wstring(L"Reset"); };
         children.push_back(std::move(reset));
@@ -505,7 +587,7 @@ MenuItem ArmorHUD::buildMenu()
     return item;
 }
 
-void ArmorHUD::loadConfig(const nlohmann::json& section)
+void ArmorHUD::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_orientation.store(ah::clampOrientation(Config::getInt(section, "layout", ah::kDefaultOrientation)),
@@ -524,7 +606,7 @@ void ArmorHUD::loadConfig(const nlohmann::json& section)
     }
 }
 
-void ArmorHUD::saveConfig(nlohmann::json& section) const
+void ArmorHUD::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["layout"] = orientation();

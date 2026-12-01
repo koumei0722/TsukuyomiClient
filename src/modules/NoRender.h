@@ -20,8 +20,8 @@ public:
     void applyWriteBlock() override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
@@ -42,12 +42,6 @@ public:
     };
 
     static constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count);
-
-    bool fogSuppressed() const
-    {
-        return enabled() && m_off[static_cast<std::size_t>(Stage::Fog)].load(std::memory_order_relaxed)
-               && !m_stageBlocked[static_cast<std::size_t>(Stage::Fog)];
-    }
 
     bool particlesSuppressed() const
     {

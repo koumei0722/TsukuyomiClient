@@ -1,7 +1,7 @@
 #pragma once
 #include "Http.h"
 #include "XboxAuth.h"
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -11,8 +11,8 @@
 namespace tsukuyomi::bot::mpsd {
 struct SessionRef { std::string scid, templateName, name; };
 
-std::optional<SessionRef> findByNetherNetId(const nlohmann::json& handles, std::uint64_t netherNetId);
-std::optional<std::string> nonceFor(const nlohmann::json& session, const std::string& xuid);
+std::optional<SessionRef> findByNetherNetId(const tsukuyomi::Json& handles, std::uint64_t netherNetId);
+std::optional<std::string> nonceFor(const tsukuyomi::Json& session, const std::string& xuid);
 
 struct ActiveMember { std::string connection, subscription; };
 Result<std::string> joinAndGetNonce(IHttp&, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId,

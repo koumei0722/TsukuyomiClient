@@ -1,4 +1,6 @@
 #include "game/ExtendedEnchantLevel.h"
+#include <format>
+#include "core/Notice.h"
 
 #include "config/Config.h"
 #include "config/WriteSwitches.h"
@@ -173,7 +175,7 @@ bool resolveCall(Target target, std::size_t relOffset, std::size_t nextOffset, v
 
 void install()
 {
-    nlohmann::json& section = Config::instance().section(kSection);
+    tsukuyomi::Json& section = Config::instance().section(kSection);
     Config::keepOnly(section, {"enabled"});
     if (!Config::ensureBool(section, "enabled", true)) {
         log().info(L"ExtendedEnchantLevel: disabled in Tsukuyomi.json");
@@ -190,19 +192,28 @@ void install()
         || !resolveCall(Target::EnchantCanEnchantCheckSite, kCheckCallRel, kCheckCallNext, canEnchantAgain,
                         g_checkReturn)
         || canEnchantAgain != canEnchant) {
-        log().error(L"ExtendedEnchantLevel: the /enchant level checks were not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantLevelChecksWereNotFound", L"ExtendedEnchantLevel: the /enchant level checks were not found", "ExtendedEnchantLevel: the /enchant level checks were not found");
+        }
         return;
     }
     std::uint8_t shape[sizeof(kGroupTableShape)] = {};
     if (!memory::copyGuarded(static_cast<std::byte*>(canEnchant) + kGroupTableSite, shape, sizeof(shape))
         || std::memcmp(shape, kGroupTableShape, sizeof(shape)) != 0) {
-        log().error(L"ExtendedEnchantLevel: the enchantment group table was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
+        }
         return;
     }
     g_groupTable = static_cast<const std::uint64_t*>(
         memory::ripTarget(static_cast<std::byte*>(canEnchant), kGroupTableDisp));
     if (g_groupTable == nullptr || !memory::inGameModule(g_groupTable)) {
-        log().error(L"ExtendedEnchantLevel: the enchantment group table was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound2", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
+        }
         return;
     }
     constexpr const wchar_t* kNames[] = {L"EnchantCommandExecute", L"EnchantLevelRangeCheck", L"EnchantCanEnchant"};
@@ -219,7 +230,10 @@ void install()
                          reinterpret_cast<void**>(&g_rangeCheck), kNames[1])
         || !hooks.create(canEnchant, reinterpret_cast<void*>(&detourCanEnchant),
                          reinterpret_cast<void**>(&g_canEnchant), kNames[2])) {
-        log().error(L"ExtendedEnchantLevel: could not hook the /enchant level checks");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.couldNotHookTheEnchantLevelChecks", L"ExtendedEnchantLevel: could not hook the /enchant level checks", "ExtendedEnchantLevel: could not hook the /enchant level checks");
+        }
         return;
     }
     log().info(L"ExtendedEnchantLevel: /enchant accepts levels up to {}", kMaxLevel);

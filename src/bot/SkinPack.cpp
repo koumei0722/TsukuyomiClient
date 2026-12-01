@@ -13,7 +13,7 @@
 
 namespace tsukuyomi::bot::skin {
 namespace {
-using Json = nlohmann::json;
+using Json = tsukuyomi::Json;
 using Path = std::filesystem::path;
 std::string utf8(const Path& path)
 {
@@ -228,10 +228,10 @@ std::vector<PackInfo> scanPacks(const std::vector<Path>& roots)
     }
     return result;
 }
-bool skinDimensions(const Image& image)
+bool skinDimensions(std::uint32_t width, std::uint32_t height)
 {
-    return (image.width == 64 && (image.height == 32 || image.height == 64))
-        || (image.width == 128 && image.height == 128) || (image.width == 256 && image.height == 256);
+    return (width == 64 && (height == 32 || height == 64))
+        || (width == 128 && height == 128) || (width == 256 && height == 256);
 }
 Path texturePath(Path path)
 {
@@ -269,7 +269,14 @@ struct ComApartment {
     HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ~ComApartment() { if (SUCCEEDED(status)) CoUninitialize(); }
 };
-std::optional<Image> decodePng(const Path& file, std::string& error)
+bool dimensionsAllowed(std::uint32_t width, std::uint32_t height, bool body, std::string& error)
+{
+    if (body && !skinDimensions(width, height)) error = "Unsupported skin dimensions";
+    else if (!width || !height || std::uint64_t{width} * height > 4 * 1024 * 1024) error = "Image exceeds the supported dimensions";
+    else return true;
+    return false;
+}
+std::optional<Image> decodePng(const Path& file, std::string& error, bool body)
 {
     ComApartment apartment;
     if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE) { error = "Cannot initialize WIC"; return std::nullopt; }
@@ -281,8 +288,9 @@ std::optional<Image> decodePng(const Path& file, std::string& error)
     Image image;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))
         || FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))
-        || FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&image.width, &image.height))
-        || FAILED(factory->CreateFormatConverter(&converter))
+        || FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&image.width, &image.height))) { error = "Cannot decode PNG"; return std::nullopt; }
+    if (!dimensionsAllowed(image.width, image.height, body, error)) return std::nullopt;
+    if (FAILED(factory->CreateFormatConverter(&converter))
         || FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
         error = "Cannot decode PNG"; return std::nullopt;
     }
@@ -294,26 +302,25 @@ std::optional<Image> decodePng(const Path& file, std::string& error)
     }
     return image;
 }
-std::optional<Image> decodeTga(const Path& file, std::string& error)
+std::optional<Image> decodeTga(const Path& file, std::string& error, bool body)
 {
-    const auto input = readFile(file);
-    if (!input || input->size() < 18) { error = "Invalid TGA header"; return std::nullopt; }
-    const auto byte = [&](std::size_t at) { return static_cast<std::uint8_t>((*input)[at]); };
-    const auto width = std::uint32_t{byte(12)} | (std::uint32_t{byte(13)} << 8);
-    const auto height = std::uint32_t{byte(14)} | (std::uint32_t{byte(15)} << 8);
-    const auto type = byte(2), depth = byte(16), descriptor = byte(17);
-    if (byte(1) != 0 || (type != 2 && type != 10) || (depth != 24 && depth != 32) || (descriptor & 0xc0) || !width || !height) {
+    std::ifstream input(file, std::ios::binary);
+    std::array<std::uint8_t, 18> header{};
+    if (!input.read(reinterpret_cast<char*>(header.data()), header.size())) { error = "Invalid TGA header"; return std::nullopt; }
+    const auto width = std::uint32_t{header[12]} | (std::uint32_t{header[13]} << 8);
+    const auto height = std::uint32_t{header[14]} | (std::uint32_t{header[15]} << 8);
+    const auto type = header[2], depth = header[16], descriptor = header[17];
+    if (header[1] != 0 || (type != 2 && type != 10) || (depth != 24 && depth != 32) || (descriptor & 0xc0) || !width || !height) {
         error = "Unsupported TGA format"; return std::nullopt;
     }
-    std::size_t at = 18u + byte(0);
+    if (!dimensionsAllowed(width, height, body, error)) return std::nullopt;
+    input.ignore(header[0]);
     const auto pixels = static_cast<std::size_t>(width) * height, bytesPerPixel = static_cast<std::size_t>(depth / 8);
-    const auto minimum = type == 2 ? pixels * bytesPerPixel : ((pixels + 127) / 128) * (1 + bytesPerPixel);
-    if (at > input->size() || minimum > input->size() - at) { error = "Truncated TGA data"; return std::nullopt; }
     Image image{width, height, std::vector<std::uint8_t>(pixels * 4)};
     const auto pixel = [&]() {
-        if (bytesPerPixel > input->size() - at) throw InvalidJson{};
-        std::array<std::uint8_t, 4> rgba{byte(at + 2), byte(at + 1), byte(at), depth == 32 ? byte(at + 3) : std::uint8_t{255}};
-        at += bytesPerPixel;
+        std::array<std::uint8_t, 4> rgba{0, 0, 0, 255};
+        if (!input.read(reinterpret_cast<char*>(rgba.data()), bytesPerPixel)) throw InvalidJson{};
+        std::swap(rgba[0], rgba[2]);
         return rgba;
     };
     const auto store = [&](std::size_t index, const std::array<std::uint8_t, 4>& rgba) {
@@ -326,8 +333,8 @@ std::optional<Image> decodeTga(const Path& file, std::string& error)
             std::size_t run = 1;
             bool repeat = false;
             if (type == 10) {
-                if (at == input->size()) throw InvalidJson{};
-                const auto packet = byte(at++);
+                const int packet = input.get();
+                if (packet == std::char_traits<char>::eof()) throw InvalidJson{};
                 run = (packet & 127u) + 1u; repeat = (packet & 128u) != 0;
             }
             if (run > pixels - index) throw InvalidJson{};
@@ -404,13 +411,13 @@ std::optional<std::string> extractGeometry(std::string_view text, const std::str
       catch (const std::exception&) { error = "Invalid geometry JSON"; }
     return std::nullopt;
 }
-std::optional<Image> decodeImage(const Path& file, std::string& error)
+std::optional<Image> decodeImage(const Path& file, std::string& error, bool body)
 {
     error.clear();
     try {
         const auto extension = lower(utf8(file.extension()));
-        if (extension == ".png") return decodePng(file, error);
-        if (extension == ".tga") return decodeTga(file, error);
+        if (extension == ".png") return decodePng(file, error, body);
+        if (extension == ".tga") return decodeTga(file, error, body);
         error = "Unsupported image extension";
     } catch (const std::exception&) { error = "Cannot read image"; }
     return std::nullopt;
@@ -431,9 +438,8 @@ Loaded load(const std::string& spec, const std::vector<Path>& roots, const std::
                 file = roots.front() / file;
             }
             std::string error;
-            auto image = decodeImage(file, error);
+            auto image = decodeImage(file, error, true);
             if (!image) return {{}, {}, error};
-            if (!skinDimensions(*image)) return {{}, {}, "Unsupported skin dimensions"};
             Skin skin;
             skin.image = std::move(*image); skin.slim = slimFile;
             const std::string name = slimFile ? "geometry.humanoid.customSlim" : "geometry.humanoid.custom";
@@ -482,12 +488,16 @@ Loaded load(const std::string& spec, const std::vector<Path>& roots, const std::
         std::string error;
         const auto texture = stringField(entry, "texture");
         if (texture.empty()) return {{}, {}, "Skin texture is missing"};
-        auto image = decodeImage(texturePath(pack.pack.dir / fromUtf8(texture)), error);
+        auto image = decodeImage(texturePath(pack.pack.dir / fromUtf8(texture)), error, true);
         if (!image) return {{}, {}, error};
-        if (!skinDimensions(*image)) return {{}, {}, "Unsupported skin dimensions"};
         skin.image = std::move(*image);
         const auto cape = stringField(entry, "cape");
-        if (!cape.empty()) if (auto imageCape = decodeImage(texturePath(pack.pack.dir / fromUtf8(cape)), error)) skin.cape = std::move(*imageCape);
+        const auto capePath = texturePath(pack.pack.dir / fromUtf8(cape));
+        if (!cape.empty() && regular(capePath)) {
+            auto imageCape = decodeImage(capePath, error);
+            if (!imageCape) return {{}, {}, error};
+            skin.cape = std::move(*imageCape);
+        }
         const auto name = stringField(entry, "geometry");
         if (name.empty()) return {{}, {}, "Skin geometry name is missing"};
         std::optional<std::string> geometry;

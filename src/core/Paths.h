@@ -12,5 +12,6 @@ std::filesystem::path hooksFile();
 
 std::filesystem::path schematicsDir();
 std::filesystem::path replaysDir();
+std::filesystem::path terrainDir();
 
 }

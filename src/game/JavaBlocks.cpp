@@ -145,6 +145,7 @@ Converted toBedrock(std::string_view name, const std::vector<std::pair<std::stri
         const auto p = std::find_if(props.begin(), props.end(), [&](const Property& one) { return one.name == key; });
         if (p == props.end()) {
             ++out.droppedProperties;
+            out.droppedPropertyNames.push_back(std::string(name) + "[" + key + "=" + value + "]");
             continue;
         }
         int at = indexOf(*p, value);
@@ -152,6 +153,7 @@ Converted toBedrock(std::string_view name, const std::vector<std::pair<std::stri
             at = indexOf(*p, value == "true" ? "low" : "none");
         if (at < 0) {
             ++out.droppedProperties;
+            out.droppedPropertyNames.push_back(std::string(name) + "[" + key + "=" + value + "]");
             continue;
         }
         chosen[static_cast<std::size_t>(p - props.begin())] = at;

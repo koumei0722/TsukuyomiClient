@@ -4,19 +4,19 @@
 #include <charconv>
 #include <cctype>
 #include <cstdio>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::waypoints {
 namespace {
 constexpr PaletteEntry kPalette[]{
-    {"Black", "§0", 0x000000}, {"Dark Blue", "§1", 0x0000AA},
-    {"Dark Green", "§2", 0x00AA00}, {"Dark Aqua", "§3", 0x00AAAA},
-    {"Dark Red", "§4", 0xAA0000}, {"Dark Purple", "§5", 0xAA00AA},
-    {"Gold", "§6", 0xFFAA00}, {"Gray", "§7", 0xAAAAAA},
-    {"Dark Gray", "§8", 0x555555}, {"Blue", "§9", 0x5555FF},
-    {"Green", "§a", 0x55FF55}, {"Aqua", "§b", 0x55FFFF},
-    {"Red", "§c", 0xFF5555}, {"Light Purple", "§d", 0xFF55FF},
-    {"Yellow", "§e", 0xFFFF55}, {"White", "§f", 0xFFFFFF}
+    {"tsukuyomi.page.waypoints.black", "Black", "§0", 0x000000}, {"tsukuyomi.page.waypoints.darkBlue", "Dark Blue", "§1", 0x0000AA},
+    {"tsukuyomi.page.waypoints.darkGreen", "Dark Green", "§2", 0x00AA00}, {"tsukuyomi.page.waypoints.darkAqua", "Dark Aqua", "§3", 0x00AAAA},
+    {"tsukuyomi.page.waypoints.darkRed", "Dark Red", "§4", 0xAA0000}, {"tsukuyomi.page.waypoints.darkPurple", "Dark Purple", "§5", 0xAA00AA},
+    {"tsukuyomi.page.waypoints.gold", "Gold", "§6", 0xFFAA00}, {"tsukuyomi.page.waypoints.gray", "Gray", "§7", 0xAAAAAA},
+    {"tsukuyomi.page.waypoints.darkGray", "Dark Gray", "§8", 0x555555}, {"tsukuyomi.page.waypoints.blue", "Blue", "§9", 0x5555FF},
+    {"tsukuyomi.page.waypoints.green", "Green", "§a", 0x55FF55}, {"tsukuyomi.page.waypoints.aqua", "Aqua", "§b", 0x55FFFF},
+    {"tsukuyomi.page.waypoints.red", "Red", "§c", 0xFF5555}, {"tsukuyomi.page.waypoints.lightPurple", "Light Purple", "§d", 0xFF55FF},
+    {"tsukuyomi.page.waypoints.yellow", "Yellow", "§e", 0xFFFF55}, {"tsukuyomi.page.waypoints.white", "White", "§f", 0xFFFFFF}
 };
 std::string normalized(std::string_view text)
 {
@@ -55,26 +55,26 @@ std::string dimensionName(int minY, int maxYExclusive)
     if (minY == 0 && maxYExclusive == 256) return "the_end";
     return "h" + std::to_string(minY) + "_" + std::to_string(maxYExclusive);
 }
-nlohmann::json toJson(const std::vector<Waypoint>& list)
+tsukuyomi::Json toJson(const std::vector<Waypoint>& list)
 {
-    auto rows = nlohmann::json::array();
+    auto rows = tsukuyomi::Json::array();
     for (const auto& w : list) rows.push_back({{"name", w.name}, {"color", formatColor(w.rgb)}, {"x", w.x}, {"y", w.y}, {"z", w.z}, {"dimension", w.dimension}, {"visible", w.visible}});
     return {{"version", 1}, {"waypoints", std::move(rows)}};
 }
-bool fromJson(const nlohmann::json& json, std::vector<Waypoint>& out)
+bool fromJson(const tsukuyomi::Json& json, std::vector<Waypoint>& out)
 {
     if (!json.is_object() || !json.contains("version") || !json["version"].is_number_integer() || json["version"] != 1 ||
         !json.contains("waypoints") || !json["waypoints"].is_array()) return false;
     std::vector<Waypoint> list;
     for (const auto& row : json["waypoints"]) {
-        if (!row.is_object()) continue;
+        if (!row.is_object()) return false;
         bool valid = true;
         for (const char* key : {"name", "color", "dimension"}) if (!row.contains(key) || !row[key].is_string()) valid = false;
         for (const char* key : {"x", "y", "z"}) if (!row.contains(key) || !row[key].is_number_integer()) valid = false;
-        if (!row.contains("visible") || !row["visible"].is_boolean() || !valid) continue;
+        if (!row.contains("visible") || !row["visible"].is_boolean() || !valid) return false;
         Waypoint w;
-        if (!parseColor(row["color"].get<std::string>(), w.rgb)) continue;
-        if (!parseCoordinate(row["x"].dump(), w.x) || !parseCoordinate(row["y"].dump(), w.y) || !parseCoordinate(row["z"].dump(), w.z)) continue;
+        if (!parseColor(row["color"].get<std::string>(), w.rgb)) return false;
+        if (!parseCoordinate(row["x"].dump(), w.x) || !parseCoordinate(row["y"].dump(), w.y) || !parseCoordinate(row["z"].dump(), w.z)) return false;
         w.name = row["name"].get<std::string>(); w.dimension = row["dimension"].get<std::string>(); w.visible = row["visible"].get<bool>();
         list.push_back(std::move(w));
     }

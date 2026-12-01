@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "GameKey.h"
 #include "Base64.h"
 #include "BotNet.h"
@@ -92,17 +93,17 @@ bool destroyGuarded(void* peer)
 bool initialize()
 {
     auto* const site = net::site(Site::ClientHandshakeSecretSite);
-    if (!site) { log().warn(L"Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet"); return false; }
+    if (!site) { (notice::failOnce("GameKey.nbD105", L"Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet", "Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet"), log().warn(L"Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet")); return false; }
     std::int32_t ctorRel = 0, secretRel = 0, vtableRel = 0;
     if (!memory::copyGuarded(site + 0x2c, &ctorRel, sizeof ctorRel) || !memory::copyGuarded(site + 0x40, &secretRel, sizeof secretRel)
         || !memory::copyGuarded(site + 0x48, &vtableRel, sizeof vtableRel)) {
-        log().warn(L"Bot: cannot read the game's key exchange"); return false;
+        (notice::failOnce("GameKey.nbD109", L"Bot: cannot read the game's key exchange", "Bot: cannot read the game's key exchange"), log().warn(L"Bot: cannot read the game's key exchange")); return false;
     }
     void* const ctor = site + 0x30 + ctorRel;
     void* const secret = site + 0x44 + secretRel;
     const void* const vtable = site + 0x4c + vtableRel;
     if (!memory::inGameModule(ctor) || !memory::inGameModule(secret) || !memory::inGameModule(vtable)) {
-        log().warn(L"Bot: the game's key exchange points outside the game"); return false;
+        (notice::failOnce("GameKey.nbD115", L"Bot: the game's key exchange points outside the game", "Bot: the game's key exchange points outside the game"), log().warn(L"Bot: the game's key exchange points outside the game")); return false;
     }
     g_ctor = reinterpret_cast<CtorFn>(ctor);
     g_secret = reinterpret_cast<SecretFn>(secret);

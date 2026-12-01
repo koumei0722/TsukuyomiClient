@@ -19,8 +19,8 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
     void onScansReady() override;
 
     bool onBuildBlock(const void* blockPos, bool& handled);
@@ -33,7 +33,8 @@ private:
     int m_useButton = -1;
     std::atomic<bool> m_armed{true};
     std::mutex m_lock;
-    std::vector<std::array<std::int32_t, 3>> m_pending;
+    struct Pending { std::array<std::int32_t, 3> pos; std::uint64_t generation; };
+    std::vector<Pending> m_pending;
 };
 
 }

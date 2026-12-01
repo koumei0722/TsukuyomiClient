@@ -1,4 +1,6 @@
 #include "game/SchematicSections.h"
+#include <atomic>
+#include "core/Notice.h"
 
 #include "game/Rotation.h"
 #include "render/BoxMesher.h"
@@ -32,7 +34,12 @@ DiffKind diffKindOf(const void* real, const void* want, bool wantAir, const void
     }
     const void* const legacyReal = legacyOf(real);
     const void* const legacyWant = legacyOf(want);
-    if (legacyReal != nullptr && legacyReal == legacyWant) {
+    if (legacyReal == nullptr || legacyWant == nullptr) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("SchematicSections.legacy", L"SchematicSections: block legacy could not be read; comparison color omitted", "Schematic comparison: a block type could not be read");
+        return DiffKind::UnknownWant;
+    }
+    if (legacyReal == legacyWant) {
         return DiffKind::State;
     }
     return DiffKind::Wrong;
@@ -135,11 +142,11 @@ bool buildWantSection(const CellSet& cells, const SectionKey& key, WantSection& 
         if (at != CellSet::kNone && cells.cellAt(at, cell)) {
             found = true;
             out.want[slot] = cell.entry == kAirCell ? kWantAir
-                : (cell.entry < kWantOutside - 1u ? static_cast<std::uint16_t>(cell.entry + 1) : kWantUnresolved);
+                : (cell.entry < kWantOutside - 1u ? static_cast<std::uint32_t>(cell.entry + 1) : kWantUnresolved);
             if (out.want[slot] != kWantAir && out.want[slot] != kWantUnresolved) ++out.solid;
             if (cell.entry2 >= 0) {
                 out.want2[slot] = static_cast<std::uint32_t>(cell.entry2) < kWantOutside - 1u
-                    ? static_cast<std::uint16_t>(cell.entry2 + 1) : kWantUnresolved;
+                    ? static_cast<std::uint32_t>(cell.entry2) + 1 : kWantUnresolved;
                 out.anyWater = true;
             }
             continue;
@@ -167,8 +174,13 @@ void compareSection(const WantSection* want, const std::vector<const void*>& pal
         const auto kind = diffKindOf(block0, expected, tag == kWantAir, block1, known,
                                     want != nullptr && want->anyWater && want->want2[i] != 0, air, legacyOf);
         ++out.counts[static_cast<std::size_t>(kind)];
+        if (kind == DiffKind::Match && tag > kWantAir && tag < kWantOutside) {
+            ++out.matchAt[0][i >> 8];
+            ++out.matchAt[1][(i >> 4) & 15];
+            ++out.matchAt[2][i & 15];
+        }
         if (kind == DiffKind::Missing && tag > kWantAir && tag < kWantOutside) {
-            ++out.missingBuild[static_cast<std::uint16_t>(tag - 1)];
+            ++out.missingBuild[tag - 1];
         }
         out.color[i] = static_cast<std::uint8_t>(colorOfDiffKind(kind));
     }

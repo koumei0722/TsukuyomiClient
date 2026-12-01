@@ -1,3 +1,7 @@
+#include <atomic>
+#include "game/ModText.h"
+#include "core/Notice.h"
+#include "input/GamePointer.h"
 #include "modules/ItemScroller.h"
 
 #include "core/Logger.h"
@@ -20,7 +24,7 @@ namespace tsukuyomi {
 namespace {
 
 namespace cui = containerui;
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 
 enum BoolKind { kBVisible, kBSelected, kBFavVisible, kBFavShow, kBFavStar, kBFavGlobe };
 enum IntKind { kIItem, kIIng, kIRes, kIFavBuy, kIFavSell };
@@ -305,6 +309,11 @@ void ItemScroller::onScreenCreated(void* ctrl)
         ++tried;
         ok += r ? 1 : 0;
     };
+    for (const char* const name : {"button.container_take_half_place_one", "button.container_auto_place",
+                                   "button.container_take_all_place_all", "button.cursor_drop_one",
+                                   "button.cursor_drop_all", "button.container_reset_held"}) {
+        count(cui::onButtonReleased(ctrl, name, &onSlotButtonReleased, 0));
+    }
     count(cui::bindBool(ctrl, "#tk_is_rv_visible", &ItemScroller::viewBool, arg(kBVisible, 0)));
     count(cui::bindText(ctrl, "#tk_is_rv_page", &ItemScroller::viewText, arg(kTPage, 0)));
     for (int i = 0; i < kRecipesPerPage; ++i) {
@@ -357,6 +366,12 @@ void ItemScroller::onScreenCreated(void* ctrl)
     std::memset(&m_favView, 0, sizeof(m_favView));
     m_favPress = -1;
     m_viewHover = -1;
+    if (ok != tried) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) {
+            notice::failOnce("ItemScroller.viewBindings", L"ItemScroller: some recipe or favorite controls are unavailable because binding registration failed.", "ItemScroller: some recipe or favorite controls are unavailable because binding registration failed.");
+        }
+    }
     static int said = 0;
     if (said < 3 || ok != tried) {
         ++said;
@@ -416,7 +431,12 @@ void ItemScroller::viewText(std::uintptr_t a, char* out, std::size_t cap)
     const int i = static_cast<int>(a & 0xFF);
     switch (kind) {
     case kTPage:
-        copyText(out, cap, v.page);
+        if (v.page != 0) {
+            copyUtf8(out, cap, modtext::format("tsukuyomi.hud.itemScroller.page", "Page %s/%s",
+                                              {std::to_string(v.page), std::to_string(kRecipePages)}));
+        } else {
+            copyText(out, cap, "");
+        }
         break;
     case kTNum:
         copyText(out, cap, i < kRecipesPerPage ? v.number[i] : "");
@@ -446,8 +466,8 @@ void ItemScroller::viewButton(std::uintptr_t a)
     const int kind = static_cast<int>(a >> 8);
     const int i = static_cast<int>(a & 0xFF);
     if (kind == kBtnHover) {
+        self.m_viewHoverAtKnown = gamepointer::position(self.m_viewHoverAt);
         self.m_viewHover = i;
-        GetCursorPos(&self.m_viewHoverAt);
         return;
     }
     if (kind == kBtnFavLeft || kind == kBtnFavRight) {
@@ -470,6 +490,12 @@ int ItemScroller::idAuxOf(const Ingredient& ing)
     }
     const void* const item = blocks::itemByName(ing.name);
     const int value = (item != nullptr) ? cui::idAuxOfItem(item, ing.aux) : 0;
+    if (value == 0) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) {
+            notice::failOnce("ItemScroller.viewIcon", L"ItemScroller: a recipe icon is unavailable because the item or icon ID could not be resolved.", "ItemScroller: a recipe icon is unavailable because the item or icon ID could not be resolved.");
+        }
+    }
     m_idAuxCache.emplace(key, value);
 
     return value;
@@ -481,7 +507,9 @@ bool ItemScroller::viewHovered(int& entryIndex) const
         return false;
     }
     POINT now{};
-    GetCursorPos(&now);
+    if (!m_viewHoverAtKnown || !gamepointer::position(now)) {
+        return false;
+    }
     const int pitch = std::max(16, cui::slotPitchPixels());
     if (std::abs(now.x - m_viewHoverAt.x) > pitch || std::abs(now.y - m_viewHoverAt.y) > pitch) {
         return false;
@@ -514,8 +542,7 @@ void ItemScroller::updateRecipeView()
             const int shown = overRecipe ? first + hovered : selected;
             if (shown >= 0 && shown < kRecipeCount) shownRecipe = m_recipes[static_cast<size_t>(shown)];
         }
-        std::snprintf(next.page, sizeof(next.page), "Page %d/%d", first / kRecipesPerPage + 1,
-                      kRecipePages);
+        next.page = first / kRecipesPerPage + 1;
         for (int i = 0; i < kRecipesPerPage; ++i) {
             const Recipe& r = recipes[static_cast<size_t>(i)];
             std::snprintf(next.number[i], sizeof(next.number[i]), "%d", first + i + 1);

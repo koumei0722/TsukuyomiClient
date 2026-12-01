@@ -5,7 +5,7 @@
 namespace tsukuyomi::bot::guest {
 namespace {
 template<class SignData>
-std::optional<std::string> build(nlohmann::json login, nlohmann::json data, const SignData& sign)
+std::optional<std::string> build(tsukuyomi::Json login, tsukuyomi::Json data, const SignData& sign)
 {
     if (!login.is_object() || !data.is_object()) return std::nullopt;
     const auto token = login.find("Token");
@@ -23,18 +23,22 @@ std::optional<std::string> build(nlohmann::json login, nlohmann::json data, cons
     return std::string(request.begin(), request.end());
 }
 }
-std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign)
+std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign, std::uint8_t seat)
 {
-    if (!sign) return std::nullopt;
+    if (!sign || seat == 0) return std::nullopt;
     const auto parts = splitConnectionRequest(gameRequest);
     if (!parts) return std::nullopt;
-    auto login = nlohmann::json::parse(parts->first, nullptr, false);
+    auto login = tsukuyomi::Json::parse(parts->first, nullptr, false);
     const auto data = jwt::readPayload(parts->second);
     const auto header = jwt::readHeader(parts->second);
-    if (!data || !header || header->value("alg", nlohmann::json{}) != "ES384") return std::nullopt;
+    if (!data || !data->is_object() || !header || header->value("alg", tsukuyomi::Json{}) != "ES384") return std::nullopt;
+    auto claims = *data;
+    const auto hostSelfId = claims.find("SelfSignedId");
+    const std::string hostSelf = hostSelfId != claims.end() && hostSelfId->is_string() ? hostSelfId->get<std::string>() : std::string{};
+    claims["SelfSignedId"] = stableUuid("GuestSelfSignedId:" + hostSelf + ":" + std::to_string(seat));
     const auto publicKey = header->find("x5u");
     if (publicKey == header->end() || !publicKey->is_string() || publicKey->get_ref<const std::string&>().empty()) return std::nullopt;
-    auto built = build(std::move(login), *data, [&](const nlohmann::json& claims) {
+    auto built = build(std::move(login), std::move(claims), [&](const tsukuyomi::Json& claims) {
         const auto content = base64::encodeUrl(header->dump()) + '.' + base64::encodeUrl(claims.dump());
         const auto signature = sign(publicKey->get_ref<const std::string&>(), content);
         return signature && signature->size() == 96 ? content + '.' + base64::encodeUrl(*signature) : std::string{};
@@ -45,8 +49,8 @@ std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign)
 std::optional<Login> fromHost(const Host& host, const std::string& name)
 {
     if (!host.known()) return std::nullopt;
-    auto built = build(nlohmann::json{{"Token", host.token_}}, defaultClientData(name, {}, host.address_),
-        [&](const nlohmann::json& claims) { return clientDataJwt(*host.key_, claims); });
+    auto built = build(tsukuyomi::Json{{"Token", host.token_}}, defaultClientData(name, {}, host.address_),
+        [&](const tsukuyomi::Json& claims) { return clientDataJwt(*host.key_, claims); });
     if (!built) return std::nullopt;
     return Login(std::move(*built));
 }

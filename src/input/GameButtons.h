@@ -45,7 +45,7 @@ private:
     bool m_used = false;
     inline static thread_local ScopedKeymapRow* s_current = nullptr;
 };
-constexpr int kMaxSlots = 128;
+constexpr int kMaxSlots = 256;
 constexpr int kMaxWatchedButtons = 32;
 constexpr int kMaxInputRows = 32;
 constexpr int kMaxPadInputRows = 16;

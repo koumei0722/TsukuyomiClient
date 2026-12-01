@@ -1,3 +1,6 @@
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/FastBlockBreak.h"
 
 #include "core/Logger.h"
@@ -80,14 +83,24 @@ void FastBlockBreak::onScansReady()
         || playerRef == nullptr
         || !memory::isReadable(continueAt, 94) || !memory::isReadable(stopAt, 47)
         || !fastblockbreak::readOffsets({continueAt, 94}, {stopAt, 47}, offsets)) {
-        log().warn(L"FastBlockBreak: preparation failed (signatures or offsets)");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FastBlockBreak.failure85", L"FastBlockBreak: preparation failed (signatures or offsets)", "FastBlockBreak: preparation failed (signatures or offsets)");
+            }
+        } while (false);
         return;
     }
 
     m_localPlayerVtable = memory::ripTarget(playerRef, 3);
     if (m_localPlayerVtable == nullptr || !hooks::hasGameModeContinueDestroyBlock()
         || !hooks::hasGameModeDestroyBlock()) {
-        log().warn(L"FastBlockBreak: preparation failed (player vtable or hooks)");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FastBlockBreak.failure92", L"FastBlockBreak: preparation failed (player vtable or hooks)", "FastBlockBreak: preparation failed (player vtable or hooks)");
+            }
+        } while (false);
         return;
     }
 
@@ -96,13 +109,7 @@ void FastBlockBreak::onScansReady()
     m_ready.store(true, std::memory_order_release);
     m_active.store(enabled(), std::memory_order_release);
 
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    log().info(L"FastBlockBreak: ready continue RVA {:#x}, destroy RVA {:#x}, stop RVA {:#x}, start RVA {:#x}, "
-               L"kPlayerOff {:#x}, kUntilOff {:#x}",
-               reinterpret_cast<std::uintptr_t>(continueAt) - base,
-               reinterpret_cast<std::uintptr_t>(destroyAt) - base,
-               reinterpret_cast<std::uintptr_t>(stopAt) - base,
-               reinterpret_cast<std::uintptr_t>(startAt) - base, m_playerOff, m_untilOff);
+    log().info(L"FastBlockBreak: ready");
 }
 
 void FastBlockBreak::onEnabledChanged(bool enabled)

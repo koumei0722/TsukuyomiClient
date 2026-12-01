@@ -10,4 +10,12 @@ float scaleProjection(float tangent, float factor)
     }
     return tangent / factor;
 }
+
+float lookScale(float factor)
+{
+    if (!std::isfinite(factor) || factor < 1.0f) {
+        return 1.0f;
+    }
+    return 1.0f / factor;
+}
 }

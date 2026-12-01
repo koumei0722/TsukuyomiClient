@@ -1,3 +1,6 @@
+#include "core/DisplayText.h"
+#include "game/ModText.h"
+#include <format>
 #include "modules/FreeCamera.h"
 #include "input/GameButtons.h"
 
@@ -7,6 +10,7 @@
 #include "game/ClientChat.h"
 #include "game/DebugScreenText.h"
 #include "game/GameData.h"
+#include "game/SpectatorView.h"
 #include "game/UiProbe.h"
 #include "hooks/Detours.h"
 #include "input/Foreground.h"
@@ -28,6 +32,11 @@
 namespace tsukuyomi {
 
 namespace {
+
+bool wantsSpectatorView(const void*)
+{
+    return FreeCamera::instance().active();
+}
 
 int accessViolationFilter(unsigned long code)
 {
@@ -147,7 +156,13 @@ FreeCamera& FreeCamera::instance()
 
 bool FreeCamera::available() const
 {
-    return Scanner::instance().found(Target::CameraUpdate);
+    return m_keyInputFound.load(std::memory_order_acquire) && m_patchX.valid() && m_patchY.valid() && m_patchZ.valid()
+        && m_patchYaw.valid() && m_patchYawFollow.valid() && m_patchHead.valid()
+        && m_patchHeadAlt.valid() && m_patchHeadAltPair.valid() && m_patchHeadInput.valid()
+        && m_patchHeadInputPair.valid() && m_patchPerspective.valid()
+        && m_patchVehicleOrbit.valid() && m_patchVehicleLook.valid()
+        && m_patchVehicleOrbitLimit.valid() && m_patchVehicleOrbitClamp.valid()
+        && m_patchVehicleLookLimit.valid() && m_patchVehicleLookClamp.valid();
 }
 
 bool FreeCamera::held(MoveKey key) const
@@ -156,8 +171,7 @@ bool FreeCamera::held(MoveKey key) const
     if (index < 0 || index >= static_cast<int>(kMoveKeyCount)) return false;
     const bool watched = GameButtons::instance().buttonHeld(m_moveButtons[index]);
     if (key == MoveKey::Up || key == MoveKey::Down) {
-        const std::uint64_t seen = m_rawSeenMs[static_cast<size_t>(key)].load(std::memory_order_relaxed);
-        if (watched || (seen != 0 && GetTickCount64() - seen <= kRawHoldGraceMs)) {
+        if (watched || m_rawSeen[static_cast<size_t>(key)].within(kRawHoldGraceInputs, kRawHoldCapMs)) {
             return true;
         }
         return key == MoveKey::Down && GameButtons::instance().buttonHeld(m_dismountButton) && !held(MoveKey::Up);
@@ -177,9 +191,17 @@ void FreeCamera::onMoveInput(void* input)
     dropUpDownBitsGuarded(static_cast<std::byte*>(input));
 }
 
-void FreeCamera::onMoveIntent(void* out, void* input)
+void FreeCamera::onMoveIntent(void* out, void*)
 {
     if (out == nullptr || !active() || !input::isInGameplay()) {
+        return;
+    }
+    const unsigned long keyThread = m_keyThread.load(std::memory_order_acquire);
+    if (keyThread == 0 || GetCurrentThreadId() != keyThread) {
+        static std::atomic<bool> told{false};
+        if (keyThread != 0 && !told.exchange(true, std::memory_order_relaxed)) {
+            log().info(L"FreeCamera: ignored a movement intent from another thread (the integrated server's players)");
+        }
         return;
     }
     float took[2]{};
@@ -191,7 +213,7 @@ void FreeCamera::onMoveIntent(void* out, void* input)
         && (took[0] != 0.0f || took[1] != 0.0f)) {
         m_intentStrafe.store(took[0], std::memory_order_release);
         m_intentForward.store(took[1], std::memory_order_release);
-        m_intentAt.store(GetTickCount64(), std::memory_order_release);
+        m_intentAt.mark();
     }
 
 }
@@ -231,6 +253,7 @@ bool takeInputGatherGuarded(std::byte* out, std::uint32_t* bits, float* move)
 
 void FreeCamera::onInputGatherBefore(void* out)
 {
+    m_keyThread.store(GetCurrentThreadId(), std::memory_order_release);
     if (out == nullptr || !active() || !input::isInGameplay()) {
         return;
     }
@@ -238,12 +261,11 @@ void FreeCamera::onInputGatherBefore(void* out)
     if (!takeRawUpDownGuarded(static_cast<std::byte*>(out), &bits)) {
         return;
     }
-    const std::uint64_t now = GetTickCount64();
     if ((bits & kRawJumpBit) != 0) {
-        m_rawSeenMs[static_cast<size_t>(MoveKey::Up)].store(now, std::memory_order_relaxed);
+        m_rawSeen[static_cast<size_t>(MoveKey::Up)].mark();
     }
     if ((bits & kRawSneakBit) != 0) {
-        m_rawSeenMs[static_cast<size_t>(MoveKey::Down)].store(now, std::memory_order_relaxed);
+        m_rawSeen[static_cast<size_t>(MoveKey::Down)].mark();
     }
 }
 
@@ -262,14 +284,13 @@ void FreeCamera::onInputGather(void* out, void* src)
         && (move[0] != 0.0f || move[1] != 0.0f)) {
         m_intentStrafe.store(move[0], std::memory_order_release);
         m_intentForward.store(move[1], std::memory_order_release);
-        m_intentAt.store(GetTickCount64(), std::memory_order_release);
+        m_intentAt.mark();
     }
 }
 
 bool FreeCamera::intentFresh() const
 {
-    const unsigned long long at = m_intentAt.load(std::memory_order_acquire);
-    return at != 0 && (GetTickCount64() - at) <= kIntentFreshMs;
+    return m_intentAt.within(kIntentFreshInputs, kIntentCapMs);
 }
 
 float FreeCamera::cameraYaw(const float* q)
@@ -286,6 +307,7 @@ bool FreeCamera::directionHeld() const
 
 void FreeCamera::onScansReady()
 {
+    spectatorview::prepare();
     const char* names[kMoveKeyCount] = {
         gamebuttonlogic::button::up, gamebuttonlogic::button::down,
         gamebuttonlogic::button::left, gamebuttonlogic::button::right,
@@ -299,7 +321,12 @@ void FreeCamera::onScansReady()
     m_wheelRightButton = GameButtons::instance().watchButton(gamebuttonlogic::button::inventoryRight);
     const auto skipIfMovss = [](std::byte* at, size_t size, const char* name, const wchar_t* what) {
         if (at == nullptr || movssStoreLength(at) != size) {
-            log().warn(L"FreeCamera: {} is not a {}-byte movss; leaving it alone", what, size);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.notice453", std::format(L"FreeCamera: {} is not a {}-byte movss; leaving it alone", what, size), "FreeCamera: a camera limit instruction has an unexpected size; leaving it alone");
+                }
+            } while (false);
             return Patch{};
         }
         return makeSkipPatch(at, size, name);
@@ -318,7 +345,12 @@ void FreeCamera::onScansReady()
                                 && ((l[3] >> 3) & 7) == ((s[3] >> 3) & 7) && l[4] == s[4] && (l[3] & 7) != 4
                                 && (s[3] & 7) != 4;
             if (!shaped) {
-                log().warn(L"FreeCamera: {} is not a movss load/store pair; leaving it alone", what);
+                do {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) {
+                        notice::failOnce("FreeCamera.failure471", std::format(L"FreeCamera: {} is not a movss load/store pair; leaving it alone", what), "FreeCamera: a camera limit is not read and written as expected; leaving it alone");
+                    }
+                } while (false);
                 return Patch{};
             }
             const auto modrm = static_cast<std::byte>((l[3] & 0xF8) | (s[3] & 7));
@@ -337,7 +369,12 @@ void FreeCamera::onScansReady()
             }
         }
         if (m_ctxOffset < 0) {
-            log().warn(L"FreeCamera: the camera context was not found; FreeLook is unavailable");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure492", L"FreeCamera: the camera context was not found; FreeLook is unavailable", "FreeCamera: the camera context was not found; FreeLook is unavailable");
+                }
+            } while (false);
         }
     }
 
@@ -348,13 +385,23 @@ void FreeCamera::onScansReady()
             && std::memcmp(rot + kWriteYaw, kBodyStore, sizeof(kBodyStore)) == 0) {
             m_patchYaw = makeSkipPatch(rot + kWriteYaw, kWriteYawSize, "FreeCamera.BodyRotation");
         } else {
-            log().warn(L"FreeCamera: the body pitch/yaw write is not the expected movsd; leaving it alone");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure506", L"FreeCamera: the body pitch/yaw write is not the expected movsd; leaving it alone", "FreeCamera: the body pitch/yaw write is not the expected movsd; leaving it alone");
+                }
+            } while (false);
         }
         m_patchYawFollow = skipIfMovss(rot + kWriteYawFollow, kWriteYawFollowSize, "FreeCamera.BodyRotation",
                                        L"the body yaw-follow write");
     } else {
-        log().warn(L"FreeCamera: the player rotation site was not found; "
-                   L"the body will turn with the camera");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FreeCamera.notice520", L"FreeCamera: the player rotation site was not found; "
+                   L"the body will turn with the camera", "FreeCamera: the player rotation site was not found; the body will turn with the camera");
+            }
+        } while (false);
     }
 
     const auto nopIfMovss = [&](std::byte* at, size_t size, const wchar_t* what) {
@@ -368,15 +415,25 @@ void FreeCamera::onScansReady()
             && std::memcmp(head + kWriteHeadPacked, kHeadStore, sizeof(kHeadStore)) == 0) {
             m_patchHead = makeSkipPatch(head + kWriteHeadPacked, kWriteHeadPackedSize, "FreeCamera.HeadRotation");
         } else {
-            log().warn(L"FreeCamera: the head write is not the expected movlps; leaving it alone");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure531", L"FreeCamera: the head write is not the expected movlps; leaving it alone", "FreeCamera: the head write is not the expected movlps; leaving it alone");
+                }
+            } while (false);
         }
         m_patchHeadAlt = nopIfMovss(head + kWriteHeadAlt, kWriteHeadAltSize,
                                     L"the other head write");
         m_patchHeadAltPair = nopIfMovss(head + kWriteHeadAltPair, kWriteHeadAltPairSize,
                                         L"the other head write (second half)");
     } else {
-        log().warn(L"FreeCamera: the player head rotation site was not found; "
-                   L"the face will turn with the camera");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FreeCamera.notice548", L"FreeCamera: the player head rotation site was not found; "
+                   L"the face will turn with the camera", "FreeCamera: the player head rotation site was not found; the face will turn with the camera");
+            }
+        } while (false);
     }
     if (std::byte* const head = Scanner::instance().address(Target::PlayerHeadRotationInput);
         head != nullptr) {
@@ -384,20 +441,35 @@ void FreeCamera::onScansReady()
         m_patchHeadInputPair = nopIfMovss(head + kWriteHeadPair, kWriteHeadInputPairSize,
                                           L"the input head write (second half)");
     } else {
-        log().warn(L"FreeCamera: the other player head rotation site was not found; "
-                   L"the face will turn with the camera");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FreeCamera.notice557", L"FreeCamera: the other player head rotation site was not found; "
+                   L"the face will turn with the camera", "FreeCamera: the other player head rotation site was not found; the face will turn with the camera");
+            }
+        } while (false);
     }
 
     const auto vehicleStore = [&]<size_t N>(Target target, ptrdiff_t offset, const unsigned char (&expected)[N],
                                   const wchar_t* what) -> Patch {
         std::byte* const base = Scanner::instance().address(target);
         if (base == nullptr) {
-            log().warn(L"FreeCamera: {} was not found; the camera stays limited around the vehicle", what);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure558", std::format(L"FreeCamera: {} was not found; the camera stays limited around the vehicle", what), "FreeCamera: a camera limit was not found; the camera stays limited around the vehicle");
+                }
+            } while (false);
             return Patch{};
         }
         std::byte* const at = base + offset;
         if (!memory::isReadable(at, N) || std::memcmp(at, expected, N) != 0) {
-            log().warn(L"FreeCamera: {} is not the expected movss; leaving it alone", what);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure563", std::format(L"FreeCamera: {} is not the expected movss; leaving it alone", what), "FreeCamera: a camera limit instruction is not the expected one; leaving it alone");
+                }
+            } while (false);
             return Patch{};
         }
         return skipIfMovss(at, N, "FreeCamera.VehicleLook", what);
@@ -419,7 +491,12 @@ void FreeCamera::onScansReady()
         std::byte* const maxss = base + clampAt;
         if (!memory::isReadable(compare, sizeof(kCompare)) || std::memcmp(compare, kCompare, sizeof(kCompare)) != 0
             || !memory::isReadable(maxss, sizeof(clamp)) || std::memcmp(maxss, clamp, sizeof(clamp)) != 0) {
-            log().warn(L"FreeCamera: the limit of {} is not the expected cmpltss / maxss; leaving it alone", what);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.failure587", std::format(L"FreeCamera: the limit of {} is not the expected cmpltss / maxss; leaving it alone", what), "FreeCamera: a camera limit comparison is not the expected one; leaving it alone");
+                }
+            } while (false);
             return false;
         }
         limitOut = makeAtomicPatch(compare + 4, {std::byte{0x00}}, "FreeCamera.VehicleLook");
@@ -436,7 +513,12 @@ void FreeCamera::onScansReady()
         m_patchVehicleOrbitClamp = Patch{};
         m_patchVehicleLookLimit = Patch{};
         m_patchVehicleLookClamp = Patch{};
-        log().warn(L"FreeCamera: Free look in vehicles works only while the camera is detached");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FreeCamera.failure604", L"FreeCamera: Free look in vehicles works only while the camera is detached", "FreeCamera: Free look in vehicles works only while the camera is detached");
+            }
+        } while (false);
     }
 
     if (std::byte* const view = Scanner::instance().address(Target::ViewPerspective);
@@ -444,12 +526,22 @@ void FreeCamera::onScansReady()
         static constexpr std::byte kStub[] = {std::byte{0x6A}, kThirdPersonBack, std::byte{0x58}, std::byte{0xC3}};
         m_patchPerspective = makeStubPatch(view, kStub, "FreeCamera.ThirdPerson");
         if (!m_patchPerspective.valid()) {
-            log().warn(L"FreeCamera: the third-person stub was not placed (no room around the view perspective getter, "
-                       L"or turned off in hooks.json); the view will stay in first person");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("FreeCamera.notice628", L"FreeCamera: the third-person stub was not placed (no room around the view perspective getter, "
+                       L"or turned off in hooks.json); the view will stay in first person", "FreeCamera: the third-person stub was not placed (no room around the view perspective getter, or turned off in hooks.json); the view will stay in first person");
+                }
+            } while (false);
         }
     } else {
-        log().warn(L"FreeCamera: the view perspective getter was not found; "
-                   L"the view will stay in first person");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("FreeCamera.notice632", L"FreeCamera: the view perspective getter was not found; "
+                   L"the view will stay in first person", "FreeCamera: the view perspective getter was not found; the view will stay in first person");
+            }
+        } while (false);
     }
 }
 
@@ -494,7 +586,7 @@ MenuItem FreeCamera::buildMenu()
     return item;
 }
 
-void FreeCamera::loadConfig(const nlohmann::json& section)
+void FreeCamera::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
 
@@ -525,7 +617,7 @@ void FreeCamera::loadConfig(const nlohmann::json& section)
     m_vehicleLook.store(Config::getBool(section, "vehicleLook", true), std::memory_order_relaxed);
 }
 
-void FreeCamera::saveConfig(nlohmann::json& section) const
+void FreeCamera::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["cameraKeys"] = m_cameraKey.combo();
@@ -545,6 +637,7 @@ void FreeCamera::onEnabledChanged(bool enabled)
 
 void FreeCamera::onUpdate()
 {
+    if (!available()) { setActive(false); return; }
     const bool pressed = m_cameraKey.triggered();
     if (pressed && enabled() && input::isInGameplay() && m_look.load(std::memory_order_acquire) == kLookIdle) {
         setActive(!active());
@@ -624,9 +717,6 @@ void FreeCamera::updateLook()
     switch (m_look.load(std::memory_order_acquire)) {
     case kLookIdle:
         if (want) {
-            if (!GameData::instance().hasLivePlayer()) {
-                GameData::instance().findPlayerFromClient(hooks::gameClientInstance());
-            }
             m_hasFrozenView = false;
             m_lookRestored.store(false, std::memory_order_release);
             m_lookSnapped.store(false, std::memory_order_release);
@@ -641,7 +731,7 @@ void FreeCamera::updateLook()
                 m_patchPerspective.restore();
                 m_lookPerspective = false;
             }
-            m_lookReleasedAt = GetTickCount64();
+            m_lookReleasedAt = GameData::instance().now();
             m_look.store(kLookReleasing, std::memory_order_release);
         } else if (!m_lookPerspective && m_lookSnapped.load(std::memory_order_acquire)) {
             m_patchPerspective.apply();
@@ -650,12 +740,17 @@ void FreeCamera::updateLook()
         break;
     case kLookReleasing: {
         const bool restored = m_lookRestored.load(std::memory_order_acquire);
-        if (restored || GetTickCount64() - m_lookReleasedAt >= kLookRestoreTimeoutMs) {
+        if (restored || GameData::instance().elapsed(m_lookReleasedAt, kLookRestoreTimeoutFrames, kLookRestoreTimeoutMs)) {
             if (!restored) {
                 static std::atomic<int> warned{0};
                 if (warned.fetch_add(1, std::memory_order_relaxed) < 3) {
-                    log().warn(L"FreeLook: the original camera did not come back in time; released without "
-                               L"turning the camera back");
+                    do {
+                        static std::atomic_bool nbTold{false};
+                        if (!nbTold.exchange(true)) {
+                            notice::failOnce("FreeCamera.notice870", L"FreeLook: the original camera did not come back in time; released without "
+                               L"turning the camera back", "FreeLook: the original camera did not come back in time; released without turning the camera back");
+                        }
+                    } while (false);
                 }
             }
             if (!active()) {
@@ -691,13 +786,13 @@ void FreeCamera::takeLookSnapshot(void* frame)
                        snap.registry, snap.id, snap.hasDirect ? L"yes" : L"no", snap.hasOrbit ? L"yes" : L"no");
         }
     }
-    m_lookSnapped.store(true, std::memory_order_release);
+    m_lookSnapped.store(m_lookSnapValid, std::memory_order_release);
 }
 
 bool FreeCamera::restoreLookSnapshot(void* frame)
 {
     if (!m_lookSnapValid) {
-        return true;
+        return false;
     }
     std::uintptr_t registry = 0;
     std::uint32_t id = 0;
@@ -705,7 +800,6 @@ bool FreeCamera::restoreLookSnapshot(void* frame)
         || id != m_lookSnap.id) {
         return false;
     }
-    m_lookSnapValid = false;
     bool wroteDirect = false;
     bool wroteOrbit = false;
     std::uintptr_t at = 0;
@@ -721,7 +815,9 @@ bool FreeCamera::restoreLookSnapshot(void* frame)
         log().info(L"FreeLook: turned the camera back (camera {:#x}:{:#x}; direct look {}, orbit {})", registry, id,
                    wroteDirect ? L"yes" : L"no", wroteOrbit ? L"yes" : L"no");
     }
-    return true;
+    const bool restored = (!m_lookSnap.hasOrbit || wroteOrbit) && (!m_lookSnap.hasDirect || wroteDirect);
+    if (restored) m_lookSnapValid = false;
+    return restored;
 }
 
 void FreeCamera::setActive(bool value)
@@ -729,24 +825,31 @@ void FreeCamera::setActive(bool value)
     if (active() == value) {
         return;
     }
-    if (value && !enabled()) {
+    if (value && (!enabled() || !available())) {
         return;
     }
     if (value) {
-        if (!GameData::instance().hasLivePlayer()) {
-            GameData::instance().findPlayerFromClient(hooks::gameClientInstance());
-        }
         m_synced = false;
         m_shownValid.store(false, std::memory_order_release);
         m_hasFrozenView = false;
-        m_active.store(true, std::memory_order_release);
-        log().info(L"FreeCamera: camera detached");
 
         Patch* const patches[] = {&m_patchX, &m_patchY, &m_patchZ, &m_patchYaw, &m_patchYawFollow,
                                   &m_patchHead, &m_patchHeadAlt, &m_patchHeadAltPair,
                                   &m_patchHeadInput, &m_patchHeadInputPair, &m_patchPerspective};
-        Patch::setAll(patches, true);
+        if (!Patch::setAll(patches, true)) {
+            Patch::setAll(patches, false);
+            notice::failOnce("FreeCamera.apply", L"FreeCamera: camera patches failed", "FreeCamera could not be enabled");
+            return;
+        }
+        m_active.store(true, std::memory_order_release);
+        log().info(L"FreeCamera: camera detached");
         syncVehicleLook();
+        if (!spectatorview::acquire(spectatorview::User::FreeCamera, &wantsSpectatorView)) {
+            static std::atomic<bool> told{false};
+            if (!told.exchange(true, std::memory_order_relaxed)) {
+                log().warn(L"FreeCamera: could not switch the terrain to the spectator view (caves behind rock stay hidden)");
+            }
+        }
 
     } else {
         m_active.store(false, std::memory_order_release);
@@ -757,6 +860,7 @@ void FreeCamera::setActive(bool value)
                                   &m_patchHeadInput, &m_patchHeadInputPair, &m_patchPerspective};
         Patch::setAll(patches, false);
         syncVehicleLook();
+        spectatorview::release(spectatorview::User::FreeCamera);
 
     }
 }
@@ -791,6 +895,7 @@ void FreeCamera::onCameraWrite(void* cameraBase, void* frame)
         const int look = m_look.load(std::memory_order_acquire);
         if (look == kLookHolding && m_lookSnapWanted.exchange(false, std::memory_order_acq_rel)) {
             takeLookSnapshot(frame);
+            if (!m_lookSnapValid) m_lookSnapWanted.store(true, std::memory_order_release);
         } else if (look == kLookReleasing && !m_lookRestored.load(std::memory_order_acquire)
                    && restoreLookSnapshot(frame)) {
             m_lookRestored.store(true, std::memory_order_release);
@@ -884,19 +989,38 @@ void FreeCamera::onPlayerViewUpdate()
         }
         return;
     }
-    char text[128];
-    if (showSpeed) {
-        std::snprintf(text, sizeof(text), "Speed: %.5g", m_speed.load(std::memory_order_relaxed));
-    } else {
-        const dbgtext::Facing facing = dbgtext::facingOf(m_shownYaw.load(std::memory_order_relaxed));
-        std::snprintf(text, sizeof(text), "XYZ: %.2f / %.2f / %.2f  Facing: %s (Towards %s)",
-                      m_shownX.load(std::memory_order_relaxed), m_shownY.load(std::memory_order_relaxed),
-                      m_shownZ.load(std::memory_order_relaxed), dbgtext::facingName(facing),
-                      dbgtext::facingTowards(facing));
-    }
     const unsigned long long now = GetTickCount64();
     const unsigned long long since = now - m_lastBarAt;
-    if (since < kBarMinIntervalMs || (m_lastBar == text && since < kBarRefreshMs)) {
+    if (since < kBarMinIntervalMs) return;
+    std::string text;
+    if (showSpeed) {
+        char speed[32];
+        std::snprintf(speed, sizeof(speed), "%.5g", m_speed.load(std::memory_order_relaxed));
+        text = modtext::format("tsukuyomi.actionbar.freeCamera.speed", "Speed: %s", {speed});
+    } else {
+        const dbgtext::Facing facing = dbgtext::facingOf(m_shownYaw.load(std::memory_order_relaxed));
+        const auto number = [](float value) {
+            char out[64];
+            std::snprintf(out, sizeof(out), "%.2f", value);
+            return std::string(out);
+        };
+        constexpr struct {
+            displaytext::Literal name;
+            displaytext::Literal axis;
+        } directions[]{
+            {{"tsukuyomi.actionbar.freeCamera.south", "south"}, {"tsukuyomi.actionbar.freeCamera.positiveZ", "positive Z"}},
+            {{"tsukuyomi.actionbar.freeCamera.west", "west"}, {"tsukuyomi.actionbar.freeCamera.negativeX", "negative X"}},
+            {{"tsukuyomi.actionbar.freeCamera.north", "north"}, {"tsukuyomi.actionbar.freeCamera.negativeZ", "negative Z"}},
+            {{"tsukuyomi.actionbar.freeCamera.east", "east"}, {"tsukuyomi.actionbar.freeCamera.positiveX", "positive X"}},
+        };
+        const auto& direction = directions[static_cast<int>(facing) & 3];
+        text = modtext::format("tsukuyomi.actionbar.freeCamera.position", "XYZ: %s / %s / %s  Facing: %s (Towards %s)",
+            {number(m_shownX.load(std::memory_order_relaxed)), number(m_shownY.load(std::memory_order_relaxed)),
+             number(m_shownZ.load(std::memory_order_relaxed)),
+             modtext::text(direction.name.key, direction.name.english),
+             modtext::text(direction.axis.key, direction.axis.english)});
+    }
+    if (m_lastBar == text && since < kBarRefreshMs) {
         return;
     }
     if (clientchat::showActionBar(text)) {

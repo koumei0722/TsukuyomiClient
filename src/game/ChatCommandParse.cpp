@@ -70,12 +70,12 @@ std::string normalizeItem(std::string_view text)
     return name;
 }
 
-std::vector<std::string> listLines(const std::vector<std::string>& names, std::size_t maxLines)
+std::vector<std::string> listLines(const std::vector<std::string>& names, bool includeHeading)
 {
     if (names.empty()) return {"No items are excluded"};
     std::vector<std::string> lines;
-    for (std::size_t i = 0; i < names.size() && lines.size() < maxLines; i += 8) {
-        std::string line = i == 0 ? "HandRestock exclusions (" + std::to_string(names.size()) + "): " : "";
+    for (std::size_t i = 0; i < names.size(); i += 8) {
+        std::string line = i == 0 && includeHeading ? "HandRestock exclusions (" + std::to_string(names.size()) + "): " : "";
         for (std::size_t j = i; j < std::min(i + 8, names.size()); ++j) {
             if (j != i) line += ", ";
             line += names[j];
@@ -83,5 +83,35 @@ std::vector<std::string> listLines(const std::vector<std::string>& names, std::s
         lines.push_back(std::move(line));
     }
     return lines;
+}
+
+namespace {
+void appendJsonString(std::string& out, std::string_view text)
+{
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (byte < 0x20) {
+            static constexpr char kHex[] = "0123456789abcdef";
+            out += "\\u00";
+            out += kHex[byte >> 4];
+            out += kHex[byte & 0xF];
+        } else {
+            out += c;
+        }
+    }
+}
+}
+
+std::string rawTextJson(std::string_view text)
+{
+    std::string out = R"({"rawtext":[{"text":")";
+    appendJsonString(out, text);
+    out += R"("}]})";
+    return out;
 }
 }

@@ -5,9 +5,11 @@
 
 namespace tsukuyomi::chunkmem {
 inline constexpr std::ptrdiff_t kChunkSourceOriginX = 0x140, kChunkSourceOriginZ = 0x148, kChunkSourceWidth = 0x158;
+inline constexpr int kMaxGridWidth = 512;
 inline constexpr std::ptrdiff_t kLevelChunkPosition = 0x78, kLevelChunkMinY = 0x64, kLevelChunkMaxY = 0x70;
 inline constexpr std::ptrdiff_t kSubChunkSkyLight = 0x08, kSubChunkBlockLight = 0x10;
 inline constexpr std::ptrdiff_t kLevelChunkBiomesBegin = 0x3e0, kLevelChunkBiomesEnd = 0x3e8, kBiomeName = 0x198;
+inline constexpr std::ptrdiff_t kBiomeNetworkId = 0x168;
 inline constexpr std::ptrdiff_t kLevelChunkSubChunks = 0x1c8, kSubChunkBytes = 0x68, kSubChunkStorage = 0x20;
 struct ChunkRef { int cx, cz; void* chunk; };
 struct ChunkShape { int minY, maxY; std::uint8_t* table; int subCount; void* biomeBegin; int biomeCount; };
@@ -26,5 +28,6 @@ bool copyLight(const std::uint8_t* array, std::uint8_t out[2048]);
 const void* biomeAt(void* chunk, int x, int y, int z);
 bool readBiomes(void* chunk, int section, const void* out[64]);
 bool biomeName(const void* biome, char* out, std::size_t cap);
-std::int32_t readDayTime(void* region);
+bool biomeNetworkId(const void* biome, std::uint16_t& out);
+bool readDayTime(void* region, std::int32_t& out);
 }

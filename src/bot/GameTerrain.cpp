@@ -1,3 +1,4 @@
+#include "NetworkLayout.h"
 #include "GameTerrain.h"
 #include "BotNet.h"
 #include "GamePacket.h"
@@ -45,7 +46,7 @@ std::byte* g_consume = nullptr;
 std::byte* g_finish = nullptr;
 std::atomic<bool> g_ready{false};
 
-constexpr std::size_t kHandlerAlloc = 0x500, kDepsSize = 0x290;
+constexpr std::size_t kDepsSize = 0x290;
 constexpr std::size_t kHandlerClientInstance = 0x58, kTickSlot = 4;
 constexpr std::size_t kGetLocalPlayerSlot = 0xf0 / 8;
 constexpr std::size_t kPlayerSize = 0x1200, kPlayerDimension = 0x1f0, kPlayerDimensionControl = 0x1f8, kPlayerLevel = 0x200,
@@ -152,7 +153,8 @@ bool buildSessionGuarded(Build* b)
         b->out[0] = b->out[1] = nullptr;
         b->stage = 2;
         void* const keyAt = g_entityKey(static_cast<std::byte*>(b->realPlayer) + 8);
-        const std::uint64_t key = keyAt ? *static_cast<std::uint64_t*>(keyAt) : 0;
+        if (!keyAt) return false;
+        const std::uint64_t key = *static_cast<std::uint64_t*>(keyAt);
         void* const tracker = g_s.player + g_trackerOffset;
         g_trackerInit(tracker, g_s.source, &key);
         if (!at<void*>(tracker, kTrackerView)) return false;
@@ -209,7 +211,7 @@ bool moveGuarded(const std::int32_t* center, std::uint32_t radius)
         return true;
     } __except (memoryException(GetExceptionCode())) { return false; }
 }
-void teardownSessionGuarded()
+bool teardownSessionGuarded()
 {
     __try {
         if (g_s.tracker) {
@@ -227,7 +229,8 @@ void teardownSessionGuarded()
             at<void*>(g_s.player, kPlayerDimensionControl) = nullptr;
             releaseWeak(control);
         }
-    } __except (memoryException(GetExceptionCode())) {}
+        return true;
+    } __except (memoryException(GetExceptionCode())) { return false; }
 }
 bool tickGuarded()
 {
@@ -270,6 +273,7 @@ bool statusGuarded(std::int32_t cx, std::int32_t cz, std::int32_t radius, std::i
                         if (state == 2) ++out->waiting;
                         else if (state > 2 && state < 7) ++out->loading;
                         else if (state == 7) ++out->loaded;
+                        else ++out->unknown;
                     }
                     if (known && at<std::uint8_t>(got[0], kChunkState) >= 11) ++out->finished;
                 }
@@ -382,16 +386,14 @@ bool initialize()
         && memory::inGameModule(g_handlerVtable) && static_cast<void* const*>(g_handlerVtable)[kTickSlot] == reinterpret_cast<void*>(g_tick);
     if (!ok) {
         const bool tickSlot = g_handlerVtable && memory::inGameModule(g_handlerVtable) && static_cast<void* const*>(g_handlerVtable)[kTickSlot] == reinterpret_cast<void*>(g_tick);
-        log().warn(L"Bot: the game's terrain functions for far bots are unavailable (fields {} vtable {} tick {} level {} tracker {}/{}/{} jobs {}/{}/{} tick slot {}); "
+        (notice::failOnce("GameTerrain.nbD441", L"Bot: the game's terrain functions for far bots are unavailable; walking along a path works only near you in your dimension", "Bot: the game's terrain functions for far bots are unavailable; walking along a path works only near you in your dimension"), log().warn(L"Bot: the game's terrain functions for far bots are unavailable (fields {} vtable {} tick {} level {} tracker {}/{}/{} jobs {}/{}/{} tick slot {}); "
                    L"walking along a path works only near you in your dimension",
             fields, g_handlerVtable != nullptr, g_tick != nullptr, g_levelDimension != nullptr, g_trackerInit != nullptr, g_trackerMove != nullptr, g_entityKey != nullptr,
-            g_enqueue != nullptr, g_consume != nullptr, g_finish != nullptr, tickSlot);
+            g_enqueue != nullptr, g_consume != nullptr, g_finish != nullptr, tickSlot));
         return false;
     }
     g_ready.store(true, std::memory_order_release);
-    const auto* const base = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
-    log().info(L"Bot: the terrain proxy for far bots is ready (handler RVA {:#x}, tracker +{:#x}, registry +{:#x}, provider +{:#x})",
-        static_cast<std::uintptr_t>(ctor - base), g_trackerOffset, g_registryOffset, g_providerOffset);
+    log().info(L"Bot: the terrain proxy for far bots is ready");
     return true;
 }
 bool available() { return g_ready.load(std::memory_order_acquire); }
@@ -442,17 +444,29 @@ void onConsume(ConsumeFn original, void* list)
     for (auto* e = buffer; swap.end && e < swap.end; e += kEntrySize) left.push_back({at<void*>(e, 0x10), at<void*>(e, 0x18)});
     g_side.insert(g_side.begin(), left.begin(), left.end());
 }
+static bool swapProvider(void* owner, void*& saved)
+{
+    __try {
+        saved = at<void*>(owner, g_providerOffset);
+        at<void*>(owner, g_providerOffset) = g_provider;
+        return true;
+    } __except (memoryException(GetExceptionCode())) { return false; }
+}
 void* onFinish(FinishFn original, void* task, void* a, void* b, void* c)
 {
     if (g_divert.load(std::memory_order_acquire)) {
         void* owner = nullptr;
         std::int32_t dimension = -1;
         if (finishJobGuarded(task, &owner, &dimension) && dimension == g_s.dimension) {
-            void* const saved = at<void*>(owner, g_providerOffset);
-            at<void*>(owner, g_providerOffset) = g_provider;
-            void* const result = original(task, a, b, c);
-            at<void*>(owner, g_providerOffset) = saved;
-            return result;
+            void* saved = nullptr;
+            if (swapProvider(owner, saved)) {
+                __try { return original(task, a, b, c); }
+                __finally { at<void*>(owner, g_providerOffset) = saved; }
+            }
+            g_divert.store(false, std::memory_order_release);
+            g_active.store(false, std::memory_order_release);
+            notice::failOnce("BotTerrain.provider", L"Bot: cannot borrow the terrain provider", "Bot: cannot borrow the terrain provider");
+            return nullptr;
         }
     }
     return original(task, a, b, c);
@@ -469,7 +483,10 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
         if (!moveGuarded(center, kRadius)) { end(true); error = "moving the terrain window faulted"; return false; }
         return true;
     }
-    if (g_active.load(std::memory_order_acquire)) end(true);
+    if (g_s.owner) {
+        end(true);
+        if (!available()) { error = "terrain cleanup failed"; return false; }
+    }
     auto* const system = static_cast<std::byte*>(net::networkSystem());
     void* box = nullptr;
     void* handler = nullptr;
@@ -479,10 +496,10 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
         error = "the game's chunk receiver was not found"; return false;
     }
     void* const player = GameData::instance().player();
-    const auto serial = GameData::instance().playerSerial();
+    const auto serial = net::playerWorld();
     const void* const playerVtable = GameData::instance().playerVtable();
     void* level = nullptr;
-    if (!player || !memory::copyGuarded(player, &vtable, 8) || (playerVtable && vtable != playerVtable)
+    if (!player || !memory::copyGuarded(player, &vtable, 8) || (!playerVtable || vtable != playerVtable)
         || !memory::copyGuarded(static_cast<std::byte*>(player) + kPlayerLevel, &level, 8) || !level) {
         error = "the main player is not available"; return false;
     }
@@ -496,18 +513,26 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
         g_s = {};
         g_s.realHandler = handler; g_s.realPlayer = player; g_s.playerSerial = serial; g_s.level = level;
         g_s.player = static_cast<std::byte*>(_aligned_malloc(kPlayerSize, 16));
-        g_s.handler = static_cast<std::byte*>(_aligned_malloc(kHandlerAlloc, 16));
+        g_s.handler = static_cast<std::byte*>(_aligned_malloc(networklayout::kHandlerSize, 16));
         g_s.clientInstance = static_cast<std::byte*>(_aligned_malloc(0x40, 16));
         if (!g_s.player || !g_s.handler || !g_s.clientInstance) { freeSession(); error = "out of memory"; return false; }
-        std::memset(g_s.player, 0, kPlayerSize); std::memset(g_s.handler, 0, kHandlerAlloc); std::memset(g_s.clientInstance, 0, 0x40);
+        std::memset(g_s.player, 0, kPlayerSize); std::memset(g_s.handler, 0, networklayout::kHandlerSize); std::memset(g_s.clientInstance, 0, 0x40);
         memory::copyGuarded(player, g_s.player, 8);
         at<void*>(g_s.player, kPlayerLevel) = level;
         memory::copyGuarded(static_cast<std::byte*>(player) + kPlayerConnection, g_s.player + kPlayerConnection, 8);
         at<void*>(g_s.player, kPlayerPosition) = g_s.position;
         at<void*>(g_s.player, kPlayerRotation) = g_s.rotation;
         void** const realVtable = static_cast<void**>(vtable);
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&proxyPlayer), &self);
+        const auto inSelf = [self](const void* p) {
+            HMODULE owner = nullptr;
+            return self && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                              static_cast<LPCWSTR>(p), &owner) && owner == self;
+        };
         std::size_t slots = 0;
-        for (void* slot = nullptr; slots < 2048 && memory::copyGuarded(realVtable + slots, &slot, 8) && memory::inGameModule(slot); ++slots) {}
+        for (void* slot = nullptr; slots < 2048 && memory::copyGuarded(realVtable + slots, &slot, 8) && (memory::inGameModule(slot) || inSelf(slot)); ++slots) {}
         if (slots <= kGetLocalPlayerSlot) { freeSession(); error = "the game's client instance vtable is unexpected"; return false; }
         g_s.thunks = static_cast<std::byte*>(VirtualAlloc(nullptr, slots * 32, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         g_s.clientVtable = static_cast<void**>(_aligned_malloc(slots * 8, 16));
@@ -539,7 +564,10 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
     Build build{handler, player, dimension, center, kRadius, {}, 0};
     if (!buildSessionGuarded(&build)) {
         if (build.out[1]) releaseWeak(build.out[1]);
-        teardownSessionGuarded();
+        if (!teardownSessionGuarded()) {
+            g_ready.store(false, std::memory_order_release);
+            notice::failOnce("GameTerrain.teardown", L"Bot: terrain cleanup failed", "Bot: terrain cleanup failed");
+        }
         g_s.owner = nullptr; g_s.dimension = -1; g_s.dimensionObject = g_s.source = nullptr;
         error = std::format("preparing the bot's terrain faulted (stage {})", build.stage);
         notice::failOnce("BotTerrainBuild", std::wstring(L"Bot: ") + std::wstring(error.begin(), error.end()), "Bot: " + error);
@@ -588,9 +616,14 @@ bool handPacket(protocol::Bytes whole)
 void pump()
 {
     if (!active()) return;
-    if (GameData::instance().player() != g_s.realPlayer || GameData::instance().playerSerial() != g_s.playerSerial) { end(false); return; }
+    if (GameData::instance().player() != g_s.realPlayer || net::playerWorld() != g_s.playerSerial) { end(false); return; }
     const auto mine = gamepath::playerDimension();
-    g_divert.store(mine && *mine != g_s.dimension, std::memory_order_release);
+    if (!mine) {
+        end(true);
+        notice::failOnce("GameTerrain.dimension", L"Bot: main dimension is unreadable; terrain proxy stopped", "Bot terrain proxy stopped: dimension is unknown");
+        return;
+    }
+    g_divert.store(*mine != g_s.dimension, std::memory_order_release);
     if (!tickGuarded()) {
         g_divert.store(false, std::memory_order_release);
         g_active.store(false, std::memory_order_release);
@@ -612,9 +645,17 @@ std::optional<World> world()
     return World{g_s.level, g_s.dimensionObject, g_s.source};
 }
 
+bool dimensionRef(void** object, void** control)
+{
+    if (!active() || !g_s.player) return false;
+    *object = at<void*>(g_s.player, kPlayerDimension);
+    *control = at<void*>(g_s.player, kPlayerDimensionControl);
+    return *object && *control;
+}
+
 void end(bool worldAlive)
 {
-    if (worldAlive && g_s.player && (GameData::instance().player() != g_s.realPlayer || GameData::instance().playerSerial() != g_s.playerSerial)) worldAlive = false;
+    if (worldAlive && g_s.player && (GameData::instance().player() != g_s.realPlayer || net::playerWorld() != g_s.playerSerial)) worldAlive = false;
     const bool wasActive = g_active.exchange(false, std::memory_order_acq_rel);
     g_divert.store(false, std::memory_order_release);
     std::vector<SideJob> jobs;
@@ -622,7 +663,10 @@ void end(bool worldAlive)
     if (!g_s.player) return;
     if (worldAlive) {
         for (const auto& job : jobs) releaseStrongGuarded(job.control);
-        teardownSessionGuarded();
+        if (!teardownSessionGuarded()) {
+            g_ready.store(false, std::memory_order_release);
+            notice::failOnce("GameTerrain.teardown", L"Bot: terrain cleanup failed", "Bot: terrain cleanup failed");
+        }
         g_s.owner = nullptr; g_s.dimension = -1; g_s.dimensionObject = g_s.source = nullptr;
     } else {
         g_s = {};

@@ -101,11 +101,63 @@ try {
     }
     const std::size_t volume = result.value.volume();
 
-    const nbt::Value* const structureNode = root.find("structure", nbt::Tag::Compound);
-    if (structureNode == nullptr) {
-        result.why = "no structure node";
+    nbt::ValuePtr unpacked;
+    const nbt::Value* structureNode = nullptr;
+    std::int64_t compression = 0;
+    if (const nbt::Value* const tag = root.find("compression")) {
+        if (tag->tag != nbt::Tag::Int) {
+            result.why = "compression is not an integer";
+            return result;
+        }
+        compression = tag->number;
+    }
+    if (compression == 0) {
+        structureNode = root.find("structure", nbt::Tag::Compound);
+        if (structureNode == nullptr) {
+            result.why = "no structure node";
+            return result;
+        }
+    } else if (compression == 1) {
+        const auto packed = parsed.root->compound.find("structure");
+        if (packed == parsed.root->compound.end() || !packed->second
+            || packed->second->tag != nbt::Tag::ByteArray || packed->second->bytes.empty()) {
+            result.why = "invalid zlib-compressed structure";
+            return result;
+        }
+        constexpr std::uint64_t margin = 512ull * 1024 * 1024;
+        const auto max = (std::numeric_limits<std::uint64_t>::max)();
+        const std::uint64_t cells = static_cast<std::uint64_t>(volume);
+        const std::uint64_t inflatedCap = cells > (max - margin) / 8 ? max : cells * 8 + margin;
+        result.requiredMemory = cells > (max - margin) / 20 ? max : cells * 20 + margin;
+        MEMORYSTATUSEX status{};
+        status.dwLength = sizeof(status);
+        if (!GlobalMemoryStatusEx(&status)) { result.why = "could not query free memory"; return result; }
+        result.availableMemory = status.ullAvailPhys;
+        if (result.availableMemory < result.requiredMemory) { result.why = "not enough free memory"; return result; }
+        std::vector<char> inflated;
+        if (const char* why = inflate::unzlib(packed->second->bytes.data(), packed->second->bytes.size(), inflated,
+                                              static_cast<std::size_t>((std::min)(inflatedCap,
+                                                  static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)()))))) {
+            result.why = why;
+            return result;
+        }
+        std::vector<char>().swap(packed->second->bytes);
+        nbt::Result inner = nbt::read(inflated.data(), inflated.size());
+        if (!inner.root) {
+            result.why = "zlib-compressed structure does not contain a valid NBT compound";
+            return result;
+        }
+        if (inner.consumed != inflated.size()) {
+            result.why = "zlib-compressed structure has bytes after the NBT compound";
+            return result;
+        }
+        unpacked = std::move(inner.root);
+        structureNode = unpacked.get();
+    } else {
+        result.why = "compression must be 0 (none) or 1 (zlib)";
         return result;
     }
+
     const nbt::Value* const palette = structureNode->find("palette", nbt::Tag::Compound);
     const nbt::Value* const preset =
         palette != nullptr ? palette->find("default", nbt::Tag::Compound) : nullptr;
@@ -166,7 +218,8 @@ try {
 
     if (layers->list.size() >= 2) {
         nbt::Value* const second = layers->list[1].get();
-        if (second != nullptr) {
+        if (second == nullptr) { result.why = "missing second block layer"; return result; }
+        {
             std::vector<std::uint16_t> extra;
             if (readIntLayer(*second, volume, result.value.palette.size(), extra)) {
                 const bool used = std::any_of(extra.begin(), extra.end(),
@@ -174,6 +227,9 @@ try {
                 if (used) {
                     result.value.blocks2 = std::move(extra);
                 }
+            } else {
+                result.why = "second block layer does not match the size or palette";
+                return result;
             }
         }
     }

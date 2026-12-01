@@ -1,4 +1,7 @@
+#include <atomic>
+#include "game/ModText.h"
 #include "modules/Waypoints.h"
+#include "modules/ClickGui.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
@@ -28,17 +31,8 @@ namespace {
 bool playerBlockPos(int& outX, int& outY, int& outZ, float* position = nullptr)
 {
     float fx = 0, fy = 0, fz = 0;
-    const bool feetOk = GameData::instance().playerFeet(fx, fy, fz);
-    float x = 0, y = 0, z = 0;
-    bool ok = false;
-    if (GameData::instance().hasPlayerView()) {
-        const auto view = GameData::instance().playerView();
-        x = view.x; y = view.y - GameData::kEyeHeight; z = view.z;
-        ok = std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
-    }
-    if (feetOk && (!ok || (std::fabs(fx - x) <= 6.0F && std::fabs(fy - y) <= 6.0F && std::fabs(fz - z) <= 6.0F))) {
-        x = fx; y = fy; z = fz; ok = true;
-    }
+    const bool ok = GameData::instance().playerBoxFeet(fx, fy, fz);
+    const float x = fx, y = fy, z = fz;
     if (!ok || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)
         || std::fabs(x) > 30000000 || std::fabs(y) > 30000000 || std::fabs(z) > 30000000) return false;
     outX = static_cast<int>(std::floor(x)); outY = static_cast<int>(std::floor(y)); outZ = static_cast<int>(std::floor(z));
@@ -54,29 +48,32 @@ bool blank(std::wstring_view text)
 Waypoints& Waypoints::instance() { static Waypoints module; return module; }
 bool Waypoints::available() const { return worldmesh::worldTagsAvailable(); }
 
-void Waypoints::loadConfig(const nlohmann::json& section)
+void Waypoints::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     std::lock_guard lock(m_mutex);
-    std::vector<int> combo;
-    if (const auto at = section.find("addKeys"); at != section.end() && at->is_array()) {
-        for (const auto& key : *at) if (key.is_number_integer()) combo.push_back(key.get<int>());
-    }
-    m_addKey.set(std::move(combo));
+    m_addKey.set(readConfigKeys(section, "addKeys"));
     m_showDistance = Config::getBool(section, "showDistance", true);
+    m_showOtherDimension = Config::getBool(section, "showOtherDimension", true);
     const float size = Config::getFloat(section, "labelSize", kDefaultLabelSize);
     m_labelSize = std::isfinite(size) ? std::clamp(size, 0.25F, 4.0F) : kDefaultLabelSize;
     ++m_revision;
 }
-void Waypoints::saveConfig(nlohmann::json& section) const
+void Waypoints::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     std::lock_guard lock(m_mutex);
     section["addKeys"] = m_addKey.combo(); section["showDistance"] = m_showDistance; section["labelSize"] = m_labelSize;
+    section["showOtherDimension"] = m_showOtherDimension;
 }
 void Waypoints::onScansReady()
 {
-    if (!available()) { log().warn(L"Waypoints: unavailable (world tags not ready)"); return; }
+    if (!available()) { do {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) {
+            notice::failOnce("Waypoints.notice73", L"Waypoints: unavailable (world tags not ready)", "Waypoints: unavailable (world tags not ready)");
+        }
+    } while (false); return; }
     log().info(L"Waypoints: ready");
 }
 MenuItem Waypoints::buildMenu()
@@ -88,6 +85,8 @@ MenuItem Waypoints::buildMenu()
     bindPad(key, m_addKey); children.push_back(std::move(key));
     children.push_back(menu::toggle(L"Show distance", [this] { std::lock_guard lock(m_mutex); return m_showDistance; },
         [this] { std::lock_guard lock(m_mutex); m_showDistance = !m_showDistance; ++m_revision; }));
+    children.push_back(menu::toggle(L"Show other dimension", [this] { std::lock_guard lock(m_mutex); return m_showOtherDimension; },
+        [this] { std::lock_guard lock(m_mutex); m_showOtherDimension = !m_showOtherDimension; ++m_revision; }));
     children.push_back(menu::number(L"Label size", [this] { std::lock_guard lock(m_mutex); return m_labelSize; },
         [this](float size) { if (!std::isfinite(size)) return; std::lock_guard lock(m_mutex); m_labelSize = std::clamp(size, 0.25F, 4.0F); ++m_revision; }, false, 0.25F, 4.0F));
     children.push_back(menu::text(L"Name", [this] { std::lock_guard lock(m_mutex); return toUtf16(m_draft.name); },
@@ -103,7 +102,7 @@ MenuItem Waypoints::buildMenu()
             std::lock_guard lock(m_mutex); (axis == 0 ? m_draft.x : axis == 1 ? m_draft.y : m_draft.z) = coordinate;
         }));
     }
-    for (std::size_t i = 5; i < children.size(); ++i) { children[i].onPage = true; children[i].pageTab = kPageTab; }
+    for (std::size_t i = 6; i < children.size(); ++i) { children[i].onPage = true; children[i].pageTab = kPageTab; }
     auto item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); }; item.isOn = [this] { return enabled(); };
     return item;
@@ -185,7 +184,7 @@ void Waypoints::syncWorld()
         std::error_code ec;
         if (std::filesystem::exists(path, ec) || ec) {
             std::ifstream in(path, std::ios::binary);
-            const auto json = nlohmann::json::parse(in, nullptr, false);
+            const auto json = tsukuyomi::Json::parse(in, nullptr, false);
             if (json.is_discarded() || !waypoints::fromJson(json, m_list)) {
                 m_list.clear(); in.close();
                 auto bad = path;
@@ -205,7 +204,7 @@ void Waypoints::onUpdate()
     if (m_addKey.triggered() && input::isInGameplay() && enabled()) m_openRequested.store(true);
     std::lock_guard lock(m_mutex);
     if (m_stopping) return;
-    if (GameData::instance().msSinceView() > 2000 && blockwrite::renderRegion() == nullptr) leaveWorldLocked();
+    if (GameData::instance().viewLost(GameData::kViewGoneFrames, 2000) && blockwrite::renderRegion() == nullptr) leaveWorldLocked();
     const auto now = GetTickCount64();
     if (((m_dirtyAt && now - m_dirtyAt >= 1000) || !m_unsaved.empty()) && now - m_saveAttemptAt >= 1000) saveWorldLocked();
 }
@@ -222,17 +221,21 @@ void Waypoints::onPlayerViewUpdate()
         if (hasPosition && debugworld::worldHeightAt(x, z, minY, maxY)) {
             const auto dimension = waypoints::dimensionName(minY, maxY);
             if (m_dimension != dimension) { m_dimension = dimension; ++m_revision; }
-        }
+        } else if (!m_dimension.empty()) { m_dimension.clear(); ++m_revision; }
         if (m_openRequested.exchange(false) && enabled() && hasPosition) {
-            m_draft.x = x; m_draft.y = y; m_draft.z = z;
-            if (m_draft.name.empty() || m_draft.name == m_lastAddedName) m_draft.name = waypoints::defaultName(m_list);
             open = true;
         }
         publishTagsLocked();
     }
-    if (open && !uiprobe::openWaypointPage()) {
+    if (open) prepareDraft();
+    if (open && !(ClickGui::instance().enabled() ? ClickGui::instance().openPage("Waypoints") : (ClickGui::instance().available() && uiprobe::openWaypointPage()))) {
         static bool told = false;
-        if (!told) { told = true; log().warn(L"Waypoints: the page could not be opened (not ready or throttled)"); }
+        if (!told) { told = true; do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("Waypoints.failure246", L"Waypoints: the page could not be opened (not ready or throttled)", "Waypoints: the page could not be opened (not ready or throttled)");
+            }
+        } while (false); }
     }
 }
 std::vector<std::size_t> Waypoints::dimensionRowsLocked() const
@@ -241,26 +244,95 @@ std::vector<std::size_t> Waypoints::dimensionRowsLocked() const
     for (std::size_t i = 0; i < m_list.size(); ++i) if (m_list[i].dimension == m_dimension) rows.push_back(i);
     return rows;
 }
+std::vector<Waypoints::Shown> Waypoints::shownLocked() const
+{
+    std::vector<Shown> shown;
+    if (!m_inWorld || m_dimension.empty()) return shown;
+    const bool overworld = m_dimension == "overworld", nether = m_dimension == "nether";
+    const char* const other = overworld ? "nether" : nether ? "overworld" : nullptr;
+    for (const auto& w : m_list) {
+        if (!w.visible) continue;
+        Shown one{&w, w.x + 0.5, w.y + 0.5, w.z + 0.5, false};
+        if (w.dimension != m_dimension) {
+            if (!m_showOtherDimension || other == nullptr || w.dimension != other) continue;
+            const double k = overworld ? 8.0 : 1.0 / 8.0;
+            one.x *= k; one.z *= k; one.foreign = true;
+        }
+        shown.push_back(one);
+    }
+    return shown;
+}
 void Waypoints::publishTagsLocked()
 {
     if (m_publishedRevision == m_revision) return;
     std::vector<worldmesh::WorldTag> tags;
-    if (enabled() && m_inWorld && !m_dimension.empty()) for (auto i : dimensionRowsLocked()) {
-        const auto& w = m_list[i]; if (!w.visible) continue;
+    if (enabled()) for (const auto& one : shownLocked()) {
+        const auto& w = *one.waypoint;
         worldmesh::WorldTag label;
-        label.pos[0] = w.x + 0.5; label.pos[1] = w.y + 0.5; label.pos[2] = w.z + 0.5;
+        label.pos[0] = one.x; label.pos[1] = one.y; label.pos[2] = one.z;
         label.text = w.name; std::fill(std::begin(label.textRgba), std::end(label.textRgba), 1.0F);
-        label.backRgba[3] = 0.25F; label.size = m_labelSize; label.lift = 6.0F; label.appendDistance = m_showDistance;
+        if (one.foreign) {
+            const bool fromNether = w.dimension == "nether";
+            label.text += fromNether ? modtext::text("tsukuyomi.hud.waypoints.netherSuffix", " (Nether)")
+                                     : modtext::text("tsukuyomi.hud.waypoints.overworldSuffix", " (Overworld)");
+            label.textRgba[0] = fromNether ? 1.0F : 0.62F; label.textRgba[1] = fromNether ? 0.62F : 1.0F;
+            label.textRgba[2] = fromNether ? 0.5F : 0.66F;
+        }
+        label.backRgba[3] = 0.25F; label.size = m_labelSize; label.lift = kLabelLift; label.appendDistance = m_showDistance;
         tags.push_back(label);
-        label.text.clear(); std::fill(std::begin(label.textRgba), std::end(label.textRgba), 0.0F);
-        label.backRgba[0] = static_cast<float>((w.rgb >> 16) & 255) / 255.0F;
-        label.backRgba[1] = static_cast<float>((w.rgb >> 8) & 255) / 255.0F;
-        label.backRgba[2] = static_cast<float>(w.rgb & 255) / 255.0F;
-        label.backRgba[3] = 1.0F; label.minHalfWidth = 4; label.lift = 0; label.appendDistance = false;
-        tags.push_back(std::move(label));
+        worldmesh::WorldTag mark;
+        mark.pos[0] = one.x; mark.pos[1] = one.y; mark.pos[2] = one.z; mark.size = m_labelSize;
+        mark.backRgba[0] = static_cast<float>((w.rgb >> 16) & 255) / 255.0F;
+        mark.backRgba[1] = static_cast<float>((w.rgb >> 8) & 255) / 255.0F;
+        mark.backRgba[2] = static_cast<float>(w.rgb & 255) / 255.0F;
+        mark.backRgba[3] = 1.0F; mark.lift = kMarkerLift;
+        mark.marker = one.foreign ? worldmesh::WorldTag::Marker::Hollow : worldmesh::WorldTag::Marker::Diamond;
+        tags.push_back(std::move(mark));
     }
     worldmesh::setWorldTags(std::move(tags)); m_publishedRevision = m_revision;
 }
+std::vector<Waypoints::MapPoint> Waypoints::mapPoints()
+{
+    std::lock_guard lock(m_mutex);
+    std::vector<MapPoint> points;
+    if (!enabled()) return points;
+    for (const auto& one : shownLocked()) points.push_back({one.waypoint->name, one.x, one.z, one.waypoint->rgb, one.foreign});
+    return points;
+}
+bool Waypoints::addAt(int x, int y, int z, std::string& name)
+{
+    std::lock_guard lock(m_mutex);
+    if (m_stopping || !m_inWorld || m_dimension.empty()) return false;
+    auto w = m_draft;
+    w.name = waypoints::defaultName(m_list); w.x = x; w.y = y; w.z = z; w.dimension = m_dimension; w.visible = true;
+    name = w.name;
+    m_list.push_back(std::move(w));
+    if (m_draft.name.empty() || m_draft.name == name || m_draft.name == m_lastAddedName) m_draft.name = waypoints::defaultName(m_list);
+    changedLocked(); publishTagsLocked();
+    return true;
+}
+void Waypoints::toggleRow(std::size_t row)
+{
+    std::lock_guard lock(m_mutex);
+    if (m_stopping || !m_inWorld) return;
+    const auto rows = dimensionRowsLocked();
+    if (row >= rows.size()) return;
+    m_list[rows[row]].visible = !m_list[rows[row]].visible;
+    changedLocked();
+    publishTagsLocked();
+}
+
+void Waypoints::removeRow(std::size_t row)
+{
+    std::lock_guard lock(m_mutex);
+    if (m_stopping || !m_inWorld) return;
+    const auto rows = dimensionRowsLocked();
+    if (row >= rows.size()) return;
+    m_list.erase(m_list.begin() + static_cast<std::ptrdiff_t>(rows[row]));
+    changedLocked();
+    publishTagsLocked();
+}
+
 void Waypoints::pageAction(int op)
 {
     std::lock_guard lock(m_mutex);
@@ -271,13 +343,22 @@ void Waypoints::pageAction(int op)
         w.dimension = m_dimension; w.visible = true; m_lastAddedName = w.name; m_list.push_back(std::move(w));
         m_draft.name = waypoints::defaultName(m_list); changedLocked();
     } else if (op == 1) {
-        playerBlockPos(m_draft.x, m_draft.y, m_draft.z);
+        if (!playerBlockPos(m_draft.x, m_draft.y, m_draft.z)) { do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("Waypoints.position", L"Waypoints: coordinates were not changed because the player box feet could not be read.", "Waypoints: coordinates were not changed because the player box feet could not be read.");
+            }
+        } while (false); return; }
     } else if (op >= 100 && op < 116) {
         std::size_t count = 0; const auto* colors = waypoints::palette(count); m_draft.rgb = colors[op - 100].rgb;
     } else if (op >= 1000) {
         const bool remove = op >= 2000;
         const auto n = static_cast<std::size_t>(op - (remove ? 2000 : 1000));
         const auto rows = dimensionRowsLocked();
+        if (remove && static_cast<std::size_t>(op - 1000) < rows.size()) {
+            notice::failOnce("Waypoints.ambiguous", L"Waypoints: the selected action is ambiguous.", "Waypoint unchanged: ambiguous menu action.");
+            return;
+        }
         if (n < rows.size()) {
             if (remove) m_list.erase(m_list.begin() + static_cast<std::ptrdiff_t>(rows[n]));
             else m_list[rows[n]].visible = !m_list[rows[n]].visible;
@@ -285,6 +366,30 @@ void Waypoints::pageAction(int op)
         }
     }
     publishTagsLocked();
+}
+bool Waypoints::playerBlock(int& x, int& y, int& z) const { return playerBlockPos(x, y, z); }
+void Waypoints::prepareDraft()
+{
+    std::lock_guard lock(m_mutex);
+    if (m_stopping) return;
+    if (!playerBlockPos(m_draft.x, m_draft.y, m_draft.z)) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("Waypoints.position", L"Waypoints: coordinates were not changed because the player box feet could not be read.", "Waypoints: coordinates were not changed because the player box feet could not be read.");
+        }
+    } while (false); return; }
+    if (m_draft.name.empty() || m_draft.name == m_lastAddedName) m_draft.name = waypoints::defaultName(m_list);
+}
+std::vector<Waypoints::GuiRow> Waypoints::guiRows()
+{
+    std::lock_guard lock(m_mutex);
+    std::vector<GuiRow> rows;
+    for (auto i : dimensionRowsLocked()) {
+        const auto& w = m_list[i];
+        const double dx = w.x + 0.5 - m_playerPos[0], dy = w.y + 0.5 - m_playerPos[1], dz = w.z + 0.5 - m_playerPos[2];
+        rows.push_back({w.name, w.x, w.y, w.z, static_cast<int>(std::round(std::sqrt(dx * dx + dy * dy + dz * dz))), w.rgb, w.visible});
+    }
+    return rows;
 }
 std::vector<Waypoints::PageRow> Waypoints::pageRows()
 {
@@ -300,6 +405,7 @@ std::vector<Waypoints::PageRow> Waypoints::pageRows()
 std::uint32_t Waypoints::draftColor() { std::lock_guard lock(m_mutex); return m_draft.rgb; }
 std::string Waypoints::currentDimension() { std::lock_guard lock(m_mutex); return m_dimension; }
 bool Waypoints::hasWorld() { std::lock_guard lock(m_mutex); return !m_worldKey.empty(); }
+std::string Waypoints::worldKey() { std::lock_guard lock(m_mutex); return m_worldKey; }
 void Waypoints::shutdown()
 {
     std::lock_guard lock(m_mutex);

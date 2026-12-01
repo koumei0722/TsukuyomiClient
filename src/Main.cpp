@@ -11,10 +11,11 @@ namespace {
 DWORD WINAPI bootstrap(LPVOID parameter)
 {
     HMODULE self = static_cast<HMODULE>(parameter);
-    tsukuyomi::Client::instance().run();
+    const bool detached = tsukuyomi::Client::instance().run();
 
-    tsukuyomi::oreui::removeEarlyFileHook();
+    const bool fileHookRemoved = tsukuyomi::oreui::removeEarlyFileHook();
 
+    if (!detached || !fileHookRemoved) return 1;
     FreeLibraryAndExitThread(self, 0);
     return 0;
 }
@@ -27,6 +28,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
 
+        const HANDLE thread = CreateThread(nullptr, 0, &bootstrap, module, 0, nullptr);
+        if (!thread) return FALSE;
+        CloseHandle(thread);
         tsukuyomi::writes::load();
 
         if (tsukuyomi::oreui::installEarlyFileHook()) {
@@ -34,10 +38,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
             tsukuyomi::oreui::buildPatchedStartScreen();
         }
 
-        const HANDLE thread = CreateThread(nullptr, 0, &bootstrap, module, 0, nullptr);
-        if (thread != nullptr) {
-            CloseHandle(thread);
-        }
     }
     return TRUE;
 }

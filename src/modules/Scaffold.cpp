@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/Scaffold.h"
 
 #include "core/Logger.h"
@@ -31,7 +33,7 @@ Scaffold& Scaffold::instance()
 bool Scaffold::available() const
 {
     const Scanner& scanner = Scanner::instance();
-    return scanner.found(Target::BuildBlock) && scanner.found(Target::PlayerView)
+    return !m_materialFailed && scanner.found(Target::BuildBlock) && scanner.found(Target::PlayerView)
         && scanner.found(Target::ServerLevelTick) && scanner.found(Target::HitResultAssign);
 }
 
@@ -79,18 +81,35 @@ bool Scaffold::alreadyFilled(const BlockPos& pos)
     const void* const block = debugworld::worldBlockAt(at);
     bool blocksMotion = false;
     bool liquid = false;
-    return block != nullptr && blocks::materialFlags(block, blocksMotion, liquid) && blocksMotion;
+    if (block == nullptr) return false;
+    if (!blocks::materialFlags(block, blocksMotion, liquid)) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("Scaffold.materialFlags", L"Scaffold: placement stopped because block material flags could not be read.", "Scaffold: placement stopped because block material flags could not be read.");
+            }
+        } while (false);
+        m_materialFailed = true;
+        return true;
+    }
+    return blocksMotion;
 }
 
 void Scaffold::placeAll()
 {
+    if (m_materialFailed) return;
     const GameData& data = GameData::instance();
 
     void* const gameMode = data.gameMode();
     if (gameMode == nullptr) {
         if (!m_warnedNoGameMode) {
             m_warnedNoGameMode = true;
-            log().warn(L"Scaffold: place one block by hand first (game mode not captured yet)");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("Scaffold.notice142", L"Scaffold: place one block by hand first (game mode not captured yet)", "Scaffold: place one block by hand first (game mode not captured yet)");
+                }
+            } while (false);
         }
         return;
     }
@@ -114,53 +133,29 @@ void Scaffold::placeAll()
     const BlockPos center{static_cast<int>(std::floor(footX)), planeY,
                           static_cast<int>(std::floor(footZ))};
 
-    const bool moved = !m_hasLastCenter || center.x != m_lastCenter.x
-                       || center.y != m_lastCenter.y || center.z != m_lastCenter.z;
-
-    m_lastCenter = center;
-    m_hasLastCenter = true;
-
     BlockPos targets[kMaxTargets];
     const int count = buildTargets(center, targets);
 
-    int placed = 0;
-    int filled = 0;
     constexpr bool simTick = false;
     m_placing = true;
     for (int i = 0; i < count; ++i) {
         const BlockPos& target = targets[i];
         if (alreadyFilled(target)) {
-            ++filled;
+            if (m_materialFailed) break;
             continue;
         }
         std::int32_t at[3]{target.x, target.y, target.z};
-        if (hooks::callBuildBlockAimedWithoutSwing(gameMode, at, faceTowardCenter(target, center), kClickAtCorner,
-                                                   0, simTick)) {
-            ++placed;
-        }
+        hooks::callBuildBlockAimedWithoutSwing(gameMode, at, faceTowardCenter(target, center), kClickAtCorner, 0, simTick);
     }
     m_placing = false;
-
-    if (placed == 0 && !moved) {
-        return;
-    }
-
-    const Clock::time_point now = Clock::now();
-    if (now >= m_nextLog) {
-        m_nextLog = now + std::chrono::milliseconds(kLogIntervalMs);
-        log().info(L"Scaffold: Y {} at ({}, {}) {}/{} placed, {} already filled (feet {:.3f} from the hitbox)",
-                   planeY, center.x, center.z, placed, count, filled, footY);
-    }
 }
 
 void Scaffold::onClientTick()
 {
     if (m_placing) return;
     if (m_resetRequested.exchange(false, std::memory_order_acquire)) {
-        m_hasLastCenter = false;
         m_warnedNoGameMode = false;
         m_feetMisses = 0;
-        m_nextLog = Clock::time_point{};
     }
     if (!enabled()) return;
 
@@ -178,12 +173,9 @@ MenuItem Scaffold::buildMenu()
     return item;
 }
 
-void Scaffold::saveConfig(nlohmann::json& section) const
+void Scaffold::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
-    section.erase("pattern");
-    section.erase("height");
-    section.erase("fixedY");
 }
 
 void Scaffold::onEnabledChanged(bool )

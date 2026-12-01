@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "core/DisplayText.h"
 #include <cstddef>
 
 namespace tsukuyomi::dbgtext {
@@ -63,9 +64,7 @@ struct Sample {
 
 enum class Facing { South, West, North, East };
 Facing facingOf(double yaw);
-const char* facingName(Facing facing);
-const char* facingTowards(Facing facing);
-void formatSection(int blockX, int blockY, int blockZ, char out[kLineBytes]);
+void formatSection(int blockX, int blockY, int blockZ, char out[kLineBytes], displaytext::Translate translate = nullptr);
 
 double peaksAndValleys(double weirdness);
 const char* biomeBuilderPeaksAndValleys(double pv);
@@ -78,34 +77,34 @@ bool validServerVersion(const char* value, std::size_t length);
 
 bool regionalRaw(int difficulty, float clamped, float xmm3, float& raw);
 
-int formatBiome(const Sample&, char out[][kLineBytes], int maxRows);
-int formatChunkGenerationStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatChunkRenderStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatChunkSourceStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatDayCount(const Sample&, char out[][kLineBytes], int maxRows);
-int formatEntityRenderStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatFps(const Sample&, char out[][kLineBytes], int maxRows);
-int formatFoodStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatGameVersion(const Sample&, char out[][kLineBytes], int maxRows);
-int formatGpuUtilization(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLightLevels(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLocalDifficulty(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtBlockState(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtBlockTags(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtEntity(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtEntityTags(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtFluidState(const Sample&, char out[][kLineBytes], int maxRows);
-int formatLookingAtFluidTags(const Sample&, char out[][kLineBytes], int maxRows);
-int formatMemory(const Sample&, char out[][kLineBytes], int maxRows);
-int formatParticleRenderStats(const Sample&, char out[][kLineBytes], int maxRows);
-int formatPlayerPosition(const Sample&, char out[][kLineBytes], int maxRows);
-int formatPlayerSectionPosition(const Sample&, char out[][kLineBytes], int maxRows);
-int formatPlayerSpeed(const Sample&, char out[][kLineBytes], int maxRows);
-int formatSimplePerformanceImpactors(const Sample&, char out[][kLineBytes], int maxRows);
-int formatSoundCache(const Sample&, char out[][kLineBytes], int maxRows);
-int formatSoundMood(const Sample&, char out[][kLineBytes], int maxRows);
-int formatSystemSpecs(const Sample&, char out[][kLineBytes], int maxRows);
-int formatTps(const Sample&, char out[][kLineBytes], int maxRows);
-int formatElement(const char* id, const Sample&, char out[][kLineBytes], int maxRows);
+int formatBiome(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatChunkGenerationStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatChunkRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatChunkSourceStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatDayCount(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatEntityRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatFps(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatFoodStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatGameVersion(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatGpuUtilization(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLightLevels(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLocalDifficulty(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtBlockState(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtBlockTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtEntity(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtEntityTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtFluidState(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatLookingAtFluidTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatMemory(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatParticleRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatPlayerPosition(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatPlayerSectionPosition(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatPlayerSpeed(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatSimplePerformanceImpactors(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatSoundCache(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatSoundMood(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatSystemSpecs(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatTps(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+int formatElement(const char* id, const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
 
 }

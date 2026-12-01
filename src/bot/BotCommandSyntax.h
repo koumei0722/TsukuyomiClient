@@ -1,4 +1,6 @@
 #pragma once
+#include "core/DisplayText.h"
+#include "game/ModText.h"
 #include "BotProtocol.h"
 #include <array>
 #include <cstdint>
@@ -26,7 +28,7 @@ struct Origin {
     float pitch = 0, yaw = 0;
 };
 protocol::Vec3 resolve(const Position& position, const Origin& origin);
-std::array<std::int32_t, 3> resolveBlock(const Position& position, const Origin& origin);
+std::optional<std::array<std::int32_t, 3>> resolveBlock(const Position& position, const Origin& origin);
 
 struct Target {
     std::string name;
@@ -34,20 +36,24 @@ struct Target {
 };
 enum class Verb : std::uint8_t {
     Login, Status, Accounts, Logout, Leave, LeaveAll, Switch, JoinAccount, JoinGuest,
-    Walk, Follow, Stop, Build, Eat, Use, Hotbar, Inventory,
+    Walk, Follow, Stop, Build, Eat, Use, Hotbar, Inventory, EnderChest, Loader, Craft,
 };
 enum class WalkMode : std::uint8_t { Path, Straight };
+enum class JoinMode : std::uint8_t { Default, Invincible, Replay };
 struct Command {
     Verb verb = Verb::Status;
     std::optional<Target> target;
     std::string account;
     std::string host;
     std::int32_t seat = 0;
-    bool classic = false;
+    JoinMode joinMode = JoinMode::Default;
     Position position{};
     WalkMode walkMode = WalkMode::Path;
     std::uint8_t face = 0;
     std::int32_t slot = 0;
+    std::string item;
+    std::int32_t recipe = 0;
+    bool leaveOne = false;
 };
 struct Parsed {
     std::optional<Command> command;
@@ -55,6 +61,9 @@ struct Parsed {
 };
 Parsed parse(const std::vector<Word>& words);
 std::vector<std::string> usage(const std::string& verb);
-extern const char* const kSummary;
+std::vector<modtext::Text> usageTexts(const std::string& verb);
+extern const displaytext::Literal kSummary;
 inline constexpr const char* kFaces[] = {"down", "up", "north", "south", "west", "east"};
+inline constexpr const char* kLeaveOne = "leaveone";
+std::string itemId(const std::string& word);
 }

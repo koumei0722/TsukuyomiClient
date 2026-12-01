@@ -3,7 +3,7 @@
 #include "input/Hotkey.h"
 #include "game/DebugLines.h"
 
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 #include <atomic>
 #include <cstdint>
@@ -19,8 +19,8 @@ public:
     void onUpdate();
     void onEnabledChanged(bool enabled);
     void shutdown();
-    void loadKeys(const nlohmann::json& section);
-    void saveKeys(nlohmann::json& section) const;
+    void loadKeys(const tsukuyomi::Json& section);
+    void saveKeys(tsukuyomi::Json& section) const;
     void onPlayerViewUpdate();
     void onItemHoverText(const void* stack, void* out);
     bool pausedByKey() const { return m_pausedByKey.load(std::memory_order_acquire); }
@@ -32,6 +32,7 @@ public:
         out = m_perspective;
         return m_perspectiveKnown;
     }
+    bool rebuildChunkMeshes(bool& changed);
 
 private:
     DebugKeys() = default;
@@ -83,6 +84,7 @@ private:
     std::int32_t m_optionLookupSlot = 0;
     std::int32_t m_pauseOptionId = 0;
     std::int32_t m_profanityFilterId = 0;
+    std::int32_t m_smoothLightingId = 0;
     bool flipOptionAndBack(std::int32_t optionId, bool& changed);
     void* m_boolOptionSet = nullptr;
     std::int32_t m_maxDamageSlot = 0;

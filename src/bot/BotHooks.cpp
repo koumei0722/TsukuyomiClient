@@ -1,7 +1,9 @@
+#include "core/Notice.h"
 #include "BotHooks.h"
 #include "BotCompletion.h"
 #include "BotManager.h"
 #include "BotNet.h"
+#include "ContainerOpenActor.h"
 #include "ContainerScreen.h"
 #include "FriendWorld.h"
 #include "GameConnection.h"
@@ -32,6 +34,8 @@ containerscreen::InRangeFn g_containerInRange = nullptr;
 containerscreen::WeakRefFn g_containerWeakRef = nullptr;
 containerscreen::NameAtFn g_containerNameAt = nullptr;
 containerscreen::CustomNameAtFn g_containerCustomNameAt = nullptr;
+openactor::LockFn g_openActorLock = nullptr;
+void* __fastcall detourOpenActorLock(void* out, const void* weakRef) { return openactor::onLock(g_openActorLock, out, weakRef); }
 using GameUpdateFn = void(__fastcall*)(void* game);
 GameUpdateFn g_gameUpdate = nullptr;
 void __fastcall detourGameUpdate(void* game)
@@ -121,15 +125,15 @@ void installHooks(HookManager& hooks, bool packetSendHooked)
     if (!net::sendInternalTarget()
         || !hooks.create(net::sendInternalTarget(), reinterpret_cast<void*>(&detourSendInternal),
                          reinterpret_cast<void**>(&g_sendInternal), L"NetworkSendInternal"))
-        log().warn(L"Bot: NetworkSendInternal hook is unavailable - switching accounts is unavailable");
+        (notice::failOnce("BotHooks.nbD143", L"Bot: NetworkSendInternal hook is unavailable - switching accounts is unavailable", "Bot: NetworkSendInternal hook is unavailable - switching accounts is unavailable"), log().warn(L"Bot: NetworkSendInternal hook is unavailable - switching accounts is unavailable"));
     if (gameidentity::initialize()
         && !hooks.create(gameidentity::ctorTarget(), reinterpret_cast<void*>(&detourIdentityCtor),
                          reinterpret_cast<void**>(&g_identityCtor), L"NetherNetIdentity"))
-        log().warn(L"Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable");
+        (notice::failOnce("BotHooks.nbD148", L"Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable", "Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable"), log().warn(L"Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable"));
     if (gamekey::initialize()
         && !hooks.create(gamekey::secretTarget(), reinterpret_cast<void*>(&detourComputeSecret),
                          reinterpret_cast<void**>(&g_computeSecret), L"GameKeySecret"))
-        log().warn(L"Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet");
+        (notice::failOnce("BotHooks.nbD153", L"Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet", "Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet"), log().warn(L"Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet"));
     else if (g_computeSecret) gamekey::setOriginal(g_computeSecret);
     if (gameterrain::initialize()) {
         const bool hooked = hooks.create(gameterrain::enqueueTarget(), reinterpret_cast<void*>(&detourTerrainEnqueue), reinterpret_cast<void**>(&g_terrainEnqueue), L"TerrainJobEnqueue")
@@ -137,7 +141,7 @@ void installHooks(HookManager& hooks, bool packetSendHooked)
             && hooks.create(gameterrain::finishTarget(), reinterpret_cast<void*>(&detourTerrainFinish), reinterpret_cast<void**>(&g_terrainFinish), L"TerrainJobFinish");
         if (!hooked) {
             gameterrain::disable();
-            log().warn(L"Bot: the sub-chunk job hooks are unavailable - far bots and bots in other dimensions cannot walk along a path");
+            (notice::failOnce("BotHooks.nbD163", L"Bot: the sub-chunk job hooks are unavailable - far bots and bots in other dimensions cannot walk along a path", "Bot: the sub-chunk job hooks are unavailable - far bots and bots in other dimensions cannot walk along a path"), log().warn(L"Bot: the sub-chunk job hooks are unavailable - far bots and bots in other dimensions cannot walk along a path"));
         }
     }
     containerscreen::setHooked(containerscreen::initialize()
@@ -152,29 +156,34 @@ void installHooks(HookManager& hooks, bool packetSendHooked)
         && hooks.create(containerscreen::customNameAtTarget(), reinterpret_cast<void*>(&detourContainerCustomNameAt),
                         reinterpret_cast<void**>(&g_containerCustomNameAt), L"ContainerCustomNameAt"));
     if (!containerscreen::available())
-        log().warn(L"Bot: the chest screen hooks are unavailable - /tk bot inventory and right-clicking players do not open");
+        (notice::failOnce("BotHooks.nbD180", L"Bot: the chest screen hooks are unavailable - /tk bot inventory and right-clicking players do not open", "Bot: the chest screen hooks are unavailable - /tk bot inventory and right-clicking players do not open"), log().warn(L"Bot: the chest screen hooks are unavailable - /tk bot inventory and right-clicking players do not open"));
+    openactor::setHooked(openactor::initialize()
+        && hooks.create(openactor::target(), reinterpret_cast<void*>(&detourOpenActorLock), reinterpret_cast<void**>(&g_openActorLock),
+                        L"ContainerOpenActorLock", HookGroup::BotContainer));
+    if (!openactor::available())
+        (notice::failOnce("BotHooks.openActor", L"Bot: the container-open hook is unavailable - /tk bot loader and craft with a crafting table do not open containers", "Bot: /tk bot loader and craft cannot open containers"), log().warn(L"Bot: the container-open hook is unavailable - /tk bot loader and craft with a crafting table do not open containers"));
     if (!playerinteract::initialize()
         || !hooks.create(playerinteract::target(), reinterpret_cast<void*>(&detourGetInteraction),
                          reinterpret_cast<void**>(&g_getInteraction), L"ActorGetInteraction"))
-        log().warn(L"Bot: ActorGetInteraction hook is unavailable - right-clicking players does not show their inventory");
+        (notice::failOnce("BotHooks.nbD185", L"Bot: ActorGetInteraction hook is unavailable - right-clicking players does not show their inventory", "Bot: ActorGetInteraction hook is unavailable - right-clicking players does not show their inventory"), log().warn(L"Bot: ActorGetInteraction hook is unavailable - right-clicking players does not show their inventory"));
     if (void* const update = net::site(Site::MinecraftGameUpdate);
         !update || !hooks.create(update, reinterpret_cast<void*>(&detourGameUpdate), reinterpret_cast<void**>(&g_gameUpdate), L"GameUpdate"))
-        log().warn(L"Bot: GameUpdate hook is unavailable - bots on their own connections stay after you leave until the game closes");
-    if (!friendworld::initialize()) log().warn(L"Bot: the game's friend world joiner is unavailable - switching in a friend's world is unavailable");
+        (notice::failOnce("BotHooks.nbD190", L"Bot: GameUpdate hook is unavailable - bots on their own connections stay after you leave until the game closes", "Bot: GameUpdate hook is unavailable - bots on their own connections stay after you leave until the game closes"), log().warn(L"Bot: GameUpdate hook is unavailable - bots on their own connections stay after you leave until the game closes"));
+    if (!friendworld::initialize()) (notice::failOnce("BotHooks.nbD194", L"Bot: the game's friend world joiner is unavailable - switching in a friend's world is unavailable", "Bot: the game's friend world joiner is unavailable - switching in a friend's world is unavailable"), log().warn(L"Bot: the game's friend world joiner is unavailable - switching in a friend's world is unavailable"));
     else if (void* const find = net::site(Site::FriendWorldFind);
              !find || !hooks.create(find, reinterpret_cast<void*>(&detourFriendWorldFind), reinterpret_cast<void**>(&g_friendWorldFind), L"FriendWorldFind"))
-        log().warn(L"Bot: FriendWorldFind hook is unavailable - switching in a friend's world is unavailable");
+        (notice::failOnce("BotHooks.nbD197", L"Bot: FriendWorldFind hook is unavailable - switching in a friend's world is unavailable", "Bot: FriendWorldFind hook is unavailable - switching in a friend's world is unavailable"), log().warn(L"Bot: FriendWorldFind hook is unavailable - switching in a friend's world is unavailable"));
     else friendworld::setGuarded(true);
     auto* const build = net::site(Site::ClientDataBuild);
     auto* const nonceSite = net::site(Site::ClientDataNonce);
     if (!build || !nonceSite || nonceSite < build || nonceSite - build > 0xc00
         || !hooks.create(build, reinterpret_cast<void*>(&detourClientDataBuild), reinterpret_cast<void**>(&g_clientDataBuild), L"ClientDataBuild"))
-        log().warn(L"Bot: ClientDataBuild hook is unavailable - switching to a bot on its own connection is unavailable in a friend's world");
+        (notice::failOnce("BotHooks.nbD203", L"Bot: ClientDataBuild hook is unavailable - switching to a bot on its own connection is unavailable in a friend's world", "Bot: ClientDataBuild hook is unavailable - switching to a bot on its own connection is unavailable in a friend's world"), log().warn(L"Bot: ClientDataBuild hook is unavailable - switching to a bot on its own connection is unavailable in a friend's world"));
 }
 void onPacketSend(void*, void* sender) { net::observeSender(sender); }
-void addTkCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumIndex, std::optional<std::uint32_t> booleanIndex)
+void addTkCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t firstEnumIndex)
 {
-    addCompletion(spec, firstEnumIndex, completionNames(), booleanIndex);
+    addCompletion(spec, firstEnumIndex, completionNames());
     noteAccountCompletion();
 }
 }

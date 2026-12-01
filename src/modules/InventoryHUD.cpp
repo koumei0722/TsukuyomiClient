@@ -1,3 +1,5 @@
+#include <format>
+#include "core/Notice.h"
 #include "modules/InventoryHUD.h"
 
 #include "config/Config.h"
@@ -6,7 +8,6 @@
 #include "game/UiProbe.h"
 
 #include <atomic>
-#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -46,21 +47,28 @@ InventoryHUD& InventoryHUD::instance()
 
 bool InventoryHUD::available() const
 {
-    return m_definitionRegistered;
+    return m_definitionRegistered && !m_bindingFailed.load();
 }
 
 void InventoryHUD::onScansReady()
 {
     if (!cui::bindingsAvailable() || !cui::floatBindingsAvailable() || cui::persistentBool(0) == nullptr) {
-        log().warn(L"InventoryHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("InventoryHUD.notice67", std::format(L"InventoryHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
                    cui::bindingsAvailable() ? L"ready" : L"missing",
                    cui::floatBindingsAvailable() ? L"ready" : L"missing",
-                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing");
+                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "InventoryHUD: unavailable because UI bindings or value storage are missing.");
+            }
+        } while (false);
         return;
     }
     publish();
     cui::addHudObserver(&InventoryHUD::onHudCreated);
-    uiprobe::registerDefExtension("hud", "hud_content", "", invhud::layoutJson());
+    auto layout = tsukuyomi::Json::parse(invhud::layoutJson());
+    layout.at(0).at("tk_invhud").at("controls").at(0).at("tk_invhud_on")["visible"] = false;
+    uiprobe::registerDefExtension("hud", "hud_content", "", layout.dump());
     m_definitionRegistered = true;
     log().info(L"InventoryHUD: ready (the 27 cells appear in worlds entered after injection)");
 }
@@ -68,13 +76,31 @@ void InventoryHUD::onScansReady()
 void InventoryHUD::publish()
 {
     const invhud::Placement place = invhud::placementOf(anchor());
-    writeBool(kSlotVisible, enabled() && !m_shuttingDown.load(std::memory_order_relaxed));
+    writeBool(kSlotVisible, enabled() && available() && !m_shuttingDown.load(std::memory_order_relaxed));
     writeBool(kSlotVMid, place.vMid);
     writeBool(kSlotVBottom, place.vBottom);
     writeBool(kSlotHMid, place.hMid);
     writeBool(kSlotHRight, place.hRight);
     writeFloat(kSlotX, static_cast<float>(offsetX()) / static_cast<float>(invhud::kWidth));
     writeFloat(kSlotY, static_cast<float>(offsetY()) / static_cast<float>(invhud::kHeight));
+}
+
+hudplace::Size InventoryHUD::hudSize() const
+{
+    return {static_cast<float>(invhud::kWidth), static_cast<float>(invhud::kHeight)};
+}
+
+hudplace::Placement InventoryHUD::hudPlacement() const
+{
+    return {anchor(), offsetX(), offsetY()};
+}
+
+void InventoryHUD::setHudPlacement(const hudplace::Placement& placement)
+{
+    m_anchor.store(invhud::clampAnchor(placement.anchor), std::memory_order_relaxed);
+    m_offsetX.store(invhud::clampOffset(placement.offsetX), std::memory_order_relaxed);
+    m_offsetY.store(invhud::clampOffset(placement.offsetY), std::memory_order_relaxed);
+    publish();
 }
 
 void InventoryHUD::onUpdate()
@@ -101,7 +127,18 @@ void InventoryHUD::onHudCreated(void* ctrl)
     }
     self.publish();
     int ok = 0;
-    ok += cui::bindPersistentBool(ctrl, invhud::kBindVisible, kSlotVisible) ? 1 : 0;
+    if (!cui::bindPersistentBool(ctrl, invhud::kBindVisible, kSlotVisible)) {
+        self.m_bindingFailed.store(true);
+        self.publish();
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("InventoryHUD.visible", L"InventoryHUD: stopped because the visibility binding could not be registered; the panel cannot be safely hidden.", "InventoryHUD: stopped because the visibility binding could not be registered; the panel cannot be safely hidden.");
+            }
+        } while (false);
+        return;
+    }
+    ++ok;
     ok += cui::bindPersistentBool(ctrl, invhud::kBindVMid, kSlotVMid) ? 1 : 0;
     ok += cui::bindPersistentBool(ctrl, invhud::kBindVBottom, kSlotVBottom) ? 1 : 0;
     ok += cui::bindPersistentBool(ctrl, invhud::kBindHMid, kSlotHMid) ? 1 : 0;
@@ -113,7 +150,12 @@ void InventoryHUD::onHudCreated(void* ctrl)
         if (ok == kWanted) {
             log().info(L"InventoryHUD: bound {} values to the HUD controller", ok);
         } else {
-            log().warn(L"InventoryHUD: bound only {} of {} values to the HUD controller", ok, kWanted);
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("InventoryHUD.failure150", std::format(L"InventoryHUD: bound only {} of {} values to the HUD controller", ok, kWanted), "InventoryHUD: some values could not be bound to the HUD controller");
+                }
+            } while (false);
         }
     }
 }
@@ -124,33 +166,14 @@ MenuItem InventoryHUD::buildMenu()
     children.push_back(enabledItem());
     children.push_back(toggleKeyItem());
 
-    std::vector<std::wstring> anchors;
-    for (int i = 0; i < invhud::kAnchorCount; ++i) {
-        anchors.emplace_back(invhud::anchorLabel(i));
-    }
-    children.push_back(menu::choice(
-        L"Anchor", std::move(anchors), [this] { return anchor(); },
-        [this](int value) { m_anchor.store(invhud::clampAnchor(value), std::memory_order_relaxed); }));
-    children.push_back(menu::number(
-        L"Offset X", [this] { return static_cast<float>(offsetX()); },
-        [this](float value) {
-            m_offsetX.store(invhud::clampOffset(static_cast<int>(std::lround(value))), std::memory_order_relaxed);
-        },
-        true, static_cast<float>(invhud::kOffsetMin), static_cast<float>(invhud::kOffsetMax)));
-    children.push_back(menu::number(
-        L"Offset Y", [this] { return static_cast<float>(offsetY()); },
-        [this](float value) {
-            m_offsetY.store(invhud::clampOffset(static_cast<int>(std::lround(value))), std::memory_order_relaxed);
-        },
-        true, static_cast<float>(invhud::kOffsetMin), static_cast<float>(invhud::kOffsetMax)));
-    {
-        MenuItem reset = menu::action(L"Reset offset", [this] {
-            m_offsetX.store(0, std::memory_order_relaxed);
-            m_offsetY.store(0, std::memory_order_relaxed);
-        });
-        reset.value = [] { return std::wstring(L"Reset"); };
-        children.push_back(std::move(reset));
-    }
+    MenuItem edit = menu::action(L"Edit position", [] { HUDEditor::instance().requestOpen(); });
+    edit.value = [] { return std::wstring(L"Open"); };
+    children.push_back(std::move(edit));
+    MenuItem reset = menu::action(L"Reset position", [this] {
+        setHudPlacement({invhud::kDefaultAnchor, invhud::kDefaultOffsetX, invhud::kDefaultOffsetY});
+    });
+    reset.value = [] { return std::wstring(L"Reset"); };
+    children.push_back(std::move(reset));
 
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
@@ -158,7 +181,7 @@ MenuItem InventoryHUD::buildMenu()
     return item;
 }
 
-void InventoryHUD::loadConfig(const nlohmann::json& section)
+void InventoryHUD::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_anchor.store(invhud::clampAnchor(Config::getInt(section, "anchor", invhud::kDefaultAnchor)),
@@ -169,7 +192,7 @@ void InventoryHUD::loadConfig(const nlohmann::json& section)
                     std::memory_order_relaxed);
 }
 
-void InventoryHUD::saveConfig(nlohmann::json& section) const
+void InventoryHUD::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["anchor"] = anchor();

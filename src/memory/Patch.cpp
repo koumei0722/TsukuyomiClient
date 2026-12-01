@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "memory/Patch.h"
 
 #include "config/WriteSwitches.h"
@@ -6,11 +7,11 @@
 #include "core/Strings.h"
 
 #include <Windows.h>
-#include <TlHelp32.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -27,6 +28,12 @@ struct Frozen {
     DWORD64 rip = 0;
 };
 Frozen g_frozen[kMaxFrozen]{};
+struct FreezeFailure {
+    const wchar_t* step = L"";
+    DWORD tid = 0;
+    LONG status = 0;
+};
+FreezeFailure g_failure{};
 CRITICAL_SECTION* frozenLock()
 {
     static CRITICAL_SECTION lock;
@@ -38,17 +45,38 @@ CRITICAL_SECTION* frozenLock()
     return &lock;
 }
 
-bool suspendOne(DWORD tid, std::size_t& frozen)
+enum class Suspend { Frozen, Gone, Failed };
+using NtSuspendThreadFn = LONG(NTAPI*)(HANDLE, PULONG);
+constexpr LONG kStatusThreadIsTerminating = static_cast<LONG>(0xC000004BL);
+
+Suspend suspendOne(DWORD tid, std::size_t& frozen)
 {
+    static const auto suspend = reinterpret_cast<NtSuspendThreadFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSuspendThread")));
+    if (suspend == nullptr) {
+        g_failure = {L"NtSuspendThread is missing", tid, 0};
+        return Suspend::Failed;
+    }
     const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION
-                                         | THREAD_SET_LIMITED_INFORMATION,
+                                         | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE,
                                      FALSE, tid);
     if (thread == nullptr) {
-        return false;
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_PARAMETER) {
+            return Suspend::Gone;
+        }
+        g_failure = {L"OpenThread", tid, static_cast<LONG>(error)};
+        return Suspend::Failed;
     }
-    if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
+    ULONG previous = 0;
+    if (const LONG status = suspend(thread, &previous); status != 0) {
+        const bool gone = status == kStatusThreadIsTerminating || WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
         CloseHandle(thread);
-        return false;
+        if (gone) {
+            return Suspend::Gone;
+        }
+        g_failure = {L"NtSuspendThread", tid, status};
+        return Suspend::Failed;
     }
     Frozen& item = g_frozen[frozen++];
     item = Frozen{thread};
@@ -58,7 +86,7 @@ bool suspendOne(DWORD tid, std::size_t& frozen)
         item.boosted = true;
         item.priority = priority;
     }
-    return true;
+    return Suspend::Frozen;
 }
 
 using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
@@ -66,57 +94,40 @@ constexpr LONG kStatusNoMoreEntries = static_cast<LONG>(0x8000001AL);
 
 void thawOthers(std::size_t frozen);
 
-std::size_t freezeOthers()
+bool freezeOthers(std::size_t& frozen)
 {
+    frozen = 0;
     const DWORD self = GetCurrentThreadId();
-    std::size_t frozen = 0;
     static const auto next = reinterpret_cast<NtGetNextThreadFn>(
         reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread")));
-    if (next != nullptr) {
-        HANDLE cursor = nullptr;
-        bool complete = false;
-        while (frozen < kMaxFrozen) {
-            HANDLE following = nullptr;
-            const LONG status = next(GetCurrentProcess(), cursor, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &following);
-            if (cursor != nullptr) {
-                CloseHandle(cursor);
-                cursor = nullptr;
-            }
-            if (status != 0) {
-                complete = status == kStatusNoMoreEntries;
-                break;
-            }
-            cursor = following;
-            const DWORD tid = GetThreadId(following);
-            if (tid != 0 && tid != self) {
-                suspendOne(tid, frozen);
-            }
+    if (next == nullptr) return false;
+    HANDLE cursor = nullptr;
+    bool complete = false;
+    for (;;) {
+        HANDLE following = nullptr;
+        const LONG status = next(GetCurrentProcess(), cursor, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &following);
+        if (cursor != nullptr) CloseHandle(cursor);
+        cursor = nullptr;
+        if (status != 0) {
+            complete = status == kStatusNoMoreEntries;
+            if (!complete) g_failure = {L"NtGetNextThread", 0, status};
+            break;
         }
-        if (cursor != nullptr) {
-            CloseHandle(cursor);
+        cursor = following;
+        const DWORD tid = GetThreadId(cursor);
+        if (tid == 0) {
+            g_failure = {L"GetThreadId", 0, static_cast<LONG>(GetLastError())};
+            break;
         }
-        if (complete) {
-            return frozen;
+        if (tid == self) continue;
+        if (frozen == kMaxFrozen) {
+            g_failure = {L"more threads than the table holds", tid, static_cast<LONG>(kMaxFrozen)};
+            break;
         }
-        thawOthers(frozen);
-        frozen = 0;
+        if (suspendOne(tid, frozen) == Suspend::Failed) break;
     }
-
-    const DWORD pid = GetCurrentProcessId();
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
-    THREADENTRY32 te{};
-    te.dwSize = sizeof(te);
-    for (BOOL ok = Thread32First(snap, &te); ok && frozen < kMaxFrozen; ok = Thread32Next(snap, &te)) {
-        if (te.th32OwnerProcessID != pid || te.th32ThreadID == self) {
-            continue;
-        }
-        suspendOne(te.th32ThreadID, frozen);
-    }
-    CloseHandle(snap);
-    return frozen;
+    if (cursor != nullptr) CloseHandle(cursor);
+    return complete;
 }
 
 void thawOthers(std::size_t frozen)
@@ -132,13 +143,22 @@ void thawOthers(std::size_t frozen)
     }
 }
 
-void captureIps(std::size_t frozen)
+bool captureIps(std::size_t frozen)
 {
     for (std::size_t i = 0; i < frozen; ++i) {
         CONTEXT ctx{};
         ctx.ContextFlags = CONTEXT_CONTROL;
-        g_frozen[i].rip = GetThreadContext(g_frozen[i].thread, &ctx) != 0 ? ctx.Rip : 0;
+        if (!GetThreadContext(g_frozen[i].thread, &ctx)) {
+            if (WaitForSingleObject(g_frozen[i].thread, 0) == WAIT_OBJECT_0) {
+                g_frozen[i].rip = 0;
+                continue;
+            }
+            g_failure = {L"GetThreadContext", GetThreadId(g_frozen[i].thread), static_cast<LONG>(GetLastError())};
+            return false;
+        }
+        g_frozen[i].rip = ctx.Rip;
     }
+    return true;
 }
 
 bool anyInside(std::size_t frozen, std::uintptr_t begin, std::size_t size)
@@ -165,9 +185,24 @@ std::size_t writeMany(const Write* writes, std::size_t count)
     }
     EnterCriticalSection(frozenLock());
     std::size_t frozen = 0;
+    int freezeFailures = 0;
     for (int attempt = 0;; ++attempt) {
-        frozen = freezeOthers();
-        captureIps(frozen);
+        if (!freezeOthers(frozen) || !captureIps(frozen)) {
+            thawOthers(frozen);
+            frozen = 0;
+            if (++freezeFailures < 5) {
+                Sleep(1);
+                continue;
+            }
+            const FreezeFailure failure = g_failure;
+            LeaveCriticalSection(frozenLock());
+            notice::failOnce("Patch.freeze",
+                             std::format(L"Patch: could not stop and inspect every thread ({} failed for thread {}, status {:#x}; "
+                                         L"5 tries); write cancelled",
+                                         failure.step, failure.tid, static_cast<std::uint32_t>(failure.status)),
+                             "A memory patch was cancelled: not every thread could be stopped and inspected");
+            return 0;
+        }
         bool inside = false;
         for (std::size_t i = 0; i < count && !inside; ++i) {
             inside = anyInside(frozen, reinterpret_cast<std::uintptr_t>(writes[i].address), writes[i].size);
@@ -232,6 +267,7 @@ bool writeAtomic(std::byte* address, const std::byte* source, std::size_t size)
     DWORD oldProtect = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(begin), 8, PAGE_EXECUTE_READWRITE, &oldProtect)) {
         LeaveCriticalSection(frozenLock());
+        notice::failOnce("Patch.protect", L"Patch: VirtualProtect failed; atomic write cancelled", "A memory patch was cancelled: page protection could not be changed");
         return false;
     }
     auto* const word = reinterpret_cast<volatile LONG64*>(begin);
@@ -323,8 +359,9 @@ void Patch::reset()
 
 bool Patch::write(const std::byte* source)
 {
-    if (m_lockFree && writeAtomic(m_address, source, m_patched.size())) {
-        return true;
+    const auto at = reinterpret_cast<std::uintptr_t>(m_address);
+    if (m_lockFree && (at & 63U) + m_patched.size() <= 64) {
+        return writeAtomic(m_address, source, m_patched.size());
     }
     return writeBytes(m_address, source, m_patched.size());
 }
@@ -370,6 +407,7 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
     std::vector<Write> writes;
     todo.reserve(patches.size());
     writes.reserve(patches.size());
+    bool ok = true;
     for (Patch* const patch : patches) {
         if (patch == nullptr || !patch->valid() || patch->m_applied == enabled) {
             continue;
@@ -378,8 +416,10 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
             if (patch->m_original.empty()) {
                 patch->m_original.assign(patch->m_address, patch->m_address + patch->m_patched.size());
             }
-            if (patch->m_lockFree && writeAtomic(patch->m_address, patch->m_patched.data(), patch->m_patched.size())) {
-                patch->m_applied = true;
+            const auto at = reinterpret_cast<std::uintptr_t>(patch->m_address);
+            if (patch->m_lockFree && (at & 63U) + patch->m_patched.size() <= 64) {
+                if (writeAtomic(patch->m_address, patch->m_patched.data(), patch->m_patched.size())) patch->m_applied = true;
+                else ok = false;
                 continue;
             }
             writes.push_back({patch->m_address, patch->m_patched.data(), patch->m_patched.size()});
@@ -387,8 +427,10 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
             if (patch->m_original.empty()) {
                 continue;
             }
-            if (patch->m_lockFree && writeAtomic(patch->m_address, patch->m_original.data(), patch->m_original.size())) {
-                patch->m_applied = false;
+            const auto at = reinterpret_cast<std::uintptr_t>(patch->m_address);
+            if (patch->m_lockFree && (at & 63U) + patch->m_original.size() <= 64) {
+                if (writeAtomic(patch->m_address, patch->m_original.data(), patch->m_original.size())) patch->m_applied = false;
+                else ok = false;
                 continue;
             }
             writes.push_back({patch->m_address, patch->m_original.data(), patch->m_original.size()});
@@ -399,7 +441,7 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
     for (std::size_t i = 0; i < written; ++i) {
         todo[i]->m_applied = enabled;
     }
-    return written == writes.size();
+    return ok && written == writes.size();
 }
 
 std::size_t movssStoreLength(const void* address)

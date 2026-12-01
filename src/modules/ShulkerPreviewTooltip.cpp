@@ -1,3 +1,4 @@
+#include <format>
 #include "modules/ShulkerPreview.h"
 
 #include "config/WriteSwitches.h"
@@ -213,14 +214,7 @@ void ShulkerPreview::resolveTooltip()
                 && api.allocatorAt != nullptr && api.gameDelete != nullptr;
     g_api = api;
     gamestring::configure(api.allocatorAt, api.gameDelete);
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    auto rva = [base](const void* p) { return p != nullptr ? reinterpret_cast<std::uintptr_t>(p) - base : 0; };
-    log().info(L"ShulkerPreview: tooltip parts {} (ctor {:#x} load {:#x} fixup +{:#x} alloc {:#x} delete {:#x} "
-               L"tag hash {:#x} hover name {:#x})",
-               api.ready ? L"ready" : L"NOT usable", rva(reinterpret_cast<const void*>(api.ctor)),
-               rva(reinterpret_cast<const void*>(api.load)), api.fixupSlot, rva(api.allocatorAt),
-               rva(reinterpret_cast<const void*>(api.gameDelete)),
-               rva(reinterpret_cast<const void*>(api.tagHash)), rva(reinterpret_cast<const void*>(api.hoverName)));
+    log().info(L"ShulkerPreview: tooltip parts {}", api.ready ? L"ready" : L"NOT usable");
 }
 
 bool ShulkerPreview::tooltipAvailable() const
@@ -240,7 +234,12 @@ void ShulkerPreview::freeSetLocked(ContentSet& set)
         }
         if (!destroyStackGuarded(set.elems[at].bytes)) {
             g_api.broken = true;
-            log().error(L"ShulkerPreview: destroying a preview item faulted; the tooltip preview is turned off");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ShulkerPreviewTooltip.failure282", L"ShulkerPreview: destroying a preview item faulted; the tooltip preview is turned off", "ShulkerPreview: destroying a preview item faulted; the tooltip preview is turned off");
+                }
+            } while (false);
         }
         set.live[at] = false;
     }
@@ -332,9 +331,14 @@ ShulkerPreview::ContentSet* ShulkerPreview::acquireSetLocked(const std::string& 
         const auto at = static_cast<std::size_t>(one.slot);
         if (!buildStackGuarded(victim->elems[at].bytes, one.elem)) {
             g_api.broken = true;
-            log().error(L"ShulkerPreview: building a preview item faulted; the tooltip preview is turned off");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ShulkerPreviewTooltip.failure380", L"ShulkerPreview: building a preview item faulted; the tooltip preview is turned off", "ShulkerPreview: building a preview item faulted; the tooltip preview is turned off");
+                }
+            } while (false);
 
-            victim->live.fill(false);
+            freeSetLocked(*victim);
             return nullptr;
         }
         victim->live[at] = true;
@@ -458,13 +462,23 @@ std::string displayNameOf(const void* stack)
     alignas(8) std::byte str[32]{};
     if (!hoverNameCallGuarded(stack, str)) {
         g_api.hoverName = nullptr;
-        log().error(L"ShulkerPreview: reading an item's display name faulted; the names stay empty");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ShulkerPreviewTooltip.failure519", L"ShulkerPreview: reading an item's display name faulted; the names stay empty", "ShulkerPreview: reading an item's display name faulted; the names stay empty");
+            }
+        } while (false);
         return name;
     }
     gamestring::read(str, name);
 
     if (!gamestring::release(str)) {
-        log().error(L"ShulkerPreview: freeing an item's display name faulted");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ShulkerPreviewTooltip.notice528", L"ShulkerPreview: freeing an item's display name faulted", "ShulkerPreview: freeing an item's display name faulted");
+            }
+        } while (false);
     }
     return name;
 }

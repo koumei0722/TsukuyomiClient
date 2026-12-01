@@ -1,7 +1,9 @@
 #include "game/SchematicWorld.h"
 #include "render/WorldMesh.h"
+#include "modules/BlockSelection.h"
 #include "render/MeshKit.h"
 #include "render/GhostMesh.h"
+#include "render/BlockShape.h"
 
 #include "core/Logger.h"
 #include "core/Notice.h"
@@ -15,7 +17,7 @@
 #include "modules/Zoom.h"
 #include "render/BoxMesher.h"
 #include "render/BoxRenderer.h"
-#include "render/Overlay.h"
+#include "game/GameScreen.h"
 
 #include <Windows.h>
 
@@ -52,6 +54,7 @@ std::uint8_t g_fontWidthSlot = 0;
 std::atomic<bool> g_tagsReady{false}, g_tagsBroken{false};
 std::mutex g_tagMutex;
 std::vector<WorldTag> g_worldTags;
+std::vector<WorldTag> g_sourceTags[static_cast<int>(TagSource::Count)];
 std::atomic<unsigned long long> g_tagsDrawn{0}, g_tagsSkipped{0}, g_tagsWantedAt{0};
 std::atomic<bool> g_tagsNoMaterial{false};
 std::atomic<bool> g_keptBroken{false};
@@ -74,6 +77,16 @@ std::atomic<bool> g_teardown{false};
 
 constexpr auto kCtxColor = tesslayout::kCtxColor, kCtxTess = tesslayout::kCtxTess;
 constexpr auto kTessLimit = tesslayout::kLimit, kTessBuilding = tesslayout::kBuilding, kTessVoid = tesslayout::kVoid;
+
+constexpr std::uint32_t kTessUnbounded = 0xFFFFFFFFu, kTessBatchWhenUnbounded = 65532;
+bool usableTessLimit(std::uint32_t& limit)
+{
+    if (limit == kTessUnbounded) {
+        limit = kTessBatchWhenUnbounded;
+        return true;
+    }
+    return limit >= 64 && limit <= (1U << 24);
+}
 constexpr auto kTessNoColor = tesslayout::kNoColor, kTessOffset = tesslayout::kOffset, kTessScale = tesslayout::kScale;
 constexpr auto kTessUseMatrix = tesslayout::kUseMatrix, kLrpCamera = tesslayout::kLrpCamera;
 constexpr auto kTessReadable = tesslayout::kReadable;
@@ -89,6 +102,7 @@ constexpr Choice kChoices[] = {
     {5, "name_tag_depth_tested", 0, false},
     {6, "selection_box", 0x10e8, false},
     {7, "name_tag_text", 0, false},
+    {8, "name_text_depth_tested", 0, false},
 };
 constexpr int kDefaultFlat = 1;
 constexpr int kDefaultXray = 2;
@@ -117,7 +131,7 @@ struct Named {
 };
 Named g_named[std::size(kChoices)];
 
-std::atomic<bool> g_modeBroken[8]{};
+std::atomic<bool> g_modeBroken[16]{};
 
 std::atomic<unsigned long long> g_calls{0};
 std::atomic<unsigned long long> g_drawn{0};
@@ -182,23 +196,29 @@ const void* materialFor(void* lrp, int mode)
                            toUtf16(choice->name),
                            reinterpret_cast<std::uintptr_t>(info));
             }
-            g_modeBroken[mode & 7].store(true, std::memory_order_relaxed);
+            g_modeBroken[mode & 15].store(true, std::memory_order_relaxed);
             return nullptr;
         }
         return at;
     }
     const auto slot = static_cast<std::size_t>(choice - kChoices);
     if (!resolveNamed(slot)) {
-        g_modeBroken[mode & 7].store(true, std::memory_order_relaxed);
+        g_modeBroken[mode & 15].store(true, std::memory_order_relaxed);
         return nullptr;
     }
     return &g_named[slot].ptr;
 }
 
+struct ShapeSet {
+    std::vector<shapegeom::Quad> quads;
+    std::vector<shapegeom::Edge> lines;
+};
+
 struct RegionOut {
     boxmesh::RegionKey key;
     std::uint64_t generation = 0;
     std::shared_ptr<const boxmesh::RegionGeometry> geometry;
+    std::shared_ptr<const ShapeSet> shapes;
 };
 
 struct Prepared {
@@ -253,10 +273,10 @@ void copyPrepared(const Regions& state, Prepared& out)
 void buildRegions(const MeshRequest& request, Regions& state, Prepared& out)
 {
     std::vector<boxmesh::RegionChange> changes;
-    for (const auto& key : request.remove) changes.push_back({{key.cx, key.cy, key.cz}, {}});
+    for (const auto& key : request.remove) changes.push_back({{key.cx, key.cy, key.cz}, {}, !request.xray});
     const auto snap = schematicworld::renderSnapshot();
     for (const auto& key : request.collect) {
-        boxmesh::RegionChange change{{key.cx, key.cy, key.cz}, {}};
+        boxmesh::RegionChange change{{key.cx, key.cy, key.cz}, {}, !request.xray};
         if (snap) {
             const auto it = snap->at.find(key);
             if (it != snap->at.end()) {
@@ -288,9 +308,9 @@ bool buildPreparedSafely(const MeshRequest& request, Regions& regions, Prepared&
         regions = Regions{};
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) {
-            log().warn(L"WorldMesh: preparing the boxes ran out of memory ({} box(es) in the list); nothing is "
+            (notice::failOnce("WorldMesh.nbD427", L"WorldMesh: preparing the boxes ran out of memory; nothing is drawn until the list changes", "WorldMesh: preparing the boxes ran out of memory; nothing is drawn until the list changes"), log().warn(L"WorldMesh: preparing the boxes ran out of memory ({} box(es) in the list); nothing is "
                        L"drawn until the list changes",
-                       request.collect.size());
+                       request.collect.size()));
         }
         return false;
     }
@@ -374,7 +394,7 @@ DWORD WINAPI workerLoop(LPVOID)
             g_regions = Regions{}; pending.clear(); order.clear(); cursor = 0;
             made = emptyPrepared({false, xray, {}, {}}); changed = true;
             static bool told = false;
-            if (!told) { told = true; log().warn(L"WorldMesh: merging the section requests ran out of memory"); }
+            if (!told) { told = true; (notice::failOnce("WorldMesh.nbD519", L"WorldMesh: merging the section requests ran out of memory", "WorldMesh: merging the section requests ran out of memory"), log().warn(L"WorldMesh: merging the section requests ran out of memory")); }
         }
         if (changed) publish(std::move(made));
     }
@@ -736,7 +756,11 @@ void drawDebugLines(void* lrp, void* ctx)
     job.cam[2] = cam[2];
     job.debugLines = lines.data();
     job.edgeCount = lines.size();
-    job.limit = (limit >= 64 && limit <= (1U << 24)) ? limit : 65532;
+    if (!usableTessLimit(limit)) {
+        notice::failOnce("WorldMesh.tessLimit", std::format(L"WorldMesh: invalid Tessellator limit {} (+{:#x}); drawing skipped", limit, kTessLimit), "World mesh drawing stopped: invalid Tessellator limit");
+        return;
+    }
+    job.limit = limit;
     const bool anyMultiply = std::any_of(fills.begin(), fills.end(), [](const DebugFill& f) { return !f.blend; });
     const bool anyBlend = std::any_of(fills.begin(), fills.end(), [](const DebugFill& f) { return f.blend; });
     const void* const fillMaterial = anyMultiply ? materialFor(lrp, kDefaultFlat) : nullptr;
@@ -779,9 +803,15 @@ void drawDebugLines(void* lrp, void* ctx)
                 job.haveForward = true;
             }
         }
-        const render::Viewport view = render::overlayViewport();
-        if (yScale > 0.0 && view.valid && view.height >= 64.0F) {
-            job.ribbonScale = 2.0 / (yScale * view.height);
+        float screenWidth = 0.0F;
+        float screenHeight = 0.0F;
+        const bool screenKnown = gamescreen::pixelSize(screenWidth, screenHeight) && screenHeight >= 64.0F;
+        if (!screenKnown) {
+            notice::failOnce("WorldMesh.screenSize", L"WorldMesh: the game screen size (GuiData) could not be read; thick debug lines are skipped",
+                             "Thick debug lines (F3+B / F3+G) are not drawn: the screen size could not be read");
+        }
+        if (yScale > 0.0 && screenKnown) {
+            job.ribbonScale = 2.0 / (yScale * screenHeight);
         } else {
             job.haveForward = false;
         }
@@ -839,7 +869,7 @@ void drawDebugLines(void* lrp, void* ctx)
     if (anyOnTop && onTopMaterial == nullptr) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true, std::memory_order_relaxed)) {
-            log().warn(L"WorldMesh: the always-on-top debug lines are not drawn (name_tag material missing)");
+            (notice::failOnce("WorldMesh.nbD1041", L"WorldMesh: the always-on-top debug lines are not drawn (name_tag material missing)", "WorldMesh: the always-on-top debug lines are not drawn (name_tag material missing)"), log().warn(L"WorldMesh: the always-on-top debug lines are not drawn (name_tag material missing)"));
         }
     }
     if (anyThick && ribbonMaterial == nullptr) {
@@ -860,6 +890,7 @@ struct KeptRegion {
     bool xray = false;
     std::vector<KeptMesh> meshes;
     std::shared_ptr<const boxmesh::RegionGeometry> geometry;
+    std::shared_ptr<const ShapeSet> shapes;
     std::int32_t refBlock[3] = {};
     std::int8_t refSide[3] = {};
     double refDistance = 0.0;
@@ -904,6 +935,8 @@ struct KeptBuild {
     const boxmesh::Quad* quads;
     const boxmesh::Edge* edges;
     const std::uint32_t* order;
+    const shapegeom::Quad* shapeQuads;
+    const shapegeom::Edge* shapeEdges;
     std::uint32_t first;
     std::uint32_t count;
     float palette[boxmesh::kMaxColor + 1][4];
@@ -946,7 +979,7 @@ __declspec(noinline) bool makeKeptMesh(KeptBuild& b, void* outMesh, bool& busy)
             busy = true;
             return false;
         }
-        g_begin(b.tess, nullptr, b.kind == 1 ? kPrimitiveLines : kPrimitiveQuads, 0, false);
+        g_begin(b.tess, nullptr, (b.kind == 1 || b.kind == 4) ? kPrimitiveLines : kPrimitiveQuads, 0, false);
         if (t[kTessBuilding] == 0) {
             busy = true;
             return false;
@@ -974,6 +1007,24 @@ __declspec(noinline) bool makeKeptMesh(KeptBuild& b, void* outMesh, bool& busy)
                 emitEdge(job, b.edges[i]);
                 ++b.made;
             }
+        } else if (b.kind == 3) {
+            for (std::uint32_t i = b.first; i < end; ++i) {
+                const shapegeom::Quad& q = b.shapeQuads[i];
+                for (int c = 0; c < 4; ++c) {
+                    g_vertex(b.tess, static_cast<float>(q.p[c][0] - b.origin[0]), static_cast<float>(q.p[c][1] - b.origin[1]),
+                             static_cast<float>(q.p[c][2] - b.origin[2]));
+                }
+                ++b.made;
+            }
+        } else if (b.kind == 4) {
+            for (std::uint32_t i = b.first; i < end; ++i) {
+                const shapegeom::Edge& e = b.shapeEdges[i];
+                for (const double* point : {e.a, e.b}) {
+                    g_vertex(b.tess, static_cast<float>(point[0] - b.origin[0]), static_cast<float>(point[1] - b.origin[1]),
+                             static_cast<float>(point[2] - b.origin[2]));
+                }
+                ++b.made;
+            }
         } else {
             std::uint8_t current = 0xFF;
             for (std::uint32_t i = b.first; i < end; ++i) {
@@ -999,7 +1050,7 @@ __declspec(noinline) bool makeKeptMesh(KeptBuild& b, void* outMesh, bool& busy)
             }
         }
         if (b.made == 0) {
-            const int n = b.kind == 1 ? 2 : 4;
+            const int n = (b.kind == 1 || b.kind == 4) ? 2 : 4;
             for (int i = 0; i < n; ++i) {
                 g_vertex(b.tess, 0.0F, 0.0F, 0.0F);
             }
@@ -1131,6 +1182,8 @@ void syncKept()
 }
 
 struct KeptFrame {
+    void* lrp = nullptr;
+    void* ctx = nullptr;
     bool xray = false;
     double cam[3] = {};
     std::uint32_t limit = 0;
@@ -1187,6 +1240,50 @@ bool keptOrderStale(const KeptRegion& region, const KeptFrame& frame)
 
 enum class KeptMade { Done, Busy, Failed };
 
+KeptMade makeShapes(const RegionOut& source, const KeptFrame& frame, std::shared_ptr<const ShapeSet>& out)
+{
+    const auto snap = schematicworld::renderSnapshot();
+    std::vector<blockshape::Cell> cells;
+    cells.reserve(source.geometry->cells.size());
+    for (const boxmesh::Cell& c : source.geometry->cells) {
+        blockshape::Cell cell;
+        cell.x = c.x;
+        cell.y = c.y;
+        cell.z = c.z;
+        cell.tag = c.color;
+        cell.exposed = static_cast<std::uint8_t>(~c.covered & 0x3F);
+        if (c.color == static_cast<std::uint8_t>(schematic::DiffColor::Missing)) {
+            if (snap != nullptr && snap->palette != nullptr) {
+                const auto it = snap->at.find(schematic::sectionOf(c.x, c.y, c.z));
+                if (it != snap->at.end() && snap->sections[it->second].want != nullptr) {
+                    const auto entry = snap->sections[it->second].want->want[schematic::slotOf(c.x, c.y, c.z)];
+                    if (entry != schematic::kWantAir && entry < schematic::kWantOutside && entry <= snap->palette->size()) {
+                        cell.block = (*snap->palette)[entry - 1u];
+                    }
+                }
+            }
+            cell.schematic = true;
+        } else {
+            const std::int32_t pos[3] = {c.x, c.y, c.z};
+            cell.block = schematicworld::realBlockAt(pos);
+        }
+        cells.push_back(cell);
+    }
+    std::int32_t origin[3] = {};
+    boxmesh::regionOrigin(source.key, origin);
+    auto shapes = std::make_shared<ShapeSet>();
+    const blockshape::ShapeStatus status =
+        blockshape::shapeCells(frame.lrp, frame.ctx, origin, cells, snap.get(), shapes->quads, shapes->lines);
+    if (status == blockshape::ShapeStatus::Busy) {
+        return KeptMade::Busy;
+    }
+    if (status == blockshape::ShapeStatus::Failed) {
+        return KeptMade::Failed;
+    }
+    out = std::move(shapes);
+    return KeptMade::Done;
+}
+
 KeptMade buildKeptRegionBody(const RegionOut& source, void* tess, const KeptFrame& frame, KeptRegion& fresh)
 {
     fresh.generation = source.generation;
@@ -1218,7 +1315,7 @@ KeptMade buildKeptRegionBody(const RegionOut& source, void* tess, const KeptFram
             KeptMesh mesh;
             mesh.storage = std::make_unique<MeshStorage>();
             mesh.color = color;
-            mesh.line = kind == 1;
+            mesh.line = kind == 1 || kind == 4;
             b.kind = kind;
             b.first = at;
             b.count = (std::min)(total - at, per);
@@ -1238,32 +1335,50 @@ KeptMade buildKeptRegionBody(const RegionOut& source, void* tess, const KeptFram
     std::vector<boxmesh::Edge> edges;
     std::vector<std::uint32_t> order;
     if (!frame.xray) {
+        std::shared_ptr<const ShapeSet> shapes = source.shapes;
+        if (!shapes) {
+            const auto made = makeShapes(source, frame, shapes);
+            if (made != KeptMade::Done) {
+                return made;
+            }
+        }
+        fresh.shapes = shapes;
         constexpr std::uint8_t kFaceOrder[] = {1, 2, 3, 4};
+        std::vector<shapegeom::Quad> faces;
+        std::vector<shapegeom::Edge> lines;
         for (const std::uint8_t color : kFaceOrder) {
-            quads.clear();
-            for (const boxmesh::Quad& q : g.quads) {
-                if (q.color == color) {
-                    quads.push_back(q);
+            faces.clear();
+            for (const shapegeom::Quad& q : shapes->quads) {
+                if (q.tag == color) faces.push_back(q);
+            }
+            if (!faces.empty()) {
+                const auto distance = [&eye](const shapegeom::Quad& q) {
+                    double d = 0.0;
+                    for (int k = 0; k < 3; ++k) {
+                        const double c = (q.p[0][k] + q.p[1][k] + q.p[2][k] + q.p[3][k]) * 0.25 - eye[k];
+                        d += c * c;
+                    }
+                    return d;
+                };
+                std::sort(faces.begin(), faces.end(),
+                          [&distance](const shapegeom::Quad& a, const shapegeom::Quad& c) { return distance(a) < distance(c); });
+                b.shapeQuads = faces.data();
+                add(3, color, static_cast<std::uint32_t>(faces.size()), quadsPerMesh);
+                if (!ok) {
+                    break;
                 }
             }
-            if (quads.empty()) {
-                continue;
+            lines.clear();
+            for (const shapegeom::Edge& e : shapes->lines) {
+                if (e.tag == color) lines.push_back(e);
             }
-            boxmesh::sortUnitFacesNearFirst(quads, eye);
-            b.quads = quads.data();
-            add(0, color, static_cast<std::uint32_t>(quads.size()), quadsPerMesh);
+            if (!lines.empty() && ok) {
+                b.shapeEdges = lines.data();
+                add(4, color, static_cast<std::uint32_t>(lines.size()), linesPerMesh);
+            }
             if (!ok) {
                 break;
             }
-        }
-        for (std::size_t i = 0; i < g.edges.size() && ok;) {
-            std::size_t j = i;
-            while (j < g.edges.size() && g.edges[j].color == g.edges[i].color) {
-                ++j;
-            }
-            b.edges = g.edges.data() + i;
-            add(1, g.edges[i].color, static_cast<std::uint32_t>(j - i), linesPerMesh);
-            i = j;
         }
     } else {
         quads = g.quads;
@@ -1332,7 +1447,7 @@ bool rebuildKept(void* tess, const KeptFrame& frame, bool& waiting)
     for (const auto& [key, region] : g_kept) {
         const bool orderMatters =
             region.geometry && (region.xray ? !(region.geometry->quads.empty() && region.geometry->edges.empty())
-                                            : !region.geometry->quads.empty());
+                                            : region.shapes != nullptr && !region.shapes->quads.empty());
         if (orderMatters && g_keptPending.find(key) == g_keptPending.end()
             && keptOrderStale(region, frame)) {
             candidates.push_back(Candidate{regionBoxDistance(region.origin, frame.cam), key, false});
@@ -1364,7 +1479,7 @@ bool rebuildKept(void* tess, const KeptFrame& frame, bool& waiting)
             source = g_keptPending[candidate.key];
         } else {
             const KeptRegion& region = g_kept[candidate.key];
-            source = RegionOut{candidate.key, region.generation, region.geometry};
+            source = RegionOut{candidate.key, region.generation, region.geometry, region.shapes};
         }
         KeptRegion fresh;
         const KeptMade made = buildKeptRegion(source, tess, frame, fresh);
@@ -1404,6 +1519,8 @@ void drawKeptFrameBody(void* lrp, void* ctx, void* tess, const float camF[3], st
                        const void* flatMaterial, const void* xrayMaterial)
 {
     KeptFrame frame;
+    frame.lrp = lrp;
+    frame.ctx = ctx;
     frame.xray = xray;
     frame.cam[0] = camF[0];
     frame.cam[1] = camF[1];
@@ -1461,7 +1578,7 @@ void drawKeptFrameBody(void* lrp, void* ctx, void* tess, const float camF[3], st
         }
     }
     {
-        double yScale = 1.0 / std::tan(35.0 * 3.14159265358979 / 180.0);
+        double yScale = 0.0;
         if (haveVpDir) {
             const double col1 = std::sqrt(static_cast<double>(vp[1]) * vp[1] + static_cast<double>(vp[5]) * vp[5]
                                           + static_cast<double>(vp[9]) * vp[9]);
@@ -1470,9 +1587,15 @@ void drawKeptFrameBody(void* lrp, void* ctx, void* tess, const float camF[3], st
                 frame.scaleKnown = true;
             }
         }
-        const render::Viewport view = render::overlayViewport();
-        const double height = view.valid && view.height >= 64.0F ? view.height : 1080.0;
-        frame.ribbonScale = kRibbonPixels * 2.0 / (yScale * height);
+        float screenWidth = 0.0F;
+        float screenHeight = 0.0F;
+        const bool screenKnown = gamescreen::pixelSize(screenWidth, screenHeight) && screenHeight >= 64.0F;
+        frame.scaleKnown = frame.scaleKnown && screenKnown;
+        if (frame.scaleKnown) frame.ribbonScale = kRibbonPixels * 2.0 / (yScale * screenHeight);
+        if (!screenKnown) {
+            notice::failOnce("WorldMesh.viewport", L"WorldMesh: the game screen size (GuiData) could not be read; ribbons are skipped",
+                             "Color box ribbons need the game screen size");
+        }
     }
     double forward[3] = {0.0, 0.0, 0.0};
     bool haveForward = false;
@@ -1486,10 +1609,9 @@ void drawKeptFrameBody(void* lrp, void* ctx, void* tess, const float camF[3], st
             haveForward = true;
         }
     }
+    if (!haveForward || !haveVp || (frame.xray && !frame.scaleKnown)) return;
     TessSaved saved{};
-    if (!saveState(ctx, tess, saved)) {
-        return;
-    }
+    if (!saveState(ctx, tess, saved)) return;
     syncKept();
     bool waiting = false;
     const bool progressed = rebuildKept(tess, frame, waiting);
@@ -1521,25 +1643,15 @@ void drawKeptFrameBody(void* lrp, void* ctx, void* tess, const float camF[3], st
     TopMatrix m;
     bool failed = false;
     bool matrixOk = false;
-    if (findTopMatrix(ctx, m)) {
+    if (!findTopMatrix(ctx, m)) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("WorldMesh.sortMatrix", L"WorldMesh: own sort matrix cannot be installed; color boxes are skipped", "Color boxes cannot set their drawing order");
+    } else {
         matrixOk = true;
         {
             static std::atomic<bool> told{false};
             if (!told.exchange(true)) {
-                log().info(L"WorldMesh: drawing order {} (matrix stack size {}, map {})",
-                           m.sortControl ? (m.mapEntry != nullptr ? L"is set through a spare slot of the matrix stack"
-                                                                  : L"is set through the matrix below the top")
-                                         : L"cannot be set",
-                           m.stackSize, m.mapSize);
-            }
-        }
-        if (!haveForward) {
-            m.sortControl = false;
-            static std::atomic<bool> toldForward{false};
-            if (!toldForward.exchange(true)) {
-                log().info(L"WorldMesh: the camera direction was not available for a frame (camera snapshot {}); "
-                           L"that frame is drawn without setting the order",
-                           !snapshot ? L"missing" : (haveVpDir ? L"odd" : L"away from the camera"));
+                log().info(L"WorldMesh: the drawing order is set through a spare slot of the matrix stack");
             }
         }
         const float white[4] = {1.0F, 1.0F, 1.0F, 1.0F};
@@ -1633,7 +1745,7 @@ void drawBoxes(void* lrp, void* ctx)
         return;
     }
     void* tess = nullptr;
-    std::memcpy(&tess, static_cast<unsigned char*>(ctx) + kCtxTess, sizeof(tess));
+    if (!memory::copyGuarded(static_cast<unsigned char*>(ctx) + kCtxTess, &tess, sizeof(tess))) return;
     if (tess == nullptr || !pageChecked(tess, kTessReadable, false)) {
         g_badCtx.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -1654,7 +1766,7 @@ void drawBoxes(void* lrp, void* ctx)
     if (!pageChecked(static_cast<unsigned char*>(lrp) + kLrpCamera, sizeof(cam), false)) {
         return;
     }
-    std::memcpy(cam, static_cast<unsigned char*>(lrp) + kLrpCamera, sizeof(cam));
+    if (!memory::copyGuarded(static_cast<unsigned char*>(lrp) + kLrpCamera, cam, sizeof(cam))) return;
     if (!std::isfinite(cam[0]) || !std::isfinite(cam[1]) || !std::isfinite(cam[2])) {
         return;
     }
@@ -1668,9 +1780,10 @@ void drawBoxes(void* lrp, void* ctx)
         }
     }
     std::uint32_t limit = 0;
-    std::memcpy(&limit, static_cast<unsigned char*>(tess) + kTessLimit, sizeof(limit));
-    if (limit < 64 || limit > (1U << 24)) {
-        limit = 65532;
+    if (!memory::copyGuarded(static_cast<unsigned char*>(tess) + kTessLimit, &limit, sizeof(limit))) return;
+    if (!usableTessLimit(limit)) {
+        notice::failOnce("WorldMesh.tessLimit", std::format(L"WorldMesh: invalid Tessellator limit {} (+{:#x}); drawing skipped", limit, kTessLimit), "World mesh drawing stopped: invalid Tessellator limit");
+        return;
     }
     limit &= ~3U;
     prepare(xray);
@@ -1736,9 +1849,153 @@ void resolveWorldTags(const Scanner& scanner)
             && g_drawOne && memory::isReadable(reinterpret_cast<const void*>(g_drawOne), 1);
     }
     g_tagsReady.store(ok, std::memory_order_release);
-    if (ok) log().info(L"WorldMesh: world tags ready (LRP +{:#x}, nested +{:#x}, font slot {:#x})",
-        g_tagLrpField, g_tagLrpSubField, g_fontWidthSlot);
+    if (ok) log().info(L"WorldMesh: world tags ready");
     else log().warn(L"WorldMesh: world tags unavailable (name tag call or font width did not validate)");
+}
+
+struct MarkerQuad {
+    float v[4][3];
+    float rgba[4];
+};
+
+void pushMarkerQuad(std::vector<MarkerQuad>& out, const double (&p)[4][3], const float* rgba)
+{
+    const double e1[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]};
+    const double e2[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+    const double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+    const bool front = -(n[0] * p[0][0] + n[1] * p[0][1] + n[2] * p[0][2]) >= 0.0;
+    MarkerQuad q{};
+    for (int j = 0; j < 4; ++j) {
+        const int i = front ? j : 3 - j;
+        for (int k = 0; k < 3; ++k) q.v[j][k] = static_cast<float>(p[i][k]);
+    }
+    std::copy_n(rgba, 4, q.rgba);
+    out.push_back(q);
+}
+
+void buildMarker(std::vector<MarkerQuad>& out, const double (&c)[3], double unit, const float* rgba, bool hollow)
+{
+    const double length = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+    if (!(length > 1e-6)) return;
+    const double f[3] = {c[0] / length, c[1] / length, c[2] / length};
+    double r[3] = {-f[2], 0.0, f[0]};
+    const double rl = std::sqrt(r[0] * r[0] + r[2] * r[2]);
+    if (rl < 1e-4) { r[0] = 1.0; r[2] = 0.0; } else { r[0] /= rl; r[2] /= rl; }
+    const double u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
+    const auto at = [&](double x, double y, double (&p)[3]) {
+        for (int k = 0; k < 3; ++k) p[k] = c[k] + r[k] * x * unit + u[k] * y * unit;
+    };
+    constexpr double kOuterX = 7.5, kOuterY = 9.5, kBorder = 1.5, kInner = 0.5;
+    const auto diamond = [&](double sx, double sy, double (&p)[4][3]) {
+        at(0.0, sy, p[0]); at(sx, 0.0, p[1]); at(0.0, -sy, p[2]); at(-sx, 0.0, p[3]);
+    };
+    const auto shade = [&](float k, float alpha, float (&o)[4]) {
+        for (int i = 0; i < 3; ++i) o[i] = k >= 0 ? rgba[i] + (1.0F - rgba[i]) * k : rgba[i] * (1.0F + k);
+        o[3] = alpha;
+    };
+    double edge[4][3]{}, outer[4][3]{}, inner[4][3]{};
+    diamond(kOuterX + kBorder, kOuterY + kBorder * 1.25, edge);
+    diamond(kOuterX, kOuterY, outer);
+    diamond(kOuterX * kInner, kOuterY * kInner, inner);
+    const auto band = [&](const double (&big)[4][3], const double (&small)[4][3], int side, const float* color) {
+        const int a = side, b = (side + 1) & 3;
+        const double p[4][3] = {{big[a][0], big[a][1], big[a][2]}, {big[b][0], big[b][1], big[b][2]},
+                                {small[b][0], small[b][1], small[b][2]}, {small[a][0], small[a][1], small[a][2]}};
+        pushMarkerQuad(out, p, color);
+    };
+    const float border[4] = {0.0F, 0.0F, 0.0F, 0.6F};
+    for (int side = 0; side < 4; ++side) band(edge, outer, side, border);
+    constexpr float kShade[4] = {0.15F, -0.45F, -0.25F, 0.5F};
+    for (int side = 0; side < 4; ++side) {
+        float color[4]{};
+        shade(kShade[side], 1.0F, color);
+        band(outer, inner, side, color);
+    }
+    float face[4]{};
+    if (hollow) {
+        face[3] = 0.2F;
+    } else {
+        shade(0.05F, 1.0F, face);
+    }
+    pushMarkerQuad(out, inner, face);
+}
+
+__declspec(noinline) bool runMarkerJob(void* ctx, void* tess, const void* material, const MarkerQuad* quads,
+                                       std::size_t count, std::uint32_t limit, DWORD& code)
+{
+    bool building = false;
+    __try {
+        auto* const t = static_cast<unsigned char*>(tess);
+        float* color = nullptr;
+        std::memcpy(&color, static_cast<unsigned char*>(ctx) + kCtxColor, sizeof(color));
+        const std::uint32_t batch = limit & ~3U;
+        std::size_t at = 0;
+        while (at < count) {
+            if (t[kTessBuilding] != 0 || t[kTessVoid] != 0) return true;
+            g_begin(tess, nullptr, kPrimitiveQuads, 0, false);
+            building = true;
+            if (t[kTessBuilding] == 0) return true;
+            const float zero[3] = {0.0F, 0.0F, 0.0F};
+            const float one[3] = {1.0F, 1.0F, 1.0F};
+            std::memcpy(t + kTessOffset, zero, sizeof(zero));
+            std::memcpy(t + kTessScale, one, sizeof(one));
+            t[kTessUseMatrix] = 0;
+            t[kTessNoColor] = 0;
+            std::uint32_t used = 0;
+            for (; at < count; ++at) {
+                if (used + 4U > batch && used != 0) break;
+                const MarkerQuad& q = quads[at];
+                g_color(tess, q.rgba[0], q.rgba[1], q.rgba[2], q.rgba[3]);
+                for (int i = 0; i < 4; ++i) g_vertex(tess, q.v[i][0], q.v[i][1], q.v[i][2]);
+                used += 4U;
+            }
+            if (color != nullptr) {
+                const float white[4] = {1.0F, 1.0F, 1.0F, 1.0F};
+                std::memcpy(color, white, sizeof(white));
+                reinterpret_cast<unsigned char*>(color)[0x10] = 1;
+            }
+            alignas(16) unsigned char texture[0x40] = {};
+            g_render(ctx, tess, material, texture);
+            building = false;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        code = GetExceptionCode();
+        if (building) resetTessellator(tess);
+        return false;
+    }
+}
+
+std::atomic<bool> g_markersBroken{false};
+
+void drawMarkers(void* lrp, void* ctx, std::vector<std::pair<double, MarkerQuad>>& quads)
+{
+    if (quads.empty() || g_markersBroken.load(std::memory_order_relaxed)) return;
+    const void* const material = materialFor(lrp, kDebugOnTopMode);
+    void* tess = nullptr;
+    std::uint32_t limit = 0;
+    if (material == nullptr) {
+        notice::failOnce("WorldMesh.markerMaterial", L"WorldMesh: the name_tag material was not found; waypoint markers are not drawn",
+                         "Waypoint markers are not drawn: their material was not found");
+        return;
+    }
+    if (!memory::copyGuarded(static_cast<std::byte*>(ctx) + kCtxTess, &tess, sizeof(tess)) || tess == nullptr
+        || !memory::copyGuarded(static_cast<std::byte*>(tess) + kTessLimit, &limit, sizeof(limit))) return;
+    if (!usableTessLimit(limit)) return;
+    std::stable_sort(quads.begin(), quads.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<MarkerQuad> flat;
+    flat.reserve(quads.size());
+    for (const auto& one : quads) flat.push_back(one.second);
+    TessSaved saved{};
+    if (!saveState(ctx, tess, saved)) return;
+    DWORD code = 0;
+    const bool ok = runMarkerJob(ctx, tess, material, flat.data(), flat.size(), limit, code);
+    restoreState(ctx, tess, saved);
+    if (!ok) {
+        g_markersBroken.store(true, std::memory_order_relaxed);
+        notice::failOnce("WorldMesh.markerFailed", std::format(L"WorldMesh: waypoint markers failed (exception {:08X}); markers are disabled", code),
+                         "Waypoint markers failed inside the game and were disabled");
+    }
 }
 
 void drawWorldTags(void* lrp, void* ctx, void* view, void* extra)
@@ -1746,9 +2003,16 @@ void drawWorldTags(void* lrp, void* ctx, void* view, void* extra)
     std::vector<WorldTag> tags;
     { std::lock_guard lock(g_tagMutex); tags = g_worldTags; }
     if (tags.empty() || !worldTagsAvailable() || !lrp || !ctx || !view || !extra) return;
-    const auto* back = materialFor(lrp, 2);
-    const auto* textMaterial = materialFor(lrp, 7);
-    if (!back || !textMaterial) { g_tagsNoMaterial.store(true); g_tagsSkipped.fetch_add(tags.size()); return; }
+    const bool anyOnTop = std::any_of(tags.begin(), tags.end(), [](const WorldTag& t) { return !t.depthTested; });
+    const bool anyDepth = std::any_of(tags.begin(), tags.end(), [](const WorldTag& t) { return t.depthTested; });
+    const void* const onTopBack = anyOnTop ? materialFor(lrp, 2) : nullptr;
+    const void* const onTopText = anyOnTop ? materialFor(lrp, 7) : nullptr;
+    const void* const depthBack = anyDepth ? materialFor(lrp, 5) : nullptr;
+    const void* const depthText = anyDepth ? materialFor(lrp, 8) : nullptr;
+    const bool onTopOk = onTopBack != nullptr && onTopText != nullptr;
+    const bool depthOk = depthBack != nullptr && depthText != nullptr;
+    if ((anyOnTop && !onTopOk) || (anyDepth && !depthOk)) g_tagsNoMaterial.store(true);
+    if (!onTopOk && !depthOk) { g_tagsSkipped.fetch_add(tags.size()); return; }
     float camera[3]{};
     void* arg5 = nullptr;
     if (!memory::copyGuarded(view, camera, sizeof(camera)) || !std::isfinite(camera[0])
@@ -1756,15 +2020,29 @@ void drawWorldTags(void* lrp, void* ctx, void* view, void* extra)
         g_tagsSkipped.fetch_add(tags.size()); return;
     }
     constexpr double kTagDrawDistance = 64.0;
+    std::vector<MarkerQuad> markerQuads;
+    std::vector<std::pair<double, MarkerQuad>> markerOrder;
     for (const auto& tag : tags) {
+        if (tag.depthTested ? !depthOk : !onTopOk) { ++g_tagsSkipped; continue; }
+        const void* const back = tag.depthTested ? depthBack : onTopBack;
+        const void* const textMaterial = tag.depthTested ? depthText : onTopText;
         const double dx = tag.pos[0] - camera[0], dy = tag.pos[1] - camera[1], dz = tag.pos[2] - camera[2];
         const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-        const double pull = distance > kTagDrawDistance ? kTagDrawDistance / distance : 1.0;
-        const float scale = static_cast<float>(tag.size * std::max(distance * pull, 4.0) / 8.0);
+        const double pull = !tag.depthTested && distance > kTagDrawDistance ? kTagDrawDistance / distance : 1.0;
+        const float scale = tag.fixedSize ? static_cast<float>(tag.size * pull)
+                                          : static_cast<float>(tag.size * std::max(distance * pull, 4.0) / 8.0);
         const float position[]{static_cast<float>(camera[0] + dx * pull),
             static_cast<float>(camera[1] + dy * pull + tag.lift * scale * (1.6 / 60.0)), static_cast<float>(camera[2] + dz * pull)};
         if (!std::isfinite(distance) || !std::isfinite(scale) || scale <= 0 || !std::isfinite(position[0])
             || !std::isfinite(position[1]) || !std::isfinite(position[2])) { ++g_tagsSkipped; continue; }
+        if (tag.marker != WorldTag::Marker::None) {
+            const double c[3] = {position[0] - camera[0], position[1] - camera[1], position[2] - camera[2]};
+            markerQuads.clear();
+            buildMarker(markerQuads, c, scale * (1.6 / 60.0), tag.backRgba, tag.marker == WorldTag::Marker::Hollow);
+            for (const MarkerQuad& q : markerQuads) markerOrder.emplace_back(distance, q);
+            ++g_tagsDrawn;
+            continue;
+        }
         std::string text = tag.text.empty() ? " " : tag.text;
         if (tag.appendDistance) text += std::format("  {:.0f}m", std::round(distance));
         int width = 0;
@@ -1792,6 +2070,7 @@ void drawWorldTags(void* lrp, void* ctx, void* view, void* extra)
         }
         ++g_tagsDrawn;
     }
+    drawMarkers(lrp, ctx, markerOrder);
 }
 void __fastcall detourNameTagStage(void* lrp, void* ctx, void* view, void* extra)
 {
@@ -1800,21 +2079,32 @@ void __fastcall detourNameTagStage(void* lrp, void* ctx, void* view, void* extra
     if (g_teardown.load(std::memory_order_acquire)) {
         return;
     }
+    BlockSelection::drawLate(lrp, ctx);
     if (g_inside.exchange(true, std::memory_order_seq_cst)) {
         return;
     }
-    ghostmesh::drawFrame(lrp, ctx);
-    drawBoxes(lrp, ctx);
-    drawDebugLines(lrp, ctx);
-    drawWorldTags(lrp, ctx, view, extra);
+    try {
+        ghostmesh::drawFrame(lrp, ctx);
+        blockshape::process(lrp, ctx);
+        drawBoxes(lrp, ctx);
+        drawDebugLines(lrp, ctx);
+        drawWorldTags(lrp, ctx, view, extra);
+    } catch (const std::exception&) {
+        g_inside.store(false, std::memory_order_release);
+        notice::failOnce("WorldMesh.frame", L"WorldMesh: frame construction failed", "A world overlay frame could not be drawn");
+        return;
+    }
     g_inside.store(false, std::memory_order_release);
 }
 
 }
 
-void setWorldTags(std::vector<WorldTag> tags)
+void setWorldTags(std::vector<WorldTag> tags, TagSource source)
 {
     std::lock_guard lock(g_tagMutex);
+    g_sourceTags[static_cast<int>(source)] = std::move(tags);
+    tags.clear();
+    for (const auto& kept : g_sourceTags) tags.insert(tags.end(), kept.begin(), kept.end());
     if (!tags.empty() && g_worldTags.empty()) g_tagsWantedAt.store(GetTickCount64());
     if (tags.empty()) g_tagsWantedAt.store(0);
     g_worldTags = std::move(tags);
@@ -1866,13 +2156,13 @@ bool installHooks()
     ghostmesh::resolve();
     if (stage == nullptr || g_begin == nullptr || g_vertex == nullptr || g_color == nullptr
         || g_render == nullptr) {
-        log().warn(L"WorldMesh: the immediate-mesh path is incomplete (stage {} / begin {} / "
+        (notice::failOnce("WorldMesh.nbD2213", L"WorldMesh: the immediate-mesh path is incomplete", "WorldMesh: the immediate-mesh path is incomplete"), log().warn(L"WorldMesh: the immediate-mesh path is incomplete (stage {} / begin {} / "
                    L"vertex {} / color {} / draw {})",
                    stage != nullptr,
                    g_begin != nullptr,
                    g_vertex != nullptr,
                    g_color != nullptr,
-                   g_render != nullptr);
+                   g_render != nullptr));
         return false;
     }
     if (!HookManager::instance().create(stage, reinterpret_cast<void*>(&detourNameTagStage),
@@ -1892,7 +2182,7 @@ static bool active(bool xray)
     }
     const int want = xray ? kDefaultXray
                           : kDefaultFlat;
-    return !g_modeBroken[want & 7].load(std::memory_order_relaxed);
+    return !g_modeBroken[want & 15].load(std::memory_order_relaxed);
 }
 
 void report()
@@ -1900,10 +2190,10 @@ void report()
     ghostmesh::report();
     static bool toldTags = false, toldTagMaterial = false, toldNoTags = false;
     if (!toldTags && g_tagsBroken.load()) {
-        toldTags = true; log().warn(L"WorldMesh: DrawOne raised an exception; world tags stopped");
+        toldTags = true; (notice::failOnce("WorldMesh.nbD2259", L"WorldMesh: DrawOne raised an exception; world tags stopped", "WorldMesh: DrawOne raised an exception; world tags stopped"), log().warn(L"WorldMesh: DrawOne raised an exception; world tags stopped"));
     }
     if (!toldTagMaterial && g_tagsNoMaterial.load()) {
-        toldTagMaterial = true; log().warn(L"WorldMesh: world tag materials unavailable");
+        toldTagMaterial = true; (notice::failOnce("WorldMesh.nbD2262", L"WorldMesh: world tag materials unavailable", "WorldMesh: world tag materials unavailable"), log().warn(L"WorldMesh: world tag materials unavailable"));
     }
     const auto wantedAt = g_tagsWantedAt.load();
     if (!toldNoTags && wantedAt && GetTickCount64() - wantedAt >= 10000 && g_tagsDrawn.load() == 0) {
@@ -1915,10 +2205,11 @@ void report()
     static bool warnedDebugMaterial = false;
     if (!warnedDebugMaterial && g_debugNoMaterial.load(std::memory_order_relaxed) != 0) {
         warnedDebugMaterial = true;
-        log().warn(L"WorldMesh: debug line material unavailable ({} attempts)",
-                   g_debugNoMaterial.load(std::memory_order_relaxed));
+        (notice::failOnce("WorldMesh.nbD2274", L"WorldMesh: the debug line material is unavailable", "WorldMesh: the debug line material is unavailable"), log().warn(L"WorldMesh: debug line material unavailable ({} attempts)",
+                   g_debugNoMaterial.load(std::memory_order_relaxed)));
     }
     if (!g_installed.load(std::memory_order_acquire)) {
+        notice::failOnce("WorldMesh.install", L"WorldMesh: hooks could not be installed; world meshes are disabled", "World mesh drawing is unavailable");
         return;
     }
     static unsigned long long last = 0;
@@ -1946,8 +2237,8 @@ void report()
         static bool toldLine = false;
         if (!toldLine) {
             toldLine = true;
-            log().warn(L"WorldMesh: the outline material could not be resolved, so color boxes "
-                       L"are drawn without outlines ({} frame(s))", noLine);
+            (notice::failOnce("WorldMesh.nbD2309", L"WorldMesh: the outline material could not be resolved, so color boxes are drawn without outlines", "WorldMesh: the outline material could not be resolved, so color boxes are drawn without outlines"), log().warn(L"WorldMesh: the outline material could not be resolved, so color boxes "
+                       L"are drawn without outlines ({} frame(s))", noLine));
         }
     }
     if (drawn != 0 || noMaterial != 0 || camShifted != 0 || badCtx != 0 || boxes::boxesOn()) {
@@ -1961,7 +2252,7 @@ void report()
     const auto snap = schematicworld::renderSnapshot();
     if (!snap || std::none_of(snap->sections.begin(), snap->sections.end(),
         [](const auto& view) { return view.diff && view.diff->anyColor; })) return;
-    const bool worldDrawn = GameData::instance().msSinceView() <= 2000ULL;
+    const bool worldDrawn = !GameData::instance().viewLost(GameData::kViewGoneFrames, 2000);
     if (totalCalls == 0 && worldDrawn) {
         notice::failOnce("WorldMesh.noStage",
                          L"WorldMesh: the name-tag stage was never called, so color boxes cannot be drawn",
@@ -1975,7 +2266,7 @@ void report()
         log().warn(L"WorldMesh: the color boxes cannot be drawn ({} material {} / "
                    L"resolved {} / stage calls {}); no other path draws them",
                    xray ? L"see-through (name tag)" : L"not see-through (selection overlay)", want,
-                   (want > 0 && !g_modeBroken[want & 7].load(std::memory_order_relaxed)) ? L"yes" : L"no",
+                   (want > 0 && !g_modeBroken[want & 15].load(std::memory_order_relaxed)) ? L"yes" : L"no",
                    calls);
     }
     if (drawn == 0 && (calls != 0 || worldDrawn || badCtx != 0 || noMaterial != 0 || camShifted != 0)) {
@@ -1990,7 +2281,8 @@ void report()
 }
 void shutdown()
 {
-    setWorldTags({});
+    for (int source = 0; source < static_cast<int>(TagSource::Count); ++source)
+        setWorldTags({}, static_cast<TagSource>(source));
     ghostmesh::shutdown();
     {
         std::lock_guard lock(g_debugMutex);

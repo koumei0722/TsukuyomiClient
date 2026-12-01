@@ -153,6 +153,19 @@ std::size_t functionSize(const void* address)
     return static_cast<std::size_t>(entry->EndAddress - entry->BeginAddress);
 }
 
+const std::byte* functionStart(const void* address)
+{
+    if (address == nullptr || !inGameModule(address)) {
+        return nullptr;
+    }
+    std::uintptr_t imageBase = 0;
+    const PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(address), &imageBase, nullptr);
+    if (entry == nullptr || imageBase == 0 || entry->EndAddress <= entry->BeginAddress) {
+        return nullptr;
+    }
+    return reinterpret_cast<const std::byte*>(imageBase + entry->BeginAddress);
+}
+
 void* allocateNear(const void* target, bool executable)
 {
     if (target == nullptr) {
@@ -205,5 +218,60 @@ void* allocateNear(const void* target, bool executable)
     }
     return nullptr;
 }
+
+namespace {
+
+thread_local int t_expectedFaults = 0;
+
+LONG heapScanFilter(DWORD code)
+{
+    return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER
+                                                                                  : EXCEPTION_CONTINUE_SEARCH;
+}
+
+bool scanHeapRegion(const std::uintptr_t* begin, std::size_t words, std::uintptr_t needle, void** out, int cap,
+                    int& found, WordFilter accept)
+{
+    __try {
+        for (std::size_t i = 0; i < words && found < cap; ++i) {
+            if (begin[i] == needle && (accept == nullptr || accept(begin + i))) {
+                out[found++] = const_cast<std::uintptr_t*>(begin + i);
+            }
+        }
+        return true;
+    } __except (heapScanFilter(GetExceptionCode())) {
+        return false;
+    }
+}
+
+}
+
+int scanHeapWords(std::uintptr_t needle, void** out, int cap, std::size_t maxRegion, const std::atomic<bool>* stop,
+                  WordFilter accept)
+{
+    const ExpectFaults expect;
+    int found = 0;
+    MEMORY_BASIC_INFORMATION info{};
+    for (auto* at = reinterpret_cast<std::uint8_t*>(std::uintptr_t{0x10000});
+         (stop == nullptr || !stop->load(std::memory_order_relaxed)) && found < cap
+         && VirtualQuery(at, &info, sizeof(info)) == sizeof(info);
+         at = static_cast<std::uint8_t*>(info.BaseAddress) + info.RegionSize) {
+        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || info.Protect != PAGE_READWRITE
+            || info.RegionSize > maxRegion) {
+            continue;
+        }
+        scanHeapRegion(static_cast<const std::uintptr_t*>(info.BaseAddress), info.RegionSize / sizeof(std::uintptr_t),
+                       needle, out, cap, found, accept);
+    }
+    return found;
+}
+
+bool faultsExpected()
+{
+    return t_expectedFaults != 0;
+}
+
+ExpectFaults::ExpectFaults() { ++t_expectedFaults; }
+ExpectFaults::~ExpectFaults() { --t_expectedFaults; }
 
 }

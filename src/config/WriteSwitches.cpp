@@ -35,6 +35,8 @@ std::string readWholeFile(const std::filesystem::path& path, bool& existed)
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        existed = error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
         return {};
     }
     existed = true;
@@ -46,7 +48,7 @@ std::string readWholeFile(const std::filesystem::path& path, bool& existed)
         if (!ReadFile(file, text.data(), static_cast<DWORD>(text.size()), &got, nullptr)) {
             text.clear();
         } else {
-            text.resize(got);
+            if (got != text.size()) text.clear();
         }
     }
     CloseHandle(file);
@@ -82,20 +84,21 @@ void load()
     try {
         const std::filesystem::path path = paths::hooksFile();
         if (path.empty()) {
+            g_fileBroken = true;
             return;
         }
         const std::string text = readWholeFile(path, g_fileExisted);
         if (!g_fileExisted) {
             return;
         }
+        if (text.empty()) {
+            g_fileBroken = true;
+            return;
+        }
         if (!parse(text, g_readHooks, g_readPatches, &g_invalid)) {
             g_fileBroken = true;
             return;
         }
-        std::erase_if(g_invalid, [](const std::string& key) {
-            const std::size_t dot = key.find('.');
-            return !isKnown(dot == std::string::npos ? key : key.substr(dot + 1));
-        });
         for (const auto& [name, on] : g_readHooks) {
             if (!isRetired(name)) {
                 g_values[name] = on;
@@ -206,9 +209,11 @@ void finishStartup()
         log().info(L"hooks.json: every hook and patch is on");
     }
     for (const std::string& name : g_invalid) {
-        log().warn(L"hooks.json: \"{}\" is not true/false; it is reset to true", toUtf16(name));
+        notice::failOnce("WriteSwitches.invalid." + name,
+                         L"hooks.json: " + toUtf16(name) + L" is not true/false; using ON without rewriting the file",
+                         modtext::Text{"tsukuyomi.notice.hooksJsonInvalid", "hooks.json: %s is not true/false; using ON and preserving the file", {name}});
     }
-    if (g_fileExisted && !missing && retired == 0 && g_invalid.empty()) {
+    if (!g_invalid.empty() || (g_fileExisted && !missing && retired == 0)) {
         return;
     }
     const std::string text = render(known);

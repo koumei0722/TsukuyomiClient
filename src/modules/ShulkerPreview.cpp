@@ -1,3 +1,5 @@
+#include <format>
+#include "core/Notice.h"
 #include "modules/ShulkerPreview.h"
 
 #include "config/WriteSwitches.h"
@@ -19,7 +21,7 @@ namespace tsukuyomi {
 namespace {
 
 namespace cui = containerui;
-using json = nlohmann::json;
+using json = tsukuyomi::Json;
 
 std::string miniDefinition()
 {
@@ -86,6 +88,7 @@ void ShulkerPreview::onScansReady()
 
 void ShulkerPreview::shutdown()
 {
+    m_hudGate.close();
     cui::removeObserver(this);
     cui::detachPersistentCollectionInt();
     const std::lock_guard<std::mutex> lock(m_stacksLock);
@@ -139,7 +142,7 @@ MenuItem ShulkerPreview::buildMenu()
     return item;
 }
 
-void ShulkerPreview::loadConfig(const nlohmann::json& section)
+void ShulkerPreview::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     std::vector<int> combo;
@@ -153,7 +156,7 @@ void ShulkerPreview::loadConfig(const nlohmann::json& section)
     m_previewKey.set(std::move(combo));
 }
 
-void ShulkerPreview::saveConfig(nlohmann::json& section) const
+void ShulkerPreview::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["previewKeys"] = m_previewKey.combo();
@@ -211,7 +214,12 @@ void ShulkerPreview::onScreenCreated(void* ctrl)
         static bool told = false;
         if (!told) {
             told = true;
-            log().warn(L"ShulkerPreview: the full-box icon binding could not be registered");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ShulkerPreview.failure264", L"ShulkerPreview: the full-box icon binding could not be registered", "ShulkerPreview: the full-box icon binding could not be registered");
+                }
+            } while (false);
         }
     }
     if (tooltipAvailable()) {
@@ -229,11 +237,14 @@ void ShulkerPreview::onScreenCreated(void* ctrl)
         constexpr int kExpected = 2 + 2 + kSlots + 2;
         static std::atomic<int> logs{0};
         if (logs.fetch_add(1, std::memory_order_relaxed) < 3) {
-            if (bound == kExpected) {
-                log().info(L"ShulkerPreview: the tooltip grid bindings were registered on the screen");
-            } else {
-                log().warn(L"ShulkerPreview: only {} of {} tooltip grid bindings were registered",
-                           bound, kExpected);
+            if (bound != kExpected) {
+                do {
+                    static std::atomic_bool nbTold{false};
+                    if (!nbTold.exchange(true)) {
+                        notice::failOnce("ShulkerPreview.notice292", std::format(L"ShulkerPreview: only {} of {} tooltip grid bindings were registered",
+                           bound, kExpected), "ShulkerPreview: some tooltip grid bindings could not be registered");
+                    }
+                } while (false);
             }
         }
     }
@@ -288,17 +299,21 @@ int ShulkerPreview::miniIconHud(void* ctrl, const std::string& coll, int index, 
 void ShulkerPreview::onHudCreated(void* ctrl)
 {
     ShulkerPreview& self = instance();
-    if (!self.miniAvailable()) {
+    const ShutdownGate::Guard registration(self.m_hudGate);
+    if (!registration || !self.miniAvailable()) {
         return;
     }
     self.m_forgetNames.store(true, std::memory_order_release);
     static std::atomic<int> logs{0};
     const bool bound = cui::bindPersistentCollectionInt(ctrl, "#tk_sp_mini", 0, &ShulkerPreview::miniIconHud, 0);
     if (logs.fetch_add(1, std::memory_order_relaxed) < 4) {
-        if (bound) {
-            log().info(L"ShulkerPreview: the full-box icon binding was registered on the HUD");
-        } else {
-            log().warn(L"ShulkerPreview: the full-box icon binding could not be registered on the HUD");
+        if (!bound) {
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ShulkerPreview.failure363", L"ShulkerPreview: the full-box icon binding could not be registered on the HUD", "ShulkerPreview: the full-box icon binding could not be registered on the HUD");
+                }
+            } while (false);
         }
     }
 }

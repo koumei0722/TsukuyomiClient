@@ -11,9 +11,10 @@ class Client {
 public:
     static Client& instance();
 
-    void run();
+    bool run();
 
     void requestUnload();
+    void markUnsafeToUnload() { m_unsafeToUnload.store(true, std::memory_order_release); }
     bool unloadRequested() const;
 
 private:
@@ -21,7 +22,7 @@ private:
 
     void startup();
     void mainLoop();
-    void shutdown();
+    bool shutdown();
 
     void registerModules();
     void loadHotkeys();
@@ -33,6 +34,7 @@ private:
     std::chrono::steady_clock::time_point m_settingsCheckAt{};
 
     std::atomic<bool> m_unloadRequested{false};
+    std::atomic<bool> m_unsafeToUnload{false};
 
     Hotkey m_unloadKey;
 };

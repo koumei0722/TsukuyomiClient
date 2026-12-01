@@ -88,4 +88,10 @@ std::filesystem::path schematicsDir()
     return out;
 }
 
+std::filesystem::path terrainDir()
+{
+    const auto& dir = dataDir();
+    return dir.empty() ? std::filesystem::path{} : dir / L"terrain";
+}
+
 }

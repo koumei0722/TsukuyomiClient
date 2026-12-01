@@ -1,6 +1,8 @@
 #pragma once
 
+#include "game/ModText.h"
 #include <atomic>
+#include "game/ModText.h"
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -25,9 +27,29 @@
 #include "game/PasteCommands.h"
 #include "game/SchematicPlacements.h"
 #include "game/LevelDbIndex.h"
+#include "game/LookPlacement.h"
 #include "input/Hotkey.h"
 #include "modules/Module.h"
 #include "render/DebugLine.h"
+
+namespace tsukuyomi::schematic {
+inline void mergeProvisional(PlacementFile& file, PlacementFile provisional)
+{
+    std::set<std::uint64_t> ids;
+    for (const auto& spec : file.placements) ids.insert(spec.id);
+    for (auto& spec : provisional.placements) {
+        const bool selected = spec.id == provisional.selected;
+        if (ids.contains(spec.id)) {
+            while (!file.nextId || file.nextId == UINT64_MAX || ids.contains(file.nextId)) ++file.nextId;
+            spec.id = file.nextId++;
+        }
+        ids.insert(spec.id);
+        file.nextId = std::max(file.nextId, spec.id + 1);
+        if (selected) file.selected = spec.id;
+        file.placements.push_back(std::move(spec));
+    }
+}
+}
 
 namespace tsukuyomi {
 
@@ -40,8 +62,8 @@ public:
     bool available() const override { return true; }
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
 
@@ -55,6 +77,7 @@ public:
     void shutdown() override;
 
     void onPlayerViewUpdate();
+    bool requestBoxSave(const std::int32_t lo[3], const std::int32_t hi[3], std::wstring name);
     bool onBuildBlock(void* gameMode, void* blockPos, unsigned char face, unsigned char extra,
                       bool simTick, bool& handled);
     bool onUseItem(void* gameMode, bool& handled);
@@ -89,28 +112,29 @@ private:
         std::shared_ptr<schematic::CellSet> cells;
         schematic::LayerFilter layer;
         paste::Replace replace = paste::Replace::None;
-        bool visibleOnly = false, mute = true, muted = false, sending = false;
+        bool visibleOnly = false, sending = false;
         std::uint64_t worldGeneration = 0, worldEntry = 0;
         std::size_t section = 0, missing = 0, water = 0, sent = 0, blocks = 0;
-        unsigned long long sentAt = 0;
+        lookplace::InputStamp sentAt;
         std::unordered_map<const void*, std::string> arguments;
         std::vector<paste::Cell> runs;
         std::vector<paste::Command> commands;
-        std::string error;
+        modtext::Text error;
     };
     void startPaste(std::uint64_t placement);
     void stepPaste();
-    void finishPaste(const std::string& reason);
-    void setPasteStatus(std::string status);
+    void finishPaste(modtext::Text reason);
+    void setPasteStatus(modtext::Text status);
+    void setPasteStatuses(std::vector<modtext::Text> statuses);
     void preparePaste(PasteJob& job);
     std::unique_ptr<PasteJob> m_pasteJob;
     std::unique_ptr<PasteJob> m_pasteWork, m_pasteDone;
     std::atomic<bool> m_pasteBusy{false}, m_pasteStop{false}, m_pasteCancel{false};
     std::atomic<std::uint64_t> m_pasteRequest{0}, m_pasteRevision{0};
     std::atomic<int> m_pasteReplace{0}, m_pastePerTick{8};
-    std::atomic<bool> m_pasteMute{true}, m_pasteVisibleOnly{false};
+    std::atomic<bool> m_pasteVisibleOnly{false};
     mutable std::mutex m_pasteMutex;
-    std::string m_pasteStatus;
+    std::vector<modtext::Text> m_pasteStatus;
     std::uint64_t m_pasteArmedId = 0;
     unsigned long long m_pasteArmedAt = 0, m_pasteRestAt = 0;
 
@@ -148,6 +172,7 @@ public:
     bool fileInfo(std::size_t at, int& sx, int& sy, int& sz, std::size_t& solid) const;
     bool loadFileAsPlacement(std::size_t at);
     bool deleteFile(std::size_t at);
+    void pressDeleteFile(std::size_t at);
     std::size_t placementCount() const;
     std::uint64_t placementId(std::size_t at) const;
     bool placementSpec(std::uint64_t id, schematic::PlacementSpec& out) const;
@@ -186,6 +211,7 @@ public:
 
     void stepLayer(int delta);
     void setLayerHere();
+    bool layerBounds(int axis, int& bottom, int& top) const;
 
     struct MaterialRow {
         std::wstring name;
@@ -229,7 +255,7 @@ public:
 
     bool materialAutoCollect() const;
     void toggleMaterialAutoCollect();
-    void queueChat(std::string message);
+    void queueChat(modtext::Text message);
 
     bool verifierScopeAll() const { return m_verifierAll.load(); }
     void setVerifierScopeAll(bool all);
@@ -256,8 +282,10 @@ private:
     std::vector<std::unique_ptr<PlacementEntry>> m_placements;
     std::atomic<std::uint64_t> m_selectedId{0};
     std::uint64_t m_nextId = 1;
-    nlohmann::json m_legacyBlueprints = nlohmann::json::array();
-    bool m_placementsMigrated = false, m_migrationPending = false;
+    std::uint64_t m_retryPaletteAt = 0;
+    std::map<std::pair<std::string, std::string>, std::string> m_pendingFiles;
+    unsigned long long m_retryFilesAt = 0;
+    void retryFilesLocked();
     bool m_worldWriteBlocked = false;
     std::string m_worldKey, m_worldKind, m_worldLevelId, m_worldName;
     std::uint64_t m_worldEntry = 0, m_placementsRevision = 0;
@@ -289,6 +317,7 @@ private:
     void leaveWorld();
     bool saveWorldLocked();
     void saveWorld(bool force);
+    void refreshRadius(unsigned long long now);
     void syncPlacementRange();
     void updateOutlines();
     struct OutlineJob {
@@ -361,12 +390,14 @@ private:
         std::uint64_t worldGeneration = 0;
         std::filesystem::path path;
         std::unordered_map<const void*,std::uint16_t> palette;
-        std::string status;
-        bool allocate = true, ok = false;
+        modtext::Text status;
+        bool allocate = true, ok = false, notify = false;
     };
     void runSelectionSave(SelectionSaveJob& job);
     void stepSelection();
     void startSelectionSave();
+    void startSelectionSave(selection::Area area, std::wstring name, bool notify);
+    void setSelectionSaveStatus(modtext::Text status, bool notify);
     void updateSelectionLines();
     bool saveSelectionLocked(bool force = true);
     void loadSelectionLocked(bool keepCurrent);
@@ -375,7 +406,7 @@ private:
     bool m_areaDirty = false, m_areaWriteBlocked = false;
     unsigned long long m_areaDirtyAt = 0, m_areaSaveAttemptAt = 0;
     std::wstring m_areaFileName = L"Unnamed";
-    std::string m_areaSaveStatus;
+    modtext::Text m_areaSaveStatus;
     std::atomic<std::uint64_t> m_areaRevision{1};
     std::uint64_t m_areaLinesRevision = 0;
     bool m_areaLinesEnabled = false;
@@ -423,14 +454,12 @@ private:
     std::uint64_t m_easyPressSeq = 0, m_easyTargetAt = 0;
     bool m_easyPressSeen = false, m_easyTargetSeen = false;
     std::int32_t m_easyTarget[3]{};
-    std::uint64_t m_easyPickSettleUntil = 0;
-    std::uint64_t m_easyPickInputs = 0;
-    static constexpr std::uint64_t kEasyPickSettleMs = 200;
     std::uint64_t m_easyPickAt = 0;
     bool easyPickSettling();
     struct EasyRetry { bool active = false; std::int32_t pos[3]{}; const void* want = nullptr; std::uint64_t at = 0; int tries = 0; };
     EasyRetry m_easyRetry;
     bool m_inEasyRetry = false;
+    bool m_inEasyWaterFirst = false;
     int m_easyRetryTries = 0;
     static constexpr std::uint64_t kEasyRetryMs = 1500;
     void queueEasyRetry(const schematicworld::SchematicHit& hit);
@@ -468,10 +497,15 @@ private:
         std::uint64_t since = 0, clickAt = 0;
         int clicks = 0;
         bool blind = false;
+        bool byUser = false;
+        std::uint64_t waterAt = 0;
     };
     std::mutex m_watchMutex;
     std::vector<EasyWatch> m_easyWatches;
-    void watchPlacement(const std::int32_t pos[3], const void* want, const void* type);
+    void watchPlacement(const std::int32_t pos[3], const void* want, const void* type, bool byUser = false);
+    bool stepEasyWater(EasyWatch& w, const void* real, void* gameMode, std::uint64_t now);
+    void unwatchPlacement(const std::int32_t pos[3]);
+    void noteEasyRefused(const std::string& block);
     static int safeUseFace(const std::int32_t pos[3]);
     struct ClickPlan {
         int clicks = 0;
@@ -485,16 +519,23 @@ private:
     ClickPlan planClicks(void* gameMode, const std::int32_t pos[3], const materialrules::States& want);
     std::atomic<bool> m_dryRunBroken{false};
     void stepEasyWatch();
-    int slotAt(const std::int32_t pos[3], std::size_t& slot) const;
+    int slotAt(const std::int32_t pos[3], std::size_t& slot, int layer = 0) const;
     const void* wantAt(const std::int32_t pos[3]) const;
+    const void* want2At(const std::int32_t pos[3]) const;
+    bool wantsWaterSource(const void* want2) const;
+    int waterMissingAt(const std::int32_t pos[3]) const;
     static constexpr float kEasyReach = 5.0F;
     std::atomic<unsigned> m_pickSlots{0x1FF};
     Hotkey m_easyToggleKey, m_pickBlockKey;
     mutable std::mutex m_placeNoticeMutex;
     std::set<std::string> m_placeNotices;
-    std::vector<std::string> m_placeMessages;
+    struct PlacementMessage {
+        modtext::Text text;
+        bool prefix;
+    };
+    std::vector<PlacementMessage> m_placeMessages;
     unsigned long long m_restrictedAt = 0;
-    void placeNotice(const std::string& key, const std::string& message);
+    void placeNotice(const std::string& key, modtext::Text message);
     void stepPickBlock();
     bool restrictionItemAt(const std::int32_t pos[3], std::string& item) const;
     bool nearPlacement(const std::int32_t pos[3], int margin) const;
@@ -542,6 +583,15 @@ private:
     void applyLayerFilter();
     schematic::LayerFilter m_layerFilter;
     std::uint64_t m_layerGeneration = 0;
+
+    std::atomic<bool> m_progressBars{false};
+    std::atomic<bool> m_progressHudReady{false};
+    std::string m_progressTotalText, m_progressLayerText;
+    float m_progressTotalClip = -1.0f, m_progressLayerClip = -1.0f;
+    void prepareProgressHud();
+    static void onProgressHudCreated(void* ctrl);
+    void updateProgressHud();
+    void hideProgressHud();
     void syncBoxSections();
     std::unordered_map<schematic::SectionKey, bool, schematic::SectionKeyHash> m_boxSent;
     bool m_boxWasOn = false, m_boxXray = false;
@@ -555,7 +605,7 @@ private:
     int m_verifierOwner = -2;
     std::uint64_t m_verifierIndexGeneration = 0;
     void syncVerifier();
-    int m_radiusChunks = 18, m_boxRadius = 0, m_boxCamX = 0, m_boxCamZ = 0;
+    int m_radiusChunks = -1, m_boxRadius = 0, m_boxCamX = 0, m_boxCamZ = 0;
     unsigned long long m_radiusReadAt = 0;
     std::atomic<bool> m_clearRequest{false};
 

@@ -1,12 +1,15 @@
 #include "game/ClientChat.h"
+#include "core/Notice.h"
 
 #include <Windows.h>
 #include <intrin.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
+#include "config/Config.h"
 #include "core/Logger.h"
 #include "hooks/Detours.h"
 #include "memory/Memory.h"
@@ -29,6 +32,7 @@ using Display = void(__fastcall*)(void*, const StdString*, const OptionalString*
 using SetActionBar = void(__fastcall*)(void*, const StdString*, const OptionalString*);
 bool g_failed = false;
 bool g_reported = false;
+std::atomic<bool> g_muted{false};
 bool g_actionBarFailed = false;
 bool g_actionBarReported = false;
 
@@ -125,8 +129,18 @@ std::int32_t guiDataSlot(void*& client)
 }
 }
 
+void loadConfig()
+{
+    tsukuyomi::Json& section = Config::instance().section("MuteChat");
+    Config::keepOnly(section, {"enabled"});
+    const bool muted = Config::ensureBool(section, "enabled", false);
+    g_muted.store(muted, std::memory_order_relaxed);
+    if (muted) log().info(L"MuteChat: chat output from Tsukuyomi is disabled in Tsukuyomi.json");
+}
+
 bool printLocal(const std::string& utf8)
 {
+    if (g_muted.load(std::memory_order_relaxed)) return true;
     if (g_failed) return false;
     const auto display = Scanner::instance().addressAs<Display>(Target::GuiDataDisplayClientMessage);
     void* client = nullptr;
@@ -143,7 +157,7 @@ bool printLocal(const std::string& utf8)
     const bool shown = callGuarded(client, slot, request, g_failed);
     if (g_failed && !g_reported) {
         g_reported = true;
-        log().warn(L"ClientChat: displaying a local message faulted; further messages are disabled");
+        notice::failOnce("ClientChat.local", L"ClientChat: displaying a local message faulted; local chat disabled and pending replies retained", "Local chat display stopped: a game call faulted");
     }
     return shown;
 }
@@ -164,7 +178,7 @@ bool showActionBar(const std::string& utf8)
     const bool shown = callGuarded(client, slot, request, g_actionBarFailed);
     if (g_actionBarFailed && !g_actionBarReported) {
         g_actionBarReported = true;
-        log().warn(L"ClientChat: showing an actionbar message faulted; further actionbar messages are disabled");
+        notice::failOnce("ClientChat.actionBar", L"ClientChat: actionbar display faulted; actionbar disabled", "Actionbar display stopped: a game call faulted");
     }
     return shown;
 }

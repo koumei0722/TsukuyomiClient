@@ -41,9 +41,6 @@ struct CellPosHash {
     std::size_t operator()(const CellPos& pos) const noexcept;
 };
 
-std::vector<CellPos> regionChunks(const std::vector<Box>& boxes, std::size_t limit,
-                                  bool& truncated);
-
 struct Loaded {
     std::shared_ptr<const structure::Structure> data;
     const char* why = nullptr;

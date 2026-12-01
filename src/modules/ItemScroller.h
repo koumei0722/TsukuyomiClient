@@ -14,11 +14,21 @@
 #include <string>
 #include <vector>
 
+#include "game/ReplyWait.h"
 #include "game/ContainerUi.h"
 #include "game/TradeUi.h"
 #include "input/Hotkey.h"
 #include "modules/Module.h"
 #include "modules/ItemScrollerLogic.h"
+
+namespace tsukuyomi::itemscrollerlogic {
+inline int dragColumns(std::string_view collection, int size)
+{
+    if (collection == "hotbar_items" || collection == "inventory_items" || collection == "combined_hotbar_and_inventory_items") return 9;
+    if (collection == "crafting_input_items") return size == 9 ? 3 : size == 4 ? 2 : 0;
+    return 0;
+}
+}
 
 namespace tsukuyomi {
 
@@ -30,8 +40,8 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
     void onScansReady() override;
     void shutdown() override;
 
@@ -45,6 +55,21 @@ public:
     void onTradeScreenHeldOffstack();
     void onOffstackTradeReleased();
     void onPlayerViewUpdate();
+
+    itemscrollerlogic::Recipe recipeByNumber(int number);
+    static bool recipeFitsGrid(const itemscrollerlogic::Recipe& recipe, int gridSize);
+    struct BotCraft {
+        bool harvestReady = false;
+        bool fillUnfinished = false;
+        replywait::Mark pendingSince{};
+        bool timedOut = false;
+        bool leaveOne = false;
+    };
+    enum class BotCraftStatus { Working, Exhausted, Failed };
+    BotCraftStatus botCraftStep(const itemscrollerlogic::Recipe& recipe, BotCraft& state);
+    bool botCraftPutBack(const itemscrollerlogic::Recipe& recipe, BotCraft& state);
+    int craftingGridSize() const;
+    int botMoveAllButOne(const std::string& coll, int index);
 
 protected:
     void onUpdate() override;
@@ -159,12 +184,19 @@ private:
     bool placeFromCursor(const Slot& slot, int items);
     bool pendingStacks() const;
     bool craftPendingSettled();
-    unsigned long long m_craftPendingSince = 0;
+    bool craftHooksReady() const;
+    replywait::Mark m_craftPendingSince{};
+    bool m_craftPendingTimedOut = false;
     bool gridOrCursorPending() const;
     bool m_harvestReady = false;
+    bool m_fillUnfinished = false;
     bool m_mcActiveWas = false;
+    bool m_leaveOne = false;
+    int movableIn(const Slot& s) const;
     void endMassCraftSession();
-    void massCraftStep();
+    enum class MassCraftProgress { Busy, Exhausted };
+    MassCraftProgress massCraftStep(const Recipe& recipe);
+    struct BotCraftSwap;
     void putBackCursor(const Recipe& recipe);
     Ingredient ingredientOf(const void* stack) const;
     void storeRecipeFromGrid(bool clearIfEmpty);
@@ -190,7 +222,7 @@ private:
 
     struct RecipeView {
         bool visible;
-        char page[16];
+        int page;
         int item[kRecipesPerPage];
         bool selected[kRecipesPerPage];
         char number[kRecipesPerPage][8];
@@ -203,6 +235,7 @@ private:
     void updateRecipeView();
     void handleViewInput();
     bool viewHovered(int& entryIndex) const;
+    static void onSlotButtonReleased(std::uintptr_t);
     int idAuxOf(const Ingredient& ing);
     static bool viewBool(std::uintptr_t arg);
     static int viewInt(std::uintptr_t arg);
@@ -230,7 +263,7 @@ private:
     void tradeScreenTick(bool offstack);
     void* m_autoTradeCtrl = nullptr;
     bool m_autoTradeWanted = false;
-    bool m_autoTradeOffstack = false;
+    std::atomic_bool m_autoTradeOffstack{false};
     unsigned long long m_offstackTickMs = 0;
     int m_autoTradePhase = 0;
     int m_autoTradeTicks = 0;
@@ -247,7 +280,6 @@ private:
     std::vector<int> m_favTierCounts;
     bool m_favTierSet = false;
     int tradeTierLimit(void* ctrl) const;
-    int m_unlockSent = -2;
     std::string m_orderSig;
     int m_orderTicks = 0;
     unsigned m_favVersion = 0;
@@ -289,7 +321,7 @@ private:
     void pushListJob(std::function<std::vector<Slot>()> collect, std::function<bool(const Slot&)> unit);
 
     static constexpr int kHotkeyCount = 29;
-    bool readHotkeys(const nlohmann::json& section, std::array<std::vector<int>, kHotkeyCount>& out,
+    bool readHotkeys(const tsukuyomi::Json& section, std::array<std::vector<int>, kHotkeyCount>& out,
                      std::array<std::string, kHotkeyCount>& text) const;
     void watchConfigFile();
     void applyPendingKeys();
@@ -348,6 +380,7 @@ private:
         return slots;
     }();
     int m_namedButtons[6]{-1, -1, -1, -1, -1, -1};
+    std::uint32_t m_rightPressId = 0;
     static std::array<KeySetting, kKeyCount> makeKeys();
 
     static constexpr const wchar_t* kDefaultTopPriority =
@@ -359,9 +392,8 @@ private:
     static constexpr const wchar_t* kDefaultCategoryOrder = L"construction,equipment,items,nature,other";
 
     std::atomic<bool> m_massCraftHold{false};
-    bool m_villagerTradeUnlockAllTiers = false;
-    bool m_villagerTradeFavoritesOnOpen = false;
-    bool m_villagerTradeOnOpenThrowResults = false;
+    std::atomic_bool m_villagerTradeFavoritesOnOpen = false;
+    std::atomic_bool m_villagerTradeOnOpenThrowResults = false;
     std::wstring m_sortTopPriority{kDefaultTopPriority};
     std::wstring m_sortCategoryOrder{kDefaultCategoryOrder};
 
@@ -385,6 +417,7 @@ private:
     std::array<Recipe, kRecipeCount> m_recipes{};
     int m_selectedRecipe = 0;
     bool m_recipesLoaded = false;
+    bool m_recipesUnreadable = false;
     mutable bool m_recipesDirty = false;
     bool m_recipeViewOpen = false;
     std::array<std::uint64_t, 16> m_viewKeysSeq{};
@@ -395,6 +428,7 @@ private:
     RecipeView m_view{};
     int m_viewHover = -1;
     POINT m_viewHoverAt{};
+    bool m_viewHoverAtKnown = false;
     int m_viewPress = -1;
     bool m_viewMiddleWas = false;
     std::map<std::string, int> m_idAuxCache;
@@ -428,6 +462,7 @@ private:
     std::string m_villagerKey;
     bool m_tradeMiddleWas = false;
     bool m_favoritesLoaded = false;
+    bool m_favoritesUnreadable = false;
     mutable bool m_favoritesDirty = false;
     std::set<std::string> m_globalFavorites;
     std::map<std::string, std::set<std::string>> m_villagerFavorites;

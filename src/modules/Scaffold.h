@@ -15,7 +15,7 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void saveConfig(nlohmann::json& section) const override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onClientTick();
 
@@ -25,6 +25,7 @@ protected:
     bool persistEnabled() const override { return false; }
 
 private:
+    std::atomic_bool m_materialFailed{false};
     Scaffold() = default;
 
     using Clock = std::chrono::steady_clock;
@@ -43,18 +44,14 @@ private:
 
     static unsigned char faceTowardCenter(const BlockPos& pos, const BlockPos& center);
 
-    static bool alreadyFilled(const BlockPos& pos);
+    bool alreadyFilled(const BlockPos& pos);
 
     void placeAll();
 
     static constexpr int kMinY = -64;
     static constexpr int kMaxY = 319;
 
-    static constexpr int kLogIntervalMs = 1000;
-
     std::atomic<bool> m_resetRequested{false};
-    BlockPos m_lastCenter;
-    bool m_hasLastCenter = false;
 
     bool m_placing = false;
 
@@ -62,8 +59,6 @@ private:
 
     static constexpr int kFeetMissNotice = 40;
     mutable int m_feetMisses = 0;
-
-    Clock::time_point m_nextLog{};
 };
 
 }

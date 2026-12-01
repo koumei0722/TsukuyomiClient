@@ -14,6 +14,7 @@ struct Converted {
     bool waterlogged = false;
     bool known = false;
     int droppedProperties = 0;
+    std::vector<std::string> droppedPropertyNames;
 };
 
 Converted toBedrock(std::string_view name, const std::vector<std::pair<std::string, std::string>>& properties);

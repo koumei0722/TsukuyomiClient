@@ -8,18 +8,18 @@
 
 namespace tsukuyomi::bot {
 namespace {
-nlohmann::json header(const crypto::EcKey& key)
+tsukuyomi::Json header(const crypto::EcKey& key)
 {
     return {{"alg", "ES384"}, {"x5u", base64::encode(key.spkiDer())}};
 }
 }
-std::string clientDataJwt(const crypto::EcKey& key, const nlohmann::json& claims)
+std::string clientDataJwt(const crypto::EcKey& key, const tsukuyomi::Json& claims)
 {
     return jwt::signEs384(key, header(key), claims);
 }
 std::string loginJson(const std::string& token)
 {
-    return nlohmann::json{{"AuthenticationType", 0}, {"Token", token}}.dump();
+    return tsukuyomi::Json{{"AuthenticationType", 0}, {"Token", token}}.dump();
 }
 std::vector<std::uint8_t> connectionRequest(const std::string& login, const std::string& data)
 {
@@ -66,7 +66,7 @@ std::string stableUuid(std::string_view seed)
     }
     return result;
 }
-nlohmann::json defaultClientData(const std::string& gamertag, const std::string& playFabId, const std::string& serverAddress,
+tsukuyomi::Json defaultClientData(const std::string& gamertag, const std::string& playFabId, const std::string& serverAddress,
     const std::string& givenDeviceId, const std::string& givenSelfId)
 {
     std::string lowerId = playFabId;
@@ -82,7 +82,7 @@ nlohmann::json defaultClientData(const std::string& gamertag, const std::string&
     std::vector<std::uint8_t> skin(64 * 32 * 4, 0);
     for (std::size_t i = 3; i < skin.size(); i += 4) skin[i] = 255;
     return {
-        {"AnimatedImageData", nlohmann::json::array()}, {"ArmSize", "wide"}, {"CapeData", ""}, {"CapeId", ""},
+        {"AnimatedImageData", tsukuyomi::Json::array()}, {"ArmSize", "wide"}, {"CapeData", ""}, {"CapeId", ""},
         {"CapeImageHeight", 0}, {"CapeImageWidth", 0}, {"CapeOnClassicSkin", false},
         {"ClientRandomId", std::bit_cast<std::int64_t>(bits)}, {"CurrentInputMode", 2}, {"DefaultInputMode", 2},
         {"DeviceModel", ""}, {"DeviceOS", 1}, {"DeviceId", deviceId}, {"GameVersion", kGameVersion}, {"GuiScale", -1},
@@ -92,7 +92,7 @@ nlohmann::json defaultClientData(const std::string& gamertag, const std::string&
         {"SkinGeometryData", base64::encode("{}")}, {"SkinGeometryDataEngineVersion", base64::encode("0.0.0")},
         {"SkinId", skinId}, {"PlayFabId", lowerId}, {"SkinImageHeight", 32}, {"SkinImageWidth", 64},
         {"SkinResourcePatch", base64::encode(R"({"geometry":{"default":"geometry.humanoid.custom"}})")},
-        {"SkinColor", "#0"}, {"PersonaPieces", nlohmann::json::array()}, {"PieceTintColors", nlohmann::json::array()},
+        {"SkinColor", "#0"}, {"PersonaPieces", tsukuyomi::Json::array()}, {"PieceTintColors", tsukuyomi::Json::array()},
         {"ThirdPartyName", gamertag}, {"UIProfile", 0}, {"TrustedSkin", false}, {"CompatibleWithClientSideChunkGen", true},
         {"PlatformType", 0}
     };

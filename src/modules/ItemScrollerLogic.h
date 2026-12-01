@@ -1,12 +1,14 @@
 #pragma once
 
 #include <array>
+#include <vector>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <string>
 
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::itemscrollerlogic {
 
@@ -30,10 +32,13 @@ struct Recipe {
     bool empty() const { return result.empty(); }
 };
 
+bool wantedCells(const Recipe& recipe, int gridSize, std::vector<Ingredient>& want);
+
 constexpr int kRecipeCount = 144;
 using Recipes = std::array<Recipe, kRecipeCount>;
-bool readRecipes(const nlohmann::json& root, Recipes& recipes, int& selected);
-bool readFavorites(const nlohmann::json& root, std::set<std::string>& global,
+bool saveJson(const std::filesystem::path& path, const tsukuyomi::Json& root);
+bool readRecipes(const tsukuyomi::Json& root, Recipes& recipes, int& selected);
+bool readFavorites(const tsukuyomi::Json& root, std::set<std::string>& global,
                    std::map<std::string, std::set<std::string>>& villagers);
 
 struct SortKey {

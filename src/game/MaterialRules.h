@@ -16,6 +16,10 @@ struct Item {
 };
 States parseStates(const std::vector<std::string>& lines);
 bool isLiquid(std::string_view name);
+bool isPistonPart(std::string_view name);
+bool isEndPortal(std::string_view name);
+std::string clickItemFor(std::string_view block, const States& have, const States& want);
+std::vector<std::string> placeAlternatives(std::string_view item);
 std::vector<Item> itemsFor(std::string_view block, const States& states, const Item& picked,
                           std::string_view layer1 = {}, const States& layer1States = {});
 

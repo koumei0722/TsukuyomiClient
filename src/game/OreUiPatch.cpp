@@ -1,4 +1,7 @@
 #include "game/OreUiPatch.h"
+#include <atomic>
+#include <mutex>
+#include "core/Notice.h"
 #include "game/OreUiBundlePatch.h"
 #include "config/WriteSwitches.h"
 
@@ -50,9 +53,10 @@ constexpr wchar_t kUiArchiveTail[] = L"\\resource_packs\\vanilla\\__brarchive\\u
 
 std::wstring g_patchedNtPath;
 std::wstring g_startScreenNtPath;
-bool g_ready = false;
+std::atomic_bool g_ready{false};
+std::atomic_bool g_startReady{false};
 const wchar_t* g_failure = nullptr;
-volatile bool g_done = false;
+std::atomic_bool g_done{false};
 
 constexpr const char* kOwnIds[] = {
     "tk.k0", "tk.k1", "tk.k2", "tk.k3", "tk.k4", "tk.k5", "tk.k6", "tk.k7",
@@ -71,21 +75,14 @@ std::wstring versionDir();
 
 void note(const wchar_t* text)
 {
-    static HANDLE file = INVALID_HANDLE_VALUE;
-    if (file == INVALID_HANDLE_VALUE) {
-        const std::wstring root = versionDir();
-        if (root.empty()) {
-            return;
-        }
+    const std::wstring root = versionDir();
+    if (root.empty()) return;
+    const std::wstring full = root + L"\\Tsukuyomi\\oreui-open.log";
+    static std::once_flag init;
+    std::call_once(init, [&] {
         CreateDirectoryW((root + L"\\Tsukuyomi").c_str(), nullptr);
-        const std::wstring full = root + L"\\Tsukuyomi\\oreui-open.log";
         DeleteFileW(full.c_str());
-        file = CreateFileW(full.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) {
-            return;
-        }
-    }
+    });
     char line[1024]{};
     const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, line, sizeof(line) - 2, nullptr,
                                       nullptr);
@@ -94,7 +91,11 @@ void note(const wchar_t* text)
     }
     line[n - 1] = '\n';
     DWORD put = 0;
+    HANDLE file = CreateFileW(full.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
     WriteFile(file, line, static_cast<DWORD>(n), &put, nullptr);
+    CloseHandle(file);
 }
 
 bool endsWithJs(const wchar_t* text, size_t chars)
@@ -171,7 +172,7 @@ LONG withSwap(OBJECT_ATTRIBUTES* attrs, Call call)
         swapTo = &g_patchedNtPath;
     } else if (pathEndsWith(text, chars, kUiArchiveTail,
                             sizeof(kUiArchiveTail) / sizeof(kUiArchiveTail[0]) - 1)
-               && !g_startScreenNtPath.empty()) {
+               && g_startReady.load(std::memory_order_acquire)) {
         swapTo = &g_startScreenNtPath;
     }
     if (swapTo == nullptr) {
@@ -371,20 +372,19 @@ size_t g_stolenCreate = 0;
 size_t g_stolenOpen = 0;
 bool g_hooked = false;
 
-void unhookOne(const char* name, const unsigned char* saved, size_t stolen, void* pad)
+bool unhookOne(const char* name, const unsigned char* saved, size_t stolen, void* pad)
 {
     HMODULE const ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (ntdll == nullptr || stolen == 0) {
-        return;
-    }
+    if (!stolen) return true;
+    if (!ntdll) return false;
     auto* const target = reinterpret_cast<unsigned char*>(GetProcAddress(ntdll, name));
     if (target == nullptr) {
-        return;
+        return false;
     }
     const auto p = reinterpret_cast<std::uintptr_t>(pad);
     const auto t = reinterpret_cast<std::uintptr_t>(target);
     const IpMove moves[2] = {{p, t, stolen}, {p + stolen, t + stolen, 1}};
-    writeWithThreadsFrozen(target, saved, stolen, pad != nullptr ? moves : nullptr, pad != nullptr ? 2 : 0);
+    return writeWithThreadsFrozen(target, saved, stolen, pad != nullptr ? moves : nullptr, pad != nullptr ? 2 : 0);
 }
 
 std::wstring versionDir()
@@ -425,9 +425,17 @@ bool sameAsExistingCopy(const std::wstring& path, const std::vector<char>& made)
 
 }
 
-bool patchReady() { return g_ready && g_hooked; }
+bool patchReady() { return g_ready && g_hooked && !g_done.load(); }
 
-const wchar_t* patchFailure() { return g_failure; }
+const wchar_t* patchFailure() { return g_done.load() ? L"our patched bundle could not be opened" : g_failure; }
+
+void pumpPatchFailure()
+{
+    if (g_done.load()) {
+        static std::atomic_bool told{false};
+        if (!told.exchange(true)) notice::failOnce("OreUiPatch.copyOpenFailed", L"OreUiPatch: patched copy could not be opened; bundle patch disabled", "The Ore UI patch stopped: its copy could not be opened");
+    }
+}
 
 const char* ownGroupId(int index)
 {
@@ -461,14 +469,15 @@ bool installEarlyFileHook()
     return g_hooked;
 }
 
-void removeEarlyFileHook()
+bool removeEarlyFileHook()
 {
     if (g_stolenCreate == 0 && g_stolenOpen == 0) {
-        return;
+        return true;
     }
     g_ready = false;
-    unhookOne("NtCreateFile", g_savedCreate, g_stolenCreate, reinterpret_cast<void*>(g_realCreate));
-    unhookOne("NtOpenFile", g_savedOpen, g_stolenOpen, reinterpret_cast<void*>(g_realOpen));
+    if (unhookOne("NtCreateFile", g_savedCreate, g_stolenCreate, reinterpret_cast<void*>(g_realCreate))) g_stolenCreate = 0;
+    if (unhookOne("NtOpenFile", g_savedOpen, g_stolenOpen, reinterpret_cast<void*>(g_realOpen))) g_stolenOpen = 0;
+    if (g_stolenCreate || g_stolenOpen) return false;
     Sleep(20);
     if (InterlockedCompareExchange(&g_inside, 0, 0) != 0) {
         note(L"[oreui] waiting for a file open that is still inside the hook");
@@ -477,9 +486,8 @@ void removeEarlyFileHook()
         }
     }
     Sleep(5);
-    g_stolenCreate = 0;
-    g_stolenOpen = 0;
     g_hooked = false;
+    return true;
 }
 
 constexpr std::uint8_t kArchiveMagic[8] = {0x7D, 0x27, 0x25, 0xB1, 0xA0, 0x52, 0x70, 0x26};
@@ -500,7 +508,7 @@ void writeU32(std::vector<char>& blob, std::size_t at, std::uint32_t value)
 
 bool buildPatchedStartScreen()
 {
-    g_startScreenNtPath.clear();
+    if (g_startReady.load(std::memory_order_acquire)) return true;
 
     const std::wstring root = versionDir();
     if (root.empty()) {
@@ -672,6 +680,7 @@ bool buildPatchedStartScreen()
     const std::wstring outPath = outDir + L"\\ui.brarchive";
     if (sameAsExistingCopy(outPath, made)) {
         g_startScreenNtPath = L"\\??\\" + outPath;
+        g_startReady.store(true, std::memory_order_release);
         note(L"[oreui] the title archive copy is already up to date");
         return true;
     }
@@ -689,12 +698,14 @@ bool buildPatchedStartScreen()
         return false;
     }
     g_startScreenNtPath = L"\\??\\" + outPath;
+    g_startReady.store(true, std::memory_order_release);
     note(L"[oreui] added the Tsukuyomi version to the title screen");
     return true;
 }
 
 bool buildPatchedBundle()
 {
+    if (g_ready.load(std::memory_order_acquire)) return true;
     const std::wstring root = versionDir();
     if (root.empty()) {
         g_failure = L"the game folder was not found";

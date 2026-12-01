@@ -1,3 +1,6 @@
+#include "core/TextKey.h"
+#include "core/Logger.h"
+#include "core/Notice.h"
 #include "modules/ModuleManager.h"
 
 #include "config/Config.h"
@@ -30,7 +33,7 @@ void ModuleManager::loadConfig()
 {
     for (Module* module : m_modules) {
         const std::string key = toUtf8(module->name());
-        const nlohmann::json& section = Config::instance().section(key);
+        const tsukuyomi::Json& section = Config::instance().section(key);
         module->loadConfig(section);
         module->setFavorite(Config::getBool(section, "favorite", false));
     }
@@ -40,8 +43,9 @@ void ModuleManager::saveConfig()
 {
     for (const Module* module : m_modules) {
         const std::string key = toUtf8(module->name());
-        nlohmann::json& section = Config::instance().section(key);
-        nlohmann::json fresh = nlohmann::json::object();
+        if (module->configUnreadable()) continue;
+        tsukuyomi::Json& section = Config::instance().section(key);
+        tsukuyomi::Json fresh = tsukuyomi::Json::object();
         if (const auto pad = section.find("padKeys"); pad != section.end()) {
             fresh["padKeys"] = *pad;
         }
@@ -57,6 +61,10 @@ void ModuleManager::onScansReady()
 {
     for (Module* module : m_modules) {
         module->onScansReady();
+        if (!module->available()) {
+            notice::failOnce(toUtf8(module->name()) + ".unavailable", std::wstring(module->name()) + L": unavailable after resolving required functions; module stopped (see preceding diagnostics)",
+                             modtext::Text{"tsukuyomi.notice.moduleStopped", "%s: unavailable; module stopped.", {toUtf8(module->name())}});
+        }
     }
 }
 
@@ -69,22 +77,30 @@ void ModuleManager::update()
 
 void ModuleManager::postToggleNotice(const wchar_t* moduleName, bool enabled)
 {
-    std::string text = "\xC2\xA7" "b[Tsukuyomi]" "\xC2\xA7" "r " + toUtf8(moduleName)
-        + (enabled ? " \xC2\xA7" "aON" : " \xC2\xA7" "cOFF");
-    postNotice(std::move(text));
+    modtext::Text state = enabled ? modtext::Text{"tsukuyomi.chat.toggle.on", "ON"}
+                                  : modtext::Text{"tsukuyomi.chat.toggle.off", "OFF"};
+    enqueueNotice({std::move(state), true, toUtf8(moduleName)});
 }
 
-void ModuleManager::postNotice(std::string text)
+void ModuleManager::postNotice(modtext::Text text, bool prefix)
+{
+    enqueueNotice({std::move(text), prefix, {}});
+}
+
+void ModuleManager::enqueueNotice(PendingNotice notice)
 {
     const std::lock_guard<std::mutex> lock(m_noticeMutex);
     if (m_notices.size() < 16) {
-        m_notices.push_back(std::move(text));
+        m_notices.push_back(std::move(notice));
+    } else {
+        ++m_droppedNotices;
+        if (m_droppedNotices == 1) log().error(L"ModuleManager: notice queue is full; dropped notices will be counted in the next delivered notice");
     }
 }
 
 void ModuleManager::pumpToggleNotices()
 {
-    std::vector<std::string> notices;
+    std::vector<PendingNotice> notices;
     {
         const std::lock_guard<std::mutex> lock(m_noticeMutex);
         if (m_notices.empty()) {
@@ -92,8 +108,29 @@ void ModuleManager::pumpToggleNotices()
         }
         notices.swap(m_notices);
     }
-    for (const std::string& text : notices) {
-        clientchat::printLocal(text);
+    for (std::size_t i = 0; i < notices.size(); ++i) {
+        std::size_t dropped = 0;
+        { const std::lock_guard<std::mutex> lock(m_noticeMutex); dropped = m_droppedNotices; }
+        const auto& notice = notices[i];
+        std::string text = notice.prefix ? clientchat::kChatPrefix : std::string{};
+        if (!notice.module.empty()) {
+            text += modtext::text(textkey::join("module", {notice.module}), notice.module);
+            text += notice.text.key == "tsukuyomi.chat.toggle.on" ? " \xC2\xA7" "a" : " \xC2\xA7" "c";
+        }
+        text += notice.text.resolve();
+        if (dropped != 0) {
+            text += "\n" + clientchat::kChatPrefix + modtext::format("tsukuyomi.chat.moduleManager.dropped",
+                "%s notices were dropped while the queue was full.", {std::to_string(dropped)});
+        }
+        if (!clientchat::printLocal(text)) {
+            for (; i < notices.size(); ++i) enqueueNotice(std::move(notices[i]));
+            break;
+        }
+        if (dropped != 0) {
+            const std::lock_guard<std::mutex> lock(m_noticeMutex);
+            m_droppedNotices -= dropped;
+            log().error(L"ModuleManager: {} notices were dropped while the queue was full", dropped);
+        }
     }
 }
 
@@ -126,6 +163,7 @@ std::vector<MenuItem> ModuleManager::buildMenuItems()
         tab.children.insert(tab.children.begin() + (afterEnabled ? 1 : 0), std::move(favorite));
         if (module->isWriteBlocked()) {
             items.back().hidden = true;
+            items.back().clickGuiPage.clear();
         }
     }
     return items;

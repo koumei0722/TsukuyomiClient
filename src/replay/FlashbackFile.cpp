@@ -1,5 +1,5 @@
 #include "replay/FlashbackFile.h"
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 #include <algorithm>
 #include <cstdio>
 #include <limits>
@@ -69,12 +69,12 @@ bool FlashbackFile::endSnapshot()
 }
 bool FlashbackFile::metadata()
 {
-    nlohmann::ordered_json chunks = nlohmann::ordered_json::object();
+    tsukuyomi::OrderedJson chunks = tsukuyomi::OrderedJson::object();
     for (std::size_t i = 0; i < segments_.size(); ++i)
         chunks["c" + std::to_string(i) + ".flashback"] = {{"duration", segments_[i].first}, {"forcePlaySnapshot", segments_[i].second}};
-    const nlohmann::ordered_json meta = {{"uuid", uuidString(uuid_)}, {"name", name_}, {"version_string", "26.3"},
+    const tsukuyomi::OrderedJson meta = {{"uuid", uuidString(uuid_)}, {"name", name_}, {"version_string", "26.3"},
         {"world_name", "Bedrock"}, {"data_version", 5023}, {"protocol_version", 777}, {"total_ticks", totalTicks_},
-        {"markers", nlohmann::ordered_json::object()}, {"chunks", chunks}};
+        {"markers", tsukuyomi::OrderedJson::object()}, {"chunks", chunks}};
     std::error_code ec;
     const auto path = workDir_ / "metadata.json";
     if (std::filesystem::exists(path, ec)) {

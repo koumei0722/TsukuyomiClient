@@ -81,7 +81,7 @@ void PlayerContext::onEntityContext(void* entityContext)
         previous != player) {
         constexpr unsigned long long kLiveViewMs = 2000;
         const unsigned long long sinceView = GameData::instance().msSinceView();
-        const bool leftAWorld = previous != nullptr || sinceView > kLiveViewMs;
+        const bool leftAWorld = previous != nullptr || GameData::instance().viewLost(GameData::kViewGoneFrames, kLiveViewMs);
         blockwrite::noteWorldChanged(leftAWorld);
         log().info(L"PlayerContext: player found at {:#x} ({}; last view {} ms ago)",
                    reinterpret_cast<std::uintptr_t>(player),

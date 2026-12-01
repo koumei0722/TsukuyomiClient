@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/HandRestock.h"
 #include "modules/AutoTool.h"
 
@@ -17,9 +19,7 @@
 #include "game/EasyPlaceLogic.h"
 #include "game/UiProbe.h"
 #include "game/ItemStackOps.h"
-#include "game/ItemStackRequest.h"
 #include "game/InventoryResync.h"
-#include "game/InventoryScreen.h"
 #include "game/LegacyTransaction.h"
 #include "core/Notice.h"
 #include "input/Foreground.h"
@@ -168,13 +168,13 @@ HandRestock& HandRestock::instance()
 
 bool HandRestock::available() const
 {
-    return ItemStackRequest::instance().available();
+    return m_swapSlots != nullptr && localPlayerVtable() != nullptr && LegacyTransaction::instance().available();
 }
 
 void HandRestock::onScansReady()
 {
     chatcommand::registerModuleCommand({"restock"},
-        "/tk restock add|remove|list|clear [item]",
+        {"tsukuyomi.cmd.restock.usage", "/tk restock add|remove|list|clear [item]"},
         [this](const std::vector<std::string>& args) { return restockCommand(args); },
         [this](const std::vector<std::string>& words, std::size_t argument, std::string_view suggestion) {
             if (argument != 3 || words.size() < 3) return true;
@@ -186,11 +186,16 @@ void HandRestock::onScansReady()
         });
     m_swapSlots = Scanner::instance().addressAs<SwapSlotsFn>(Target::SwapSlots);
     if (m_swapSlots == nullptr) {
-        log().warn(L"HandRestock: swapSlots was not found, "
-                   L"the hand will be refilled on the server but may look stale");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("HandRestock.notice206", L"HandRestock: swapSlots was not found, "
+                   L"refilling is unavailable", "HandRestock: swapSlots was not found, refilling is unavailable");
+            }
+        } while (false);
     }
 
-    ItemStackRequest::instance().onScansReady();
+    LegacyTransaction::instance().onScansReady();
 
     ItemStackOps::instance().onScansReady();
 
@@ -203,9 +208,7 @@ void HandRestock::onScansReady()
         std::memcpy(&disp, site + 3, sizeof(disp));
         m_inventoryDisp = (disp > 0x100 && disp < 0x4000 && disp % 8 == 0) ? disp : 0;
     }
-    log().info(L"HandRestock: telling your inventory apart by {} (inventory field +{:#x})",
-               m_localPlayerVtable.load() != nullptr ? L"the LocalPlayer type" : L"nothing (the newest holder is used)",
-               m_inventoryDisp);
+    log().info(L"HandRestock: telling your inventory apart by {}", m_localPlayerVtable.load() != nullptr ? L"the LocalPlayer type" : L"nothing (the newest holder is used)");
 
     if (const std::byte* const at = Scanner::instance().address(Target::ItemMaxDamageSlotSite);
         at != nullptr && memory::isReadable(at + 6, 4)) {
@@ -214,9 +217,8 @@ void HandRestock::onScansReady()
         m_maxDamageSlot = slot > 0 && slot < 0x1000 && slot % 8 == 0 ? slot : 0;
     }
     m_damageValue = Scanner::instance().address(Target::ItemStackDamageValue);
-    log().info(L"HandRestock: durability {}, swap action {}",
-               m_maxDamageSlot != 0 && m_damageValue != nullptr ? L"ready" : L"missing",
-               ItemStackRequest::instance().canSwap() ? L"ready" : L"missing");
+    log().info(L"HandRestock: durability {}",
+               m_maxDamageSlot != 0 && m_damageValue != nullptr ? L"ready" : L"missing");
 }
 
 MenuItem HandRestock::buildMenu()
@@ -245,7 +247,7 @@ MenuItem HandRestock::buildMenu()
     return item;
 }
 
-void HandRestock::loadConfig(const nlohmann::json& section)
+void HandRestock::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_swapLowDurability.store(Config::getBool(section, "swapLowDurability", false), std::memory_order_relaxed);
@@ -262,7 +264,7 @@ void HandRestock::loadConfig(const nlohmann::json& section)
     m_excluded = std::move(names);
 }
 
-void HandRestock::saveConfig(nlohmann::json& section) const
+void HandRestock::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     {
@@ -282,11 +284,11 @@ std::string HandRestock::mainHandItemName() const
     return containerui::itemName(inventory.slots + kSlotStride * inventory.hand);
 }
 
-chatcommand::Reply HandRestock::restockCommand(const std::vector<std::string>& args)
+chatcommand::TextReply HandRestock::restockCommand(const std::vector<std::string>& args)
 {
     const auto parsed = chatcommand::restockAction(args);
     if (parsed == chatcommand::RestockAction::Invalid)
-        return {{"Usage: /tk restock add|remove|list|clear [item]"}, true};
+        return {{modtext::Text{"tsukuyomi.cmd.restock.addRemoveListClearItem", "Usage: /tk restock add|remove|list|clear [item]"}}, true};
     const std::string& action = args[0];
     if (action == "list") {
         std::vector<std::string> names;
@@ -294,7 +296,13 @@ chatcommand::Reply HandRestock::restockCommand(const std::vector<std::string>& a
             std::lock_guard lock(m_excludedMutex);
             names.assign(m_excluded.begin(), m_excluded.end());
         }
-        return {chatcommand::listLines(names)};
+        chatcommand::TextReply reply;
+        if (names.empty()) return {{{"tsukuyomi.cmd.restock.noExclusions", "No items are excluded"}}};
+        auto lines = chatcommand::listLines(names, false);
+        reply.lines.push_back({"tsukuyomi.cmd.restock.exclusions", "HandRestock exclusions (%s): %s",
+                               {std::to_string(names.size()), std::move(lines.front())}});
+        for (std::size_t i = 1; i < lines.size(); ++i) reply.lines.push_back({{}, std::move(lines[i]), {}});
+        return reply;
     }
     if (action == "clear") {
         std::size_t count;
@@ -304,12 +312,13 @@ chatcommand::Reply HandRestock::restockCommand(const std::vector<std::string>& a
             m_excluded.clear();
         }
         if (count != 0) uiprobe::markSettingsDirty();
-        return {{"Cleared " + std::to_string(count) + " exclusions"}};
+        return {{modtext::Text{"tsukuyomi.cmd.restock.clearedExclusions", "Cleared %s exclusions", {std::to_string(count)}}}};
     }
     const std::string item = args.size() == 2 ? chatcommand::normalizeItem(args[1])
                                                 : chatcommand::normalizeItem(mainHandItemName());
-    if (item == "minecraft:") return {{"Nothing in your main hand"}, true};
-    if (blocks::itemByName(item) == nullptr) return {{"Unknown item: " + item}, true};
+    if (item == "minecraft:") return {{modtext::Text{"tsukuyomi.cmd.restock.nothingYourMainHand", "Nothing in your main hand"}}, true};
+    if (blocks::itemByName(item) == nullptr) return {{modtext::Text{"tsukuyomi.cmd.restock.unknownItem",
+        "Unknown item: %s", {std::string(item)}}}, true};
     const bool adding = action == "add";
     bool changed;
     std::size_t count;
@@ -319,9 +328,13 @@ chatcommand::Reply HandRestock::restockCommand(const std::vector<std::string>& a
         count = m_excluded.size();
     }
     if (changed) uiprobe::markSettingsDirty();
-    if (adding) return {{changed ? "Added " + item + " to the HandRestock exclusions ("
-                                 + std::to_string(count) + " items)" : item + " is already excluded"}};
-    return {{changed ? "Removed " + item + " from the HandRestock exclusions" : item + " is not excluded"}};
+    if (adding) return {{changed ? modtext::Text{"tsukuyomi.cmd.restock.addedHandrestockExclusionsItems",
+        "Added %s to the HandRestock exclusions (%s items)",
+            {std::string(item), std::to_string(count)}} : modtext::Text{"tsukuyomi.cmd.restock.alreadyExcluded",
+        "%s is already excluded", {std::string(item)}}}};
+    return {{changed ? modtext::Text{"tsukuyomi.cmd.restock.removedFromHandrestockExclusions",
+        "Removed %s from the HandRestock exclusions", {std::string(item)}} : modtext::Text{"tsukuyomi.cmd.restock.notExcluded",
+        "%s is not excluded", {std::string(item)}}}};
 }
 
 void HandRestock::onEnabledChanged(bool )
@@ -346,27 +359,27 @@ void HandRestock::onSetSelectedSlot(void* holder)
 
 void HandRestock::onPlayerViewUpdate()
 {
-    if (m_externalSwap) {
-        serveOutstanding();
-        if (!m_outstanding.active) m_externalSwap = false;
-    }
     if (m_resetRequested.exchange(false, std::memory_order_acq_rel)) {
         for (int spot = 0; spot < kSpotCount; ++spot) {
             m_last[spot] = HandState{};
             m_pending[spot] = Pending{};
+            m_refill[spot] = Refill{};
+            m_refillRetries[spot] = 0;
+            m_lastRefillSource[spot] = -1;
+            m_lastRefillMark[spot] = replywait::Mark{};
         }
     }
     if (!enabled()) {
-        if (!m_externalSwap) clearOutstanding();
         for (int spot = 0; spot < kSpotCount; ++spot) {
             m_last[spot] = HandState{};
             m_pending[spot] = Pending{};
+            m_refill[spot] = Refill{};
+            m_refillRetries[spot] = 0;
+            m_lastRefillSource[spot] = -1;
+            m_lastRefillMark[spot] = replywait::Mark{};
         }
         return;
     }
-
-    serveOutstanding();
-
     if (!input::isInGameplay()) {
         for (int spot = 0; spot < kSpotCount; ++spot) {
             if (m_pending[spot].active) {
@@ -397,6 +410,8 @@ void HandRestock::onPlayerViewUpdate()
                        ? L"client-side"
                        : L"first reachable one (could not tell the client side apart)");
     }
+
+    updateRefills(inventory);
 
     SlotView hand;
     if (readSlot(inventory.slots, inventory.hand, hand)) {
@@ -459,14 +474,15 @@ void HandRestock::checkDurability(const Inventory& inventory)
     if (m_maxDamageSlot == 0 || m_damageValue == nullptr) {
         if (!m_warnedNoDurability) {
             m_warnedNoDurability = true;
-            log().warn(L"HandRestock: the durability functions were not found, low durability tools are not swapped");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("HandRestock.failure491", L"HandRestock: the durability functions were not found, low durability tools are not swapped", "HandRestock: the durability functions were not found, low durability tools are not swapped");
+                }
+            } while (false);
         }
         return;
     }
-    if (m_outstanding.active) {
-        return;
-    }
-
     const int threshold = std::clamp(m_durabilityThreshold.load(std::memory_order_relaxed), kMinDurabilityThreshold,
                                      kMaxDurabilityThreshold);
     const Clock::time_point now = Clock::now();
@@ -514,18 +530,10 @@ void HandRestock::checkDurability(const Inventory& inventory)
         }
         m_noReplacementItem[spot] = nullptr;
 
-        if (!ItemStackRequest::instance().canSwap()) {
-            if (!m_warnedNoSwapAction) {
-                m_warnedNoSwapAction = true;
-                log().warn(L"HandRestock: the swap action was not found, low durability tools are not swapped");
-            }
-            return;
-        }
-
         int sourceMax = 0;
         int sourceDamage = 0;
         durabilityOf(inventory.slots + kSlotStride * source, sourceMax, sourceDamage);
-        const int applied = applyRefill(spot, inventory.hand, source, true);
+        const int applied = applyRefill(spot, inventory.hand, source);
         if (applied == 0) {
             m_nextDurabilityAt[spot] = now + std::chrono::milliseconds(kRetryMs);
             return;
@@ -560,6 +568,12 @@ void HandRestock::watch(Spot spot, const Inventory& inventory, const SlotView& v
                           ? countItem(inventory, view.item, view.aux)
                           : 0;
 
+    if (total < 0) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("HandRestock.itemCount", std::format(L"HandRestock: this refill check was skipped because {} could not be read.", m_countFailure), "HandRestock: this refill check was skipped because inventory or UI item counts could not be read.");
+        }
+    } while (false); return; }
     const HandState previous = m_last[spot];
     m_last[spot] = HandState{inventory.container, slot,     view.item,
                              view.aux, view.count,
@@ -608,6 +622,54 @@ void HandRestock::watch(Spot spot, const Inventory& inventory, const SlotView& v
     m_pending[spot].totalBefore = previous.total;
     m_pending[spot].at = now + std::chrono::milliseconds(kSettleMs);
     m_pending[spot].giveUpAt = now + std::chrono::milliseconds(kGiveUpMs);
+    const replywait::Mark& refilledAt = m_lastRefillMark[spot];
+    m_pending[spot].duringRefill = m_refill[spot].active
+        || (refilledAt.ms != 0 && !GameData::instance().replyOverdue(refilledAt, kRecentRefillMs));
+}
+
+void HandRestock::updateRefills(const Inventory& inventory)
+{
+    ++m_viewFrames;
+    const GameData& game = GameData::instance();
+    const std::uint64_t contents = game.inventoryContents();
+    for (int spot = 0; spot < kSpotCount; ++spot) {
+        Refill& refill = m_refill[spot];
+        if (!refill.active) continue;
+        if (contents != refill.contents) {
+            refill.contents = contents;
+            refill.quietSince = game.replyMark();
+            if (refill.contentFrame == 0) refill.contentFrame = m_viewFrames;
+        }
+        SlotView held;
+        const bool heldRead = spot == kSpotHand ? readSlot(inventory.slots, refill.destSlot, held)
+                                                : readStackAt(inventory.offhand, held);
+        SlotView back;
+        const bool backRead = readSlot(inventory.slots, refill.sourceSlot, back);
+        const bool handHas = heldRead && held.item == refill.item && held.aux == refill.aux && held.count > 0;
+        const bool sourceBack = backRead && back.item == refill.item && back.aux == refill.aux && back.count > 0;
+        if (refill.contentFrame != 0 && !handHas && sourceBack) {
+            static int logs = 0;
+            if (!refill.stale && logs < 40) {
+                ++logs;
+                log().info(L"HandRestock: the server sent the inventory from before the refill of the {} (slot {} holds it again); "
+                           L"waiting for the server to catch up", spot == kSpotHand ? L"hand" : L"offhand", refill.sourceSlot);
+            }
+            refill.stale = true;
+        }
+        if (refill.contentFrame != 0 && m_viewFrames - refill.contentFrame >= kConfirmFrames && handHas) {
+            refill = Refill{};
+        } else if (game.replyOverdue(refill.quietSince, kServerQuietMs)) {
+            refill = Refill{};
+        }
+    }
+}
+
+bool HandRestock::itemMovePending() const
+{
+    for (int spot = 0; spot < kSpotCount; ++spot) {
+        if (m_refill[spot].active && m_refill[spot].stale) return true;
+    }
+    return false;
 }
 
 void HandRestock::dropPending(Spot spot, const wchar_t* why)
@@ -627,28 +689,16 @@ void HandRestock::servePending(Spot spot)
     if (now < m_pending[spot].at) {
         return;
     }
-    if (m_pending[spot].waitContent) {
-        const auto behind = static_cast<std::int32_t>(ItemStackRequest::instance().inventoryContentSerial()
-                                                       - m_pending[spot].contentSerial);
-        if (behind < 0 && now < m_pending[spot].contentDeadline) {
-            return;
-        }
-        m_pending[spot].waitContent = false;
-        m_pending[spot].at = now + std::chrono::milliseconds(kContentSettleMs);
-        return;
-    }
-
-    if (m_outstanding.active) {
-        m_pending[spot].giveUpAt = std::max(m_pending[spot].giveUpAt, now + std::chrono::milliseconds(kGiveUpMs));
-        return;
-    }
-
     if (now >= m_pending[spot].giveUpAt) {
         dropPending(spot, L"timed out before it could be sent");
         return;
     }
 
     if (now < m_nextRefillAt[spot]) {
+        return;
+    }
+    if (m_refill[spot].active) {
+        m_pending[spot].giveUpAt = now + std::chrono::milliseconds(kGiveUpMs);
         return;
     }
 
@@ -672,17 +722,39 @@ void HandRestock::servePending(Spot spot)
         return;
     }
     if (!emptyEverywhere(spot, pending.destSlot)) {
-        dropPending(spot, L"the slot is not empty in every reachable container");
+        dropPending(spot, pending.duringRefill ? L"the server's later inventory update filled it again"
+                                               : L"the slot is not empty in every reachable container");
         return;
     }
 
     const int totalNow = countItem(inventory, pending.item, pending.aux);
-    if (!pending.retry && totalNow >= pending.totalBefore) {
+    if (totalNow < 0) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("HandRestock.itemCount", std::format(L"HandRestock: this refill check was skipped because {} could not be read.", m_countFailure), "HandRestock: this refill check was skipped because inventory or UI item counts could not be read.");
+        }
+    } while (false); return; }
+    bool retry = false;
+    if (totalNow >= pending.totalBefore && pending.duringRefill && m_lastRefillSource[spot] >= 0) {
+        SlotView back;
+        retry = readSlot(inventory.slots, m_lastRefillSource[spot], back) && back.item == pending.item
+             && back.aux == pending.aux && back.count > 0;
+        if (retry && m_refillRetries[spot] >= kMaxRefillRetries) {
+            dropPending(spot, L"the server took the refill back again; not retrying any more");
+            return;
+        }
+    }
+    if (totalNow >= pending.totalBefore && !retry) {
         log().info(L"HandRestock: the {} went empty but the total did not drop ({} -> {}), "
                    L"treating it as a move, not a use",
                    (spot == kSpotHand) ? L"hand" : L"offhand", pending.totalBefore, totalNow);
         m_pending[spot] = Pending{};
         return;
+    }
+    if (retry) {
+        log().info(L"HandRestock: the server took the refill of the {} back (slot {} holds it again), sending it again ({} of {})",
+                   (spot == kSpotHand) ? L"hand" : L"offhand", m_lastRefillSource[spot], m_refillRetries[spot] + 1,
+                   kMaxRefillRetries);
     }
 
     SlotView wanted;
@@ -707,11 +779,12 @@ void HandRestock::servePending(Spot spot)
 
     m_pending[spot] = Pending{};
     m_nextRefillAt[spot] = now + std::chrono::milliseconds(kCooldownMs);
-    if (m_outstanding.active) {
-        m_outstanding.retryAs = pending;
-        m_outstanding.retryAs.active = true;
-    }
-
+    m_refillRetries[spot] = retry ? m_refillRetries[spot] + 1 : 0;
+    m_lastRefillSource[spot] = source;
+    const GameData& game = GameData::instance();
+    m_lastRefillMark[spot] = game.replyMark();
+    m_refill[spot] = Refill{true, spot == kSpotHand ? pending.destSlot : -1, source, pending.item, pending.aux,
+                            game.replyMark(), game.inventoryContents(), 0, false};
     SlotView refilled;
     const bool reread = (spot == kSpotHand)
                             ? readSlot(inventory.slots, pending.destSlot, refilled)
@@ -725,8 +798,13 @@ void HandRestock::servePending(Spot spot)
     const wchar_t* const where = (spot == kSpotHand) ? L"hand" : L"offhand";
 
     if (refilled.count == 0) {
-        log().warn(L"HandRestock: refilled the {} from slot {} but it still reads empty", where,
-                   source);
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("HandRestock.notice793", std::format(L"HandRestock: refilled the {} from slot {} but it still reads empty", where,
+                   source), "HandRestock: refilled the hand but it still reads empty");
+            }
+        } while (false);
         return;
     }
 
@@ -801,10 +879,23 @@ const void* HandRestock::heldStack() const
         || !readSlot(inventory.slots, inventory.hand, view) || !view.item || view.count == 0) return nullptr;
     return inventory.slots + kSlotStride * inventory.hand;
 }
+bool HandRestock::heldStackIdentity(const void* stack, std::int32_t& netId) const
+{
+    const void* const held = heldStack();
+    if (!stack || !held) return false;
+    SlotView view;
+    SlotView heldView;
+    if (!readStackAt(static_cast<const std::byte*>(stack), view) || view.netTag != 0 || view.netValue <= 0
+        || !readStackAt(static_cast<const std::byte*>(held), heldView)) return false;
+    if (view.item != heldView.item || view.aux != heldView.aux || heldView.netTag != 0
+        || view.netValue != heldView.netValue) return false;
+    netId = view.netValue;
+    return true;
+}
+
 HandRestock::PickResult HandRestock::selectItem(const std::string& name, unsigned allowedSlots)
 {
     if (name.empty()) return PickResult::Unavailable;
-    if (m_outstanding.active) return PickResult::Pending;
     Inventory inventory;
     if (!resolveClient(inventory)) return PickResult::Unavailable;
     unsigned emptyHotbar = 0;
@@ -822,8 +913,7 @@ HandRestock::PickResult HandRestock::selectItem(const std::string& name, unsigne
         if (dest < 0) return PickResult::NoSlot;
         if (dest != inventory.hand && !AutoTool::instance().selectHotbarSlot(dest)) return PickResult::Unavailable;
         noteDeliberateMove();
-        if (applyRefill(kSpotHand, dest, slot, true) == 0) return PickResult::Unavailable;
-        m_externalSwap = m_outstanding.active;
+        if (applyRefill(kSpotHand, dest, slot) == 0) return PickResult::Unavailable;
         return PickResult::Pending;
     }
     return PickResult::Missing;
@@ -838,50 +928,72 @@ int HandRestock::countItem(const Inventory& inventory, void* item, std::uint16_t
     int total = 0;
     for (int slot = 0; slot < kSlotCount; ++slot) {
         SlotView view;
-        if (readSlot(inventory.slots, slot, view) && view.item == item && view.aux == aux) {
+        if (!readSlot(inventory.slots, slot, view)) {
+            m_countFailure = L"an inventory slot";
+            return -1;
+        }
+        if (view.item == item && view.aux == aux) {
             total += view.count;
         }
     }
 
     SlotView offhandView;
-    if (inventory.offhand != nullptr && readStackAt(inventory.offhand, offhandView)
-        && offhandView.item == item && offhandView.aux == aux) {
+    if (inventory.offhand == nullptr || !readStackAt(inventory.offhand, offhandView)) {
+        m_countFailure = L"the offhand";
+        return -1;
+    }
+    if (offhandView.item == item && offhandView.aux == aux) {
         total += offhandView.count;
     }
 
-    total += countUiItems(inventory, item, aux);
+    const int ui = countUiItems(inventory, item, aux);
+    if (ui < 0) return -1;
+    total += ui;
     return total;
 }
 
 int HandRestock::countUiItems(const Inventory& inventory, void* item, std::uint16_t aux) const
 {
     if (inventory.player == nullptr) {
-        return 0;
+        m_countFailure = L"the UI slots (no player)";
+        return -1;
     }
 
     auto* const base = static_cast<std::byte*>(inventory.player);
     void* first = nullptr;
     void* last = nullptr;
     if (!readPointerGuarded(base + kUiSlotsFirstOffset, first)
-        || !readPointerGuarded(base + kUiSlotsLastOffset, last) || first == nullptr
-        || last == nullptr) {
+        || !readPointerGuarded(base + kUiSlotsLastOffset, last)) {
+        m_countFailure = L"the UI slots (pointers)";
+        return -1;
+    }
+    if (first == last) {
         return 0;
+    }
+    if (first == nullptr || last == nullptr) {
+        m_countFailure = L"the UI slots (one end is null)";
+        return -1;
     }
 
     const auto span = static_cast<std::byte*>(last) - static_cast<std::byte*>(first);
-    if (span <= 0 || (span % kSlotStride) != 0) {
-        return 0;
+    if (span < 0 || (span % kSlotStride) != 0) {
+        m_countFailure = L"the UI slots (span)";
+        return -1;
     }
     const auto count = span / kSlotStride;
     if (count > kUiSlotLimit) {
-        return 0;
+        m_countFailure = L"the UI slots (too many)";
+        return -1;
     }
 
     int total = 0;
     for (std::ptrdiff_t i = 0; i < count; ++i) {
         SlotView view;
-        if (readStackAt(static_cast<std::byte*>(first) + kSlotStride * i, view)
-            && view.item == item && view.aux == aux) {
+        if (!readStackAt(static_cast<std::byte*>(first) + kSlotStride * i, view)) {
+            m_countFailure = L"a UI slot";
+            return -1;
+        }
+        if (view.item == item && view.aux == aux) {
             total += view.count;
         }
     }
@@ -1014,6 +1126,7 @@ bool HandRestock::resolve(void* holder, Inventory& out, bool* faulted) const
     if (holder == nullptr) {
         return false;
     }
+    const memory::ExpectFaults expect;
     const auto fault = [faulted] {
         if (faulted != nullptr) {
             *faulted = true;
@@ -1072,7 +1185,7 @@ bool HandRestock::resolve(void* holder, Inventory& out, bool* faulted) const
     void* player = nullptr;
     if (!readPointerGuarded(static_cast<std::byte*>(container) + kPlayerOffset, player)
         || !memory::plausiblePointer(player)) {
-        return true;
+        return false;
     }
 
     out.playerRaw = player;
@@ -1084,17 +1197,29 @@ bool HandRestock::resolve(void* holder, Inventory& out, bool* faulted) const
     if (!readSlot(array, hand, selectedView)
         || !readStackAt(playerBytes + kMainhandOffset, mainhandView)
         || !readStackAt(playerBytes + kOffhandOffset, offhandView)) {
-        return true;
+        return false;
     }
-    if (mainhandView.vtable != selectedView.vtable || mainhandView.item != selectedView.item
-        || mainhandView.netValue != selectedView.netValue
-        || offhandView.vtable != selectedView.vtable) {
-        return true;
+    if (mainhandView.vtable != selectedView.vtable || offhandView.vtable != selectedView.vtable) {
+        return false;
+    }
+    const bool linked = m_inventoryDisp != 0 && holderOfPlayer(player) == holder;
+    const bool oneSideEmpty = (mainhandView.item == nullptr || mainhandView.count == 0)
+                              != (selectedView.item == nullptr || selectedView.count == 0);
+    if (!linked && !oneSideEmpty
+        && (mainhandView.item != selectedView.item || mainhandView.netValue != selectedView.netValue)) {
+        return false;
     }
 
     out.player = player;
     out.offhand = playerBytes + kOffhandOffset;
     return true;
+}
+
+bool HandRestock::knownNotLocalPlayer(void* player) const
+{
+    void* vtable = nullptr;
+    void* const local = localPlayerVtable();
+    return player != nullptr && local != nullptr && readPointerGuarded(player, vtable) && vtable != nullptr && vtable != local;
 }
 
 bool HandRestock::isClientSidePlayer(void* player) const
@@ -1182,20 +1307,14 @@ bool HandRestock::resolveOwn(Own& out, bool wantServer) const
 {
     out = Own{};
 
-    if (localPlayerVtable() == nullptr) {
-        void* holders[HolderTable::kCapacity] = {};
-        const std::size_t count = m_holders.snapshot(holders, HolderTable::kCapacity);
-        for (std::size_t i = 0; i < count; ++i) {
-            bool faulted = false;
-            if (resolve(holders[i], out.client, &faulted)) {
-                out.haveClient = true;
-                break;
+    if (localPlayerVtable() == nullptr || m_swapSlots == nullptr) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("HandRestock.identity", L"HandRestock: refilling stopped because LocalPlayer verification or swapSlots is unavailable.", "HandRestock: refilling stopped because LocalPlayer verification or swapSlots is unavailable.");
             }
-            if (faulted) {
-                m_holders.forget(holders[i]);
-            }
-        }
-        return out.haveClient;
+        } while (false);
+        return false;
     }
 
     const auto tryClient = [this, &out](void* holder, void* expectedPlayer, bool* faultedOut) {
@@ -1364,8 +1483,13 @@ int HandRestock::applyLegacyRefill(const Inventory& inventory, Spot spot, int de
     if (!sent) {
         if (!m_warnedNoRequest) {
             m_warnedNoRequest = true;
-            log().warn(L"HandRestock: could not send the legacy refill for the {}",
-                       (spot == kSpotHand) ? L"hand" : L"offhand");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("HandRestock.notice1487", std::format(L"HandRestock: could not send the legacy refill for the {}",
+                       (spot == kSpotHand) ? L"hand" : L"offhand"), "HandRestock: the refill request could not be sent.");
+                }
+            } while (false);
         }
         return 0;
     }
@@ -1374,9 +1498,14 @@ int HandRestock::applyLegacyRefill(const Inventory& inventory, Spot spot, int de
     if (!predictRefill(inventory, spot, destSlot, sourceSlot)) {
         if (!m_warnedNoPredict) {
             m_warnedNoPredict = true;
-            log().warn(L"HandRestock: the legacy refill for the {} went out but the client side could not be "
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("HandRestock.notice1498", std::format(L"HandRestock: the legacy refill for the {} went out but the client side could not be "
                        L"updated, the server will resend the inventory",
-                       (spot == kSpotHand) ? L"hand" : L"offhand");
+                       (spot == kSpotHand) ? L"hand" : L"offhand"), "HandRestock: client prediction failed after sending the refill; waiting for inventory resync.");
+                }
+            } while (false);
         }
         return 1;
     }
@@ -1467,54 +1596,19 @@ bool HandRestock::predictRefill(const Inventory& inventory, Spot spot, int destS
     const auto rva = module.contains(faultPc)
                          ? static_cast<size_t>(static_cast<const std::byte*>(faultPc) - module.base)
                          : 0;
-    log().error(L"HandRestock: swapSlots faulted (pc rva {:#x}, touched {:#x}), dropping the holder",
-                rva, reinterpret_cast<uintptr_t>(faultAddress));
+    do {
+        static std::atomic_bool nbTold{false};
+        if (!nbTold.exchange(true)) {
+            notice::failOnce("HandRestock.notice1605", std::format(L"HandRestock: swapSlots faulted (pc rva {:#x}, touched {:#x}), dropping the holder",
+                rva, reinterpret_cast<uintptr_t>(faultAddress)), "HandRestock: swapping slots faulted; the slot holder was dropped");
+        }
+    } while (false);
 
     m_holders.forget(inventory.holder);
     m_faultedHolder.store(inventory.holder, std::memory_order_release);
     void* expected = inventory.holder;
     m_clientHolder.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     return false;
-}
-
-bool HandRestock::outstandingStillValid() const
-{
-    Inventory inventory;
-    if (!resolveClient(inventory) || inventory.container != m_outstanding.container) {
-        return false;
-    }
-    return m_outstanding.source == inventory.slots + kSlotStride * m_outstanding.sourceSlot;
-}
-
-bool HandRestock::rollbackOutstanding()
-{
-    if (!outstandingStillValid()) {
-        return false;
-    }
-
-    if (m_outstanding.spot == kSpotHand) {
-        if (m_swapSlots == nullptr) {
-            return false;
-        }
-        const void* faultPc = nullptr;
-        const void* faultAddress = nullptr;
-        if (!callSwapGuarded(reinterpret_cast<SwapSlotsRaw>(m_swapSlots), m_outstanding.container,
-                             m_outstanding.destSlot, m_outstanding.sourceSlot, &faultPc,
-                             &faultAddress)) {
-            return false;
-        }
-        notifyRefilled(m_outstanding.container, m_outstanding.destSlot, m_outstanding.sourceSlot);
-        return true;
-    }
-
-    if (!m_outstanding.hasBefore) {
-        return false;
-    }
-    if (!ItemStackOps::instance().assignFrom(m_outstanding.source, m_before)) {
-        return false;
-    }
-    notifyRefilled(m_outstanding.container, -1, m_outstanding.sourceSlot);
-    return true;
 }
 
 void HandRestock::notifyRefilled(void* container, int destSlot, int sourceSlot)
@@ -1530,145 +1624,8 @@ void HandRestock::notifyRefilled(void* container, int destSlot, int sourceSlot)
     }
 }
 
-void HandRestock::clearOutstanding()
+int HandRestock::applyRefill(Spot spot, int destSlot, int sourceSlot)
 {
-    if (m_outstanding.hasBefore) {
-        ItemStackOps::instance().destroyClone(m_before);
-    }
-    m_outstanding = Outstanding{};
-}
-
-void HandRestock::serveOutstanding()
-{
-    if (!m_outstanding.active) {
-        return;
-    }
-
-    const wchar_t* const where = (m_outstanding.spot == kSpotHand) ? L"hand" : L"offhand";
-
-    int result = 0;
-    if (!ItemStackRequest::instance().takeResponse(m_outstanding.requestId, result)) {
-        if (!outstandingStillValid()) {
-            log().info(L"HandRestock: the world changed while waiting for refill request {}; stopped waiting",
-                       m_outstanding.requestId);
-            clearOutstanding();
-            return;
-        }
-        if (Clock::now() >= m_outstanding.giveUpAt) {
-            log().warn(L"HandRestock: the server did not answer refill request {}, "
-                       L"the {} and the server may disagree",
-                       m_outstanding.requestId, where);
-            clearOutstanding();
-        }
-        return;
-    }
-
-    if (result == ItemStackRequest::kResultSuccess) {
-        clearOutstanding();
-        return;
-    }
-
-    const Spot spot = m_outstanding.spot;
-    const int destSlot = m_outstanding.destSlot;
-    void* const container = m_outstanding.container;
-    Pending retryAs = m_outstanding.retryAs;
-    const bool durabilitySwap = m_outstanding.durabilitySwap;
-    const std::uint32_t contentAtSend = m_outstanding.contentSerialAtSend;
-    bool intact = false;
-    {
-        Inventory now;
-        SlotView dest;
-        SlotView source;
-        if (resolveClient(now) && now.container == container
-            && ((spot == kSpotHand) ? readSlot(now.slots, destSlot, dest)
-                                    : (now.offhand != nullptr && readStackAt(now.offhand, dest)))
-            && readSlot(now.slots, m_outstanding.sourceSlot, source)) {
-            if (!m_outstanding.durabilitySwap) {
-                intact = dest.item == m_outstanding.predItem && dest.count == m_outstanding.predCount
-                         && (source.item == nullptr || source.count == 0);
-            } else {
-                const bool sourceIntact = source.item == m_outstanding.predSourceItem
-                                          && source.count == m_outstanding.predSourceCount
-                                          && source.netValue == m_outstanding.predSourceNet;
-                const bool destIntact = dest.item == m_outstanding.predItem && dest.count == m_outstanding.predCount
-                                        && dest.netValue == m_outstanding.predDestNet;
-                intact = sourceIntact && (spot == kSpotOffhand || destIntact);
-            }
-        }
-    }
-    const bool resent = !intact;
-    const bool restored = intact ? rollbackOutstanding() : true;
-    clearOutstanding();
-    if (resent) {
-        log().info(L"HandRestock: the {} no longer shows the refill (the server resent the inventory or it was "
-                   L"moved), so nothing is put back", where);
-    }
-
-    if (restored) {
-        if (!resent) {
-            log().warn(L"HandRestock: the server refused to refill the {} (result {}), "
-                       L"put the item back",
-                       where, result);
-        } else {
-            log().warn(L"HandRestock: the server refused to refill the {} (result {})", where, result);
-        }
-        if (durabilitySwap) {
-            m_nextDurabilityAt[spot] = Clock::now() + std::chrono::milliseconds(kDurabilityRefusedMs);
-            return;
-        }
-        const bool behind = result == kResultFailedToValidateSrcSlot || result == kResultFailedToValidateDstSlot;
-        if (behind && retryAs.active && retryAs.attempts < kMaxRefusedRetries) {
-            const Clock::time_point now = Clock::now();
-            ++retryAs.attempts;
-            retryAs.retry = true;
-            retryAs.at = now + std::chrono::milliseconds(kRefusedRetryMs * retryAs.attempts);
-            retryAs.waitContent = true;
-            retryAs.contentSerial = contentAtSend + 1;
-            retryAs.contentDeadline = now + std::chrono::milliseconds(kContentWaitMs);
-            retryAs.giveUpAt = retryAs.contentDeadline + std::chrono::milliseconds(kGiveUpMs);
-            const bool sameNeed = m_pending[spot].active && m_pending[spot].destSlot == retryAs.destSlot
-                                  && m_pending[spot].item == retryAs.item && m_pending[spot].aux == retryAs.aux;
-            if (sameNeed) {
-                log().info(L"HandRestock: a newer refill of the {} for the same item is replaced by the retry", where);
-            } else if (m_pending[spot].active) {
-                log().info(L"HandRestock: a newer refill of the {} is already waiting, so the refused one is not "
-                           L"retried", where);
-                return;
-            }
-            m_pending[spot] = retryAs;
-            const int spotSlot = (spot == kSpotHand) ? destSlot : -1;
-            if (m_last[spot].container == container && m_last[spot].slot == spotSlot) {
-                HandState empty;
-                empty.container = container;
-                empty.slot = spotSlot;
-                m_last[spot] = empty;
-            }
-            log().info(L"HandRestock: the server looks behind, refilling the {} again {} "
-                       L"(attempt {} of {})",
-                       where,
-                       retryAs.waitContent ? L"after it resends the inventory" : L"shortly",
-                       retryAs.attempts, kMaxRefusedRetries);
-        } else if (behind) {
-            log().warn(L"HandRestock: gave up refilling the {} after {} refused attempt(s)", where,
-                       retryAs.attempts + 1);
-        }
-        return;
-    }
-    log().error(L"HandRestock: the server refused to refill the {} (result {}) and the item could "
-                L"not be put back, the client may disagree with the server",
-                where, result);
-    if (durabilitySwap) {
-        m_nextDurabilityAt[spot] = Clock::now() + std::chrono::milliseconds(kDurabilityRefusedMs);
-    }
-}
-
-int HandRestock::applyRefill(Spot spot, int destSlot, int sourceSlot, bool durabilitySwap)
-{
-
-    if (m_outstanding.active) {
-        return 0;
-    }
-
     Inventory inventory;
     if (!resolveClient(inventory)) {
         return 0;
@@ -1676,82 +1633,7 @@ int HandRestock::applyRefill(Spot spot, int destSlot, int sourceSlot, bool durab
     if (spot == kSpotOffhand && inventory.offhand == nullptr) {
         return 0;
     }
-
-    std::byte* const sourceStack = inventory.slots + kSlotStride * sourceSlot;
-
-    if (!InventoryScreen::instance().screenLooksOpen()) {
-        return applyLegacyRefill(inventory, spot, destSlot, sourceSlot);
-    }
-
-    const bool sent =
-        (spot == kSpotOffhand)
-            ? ItemStackRequest::instance().requestSwap(
-                  ItemStackRequest::inventorySlot(inventory.slots, sourceSlot),
-                  ItemStackRequest::offhandSlot(inventory.offhand))
-            : durabilitySwap
-                  ? ItemStackRequest::instance().requestSwap(
-                        ItemStackRequest::inventorySlot(inventory.slots, sourceSlot),
-                        ItemStackRequest::inventorySlot(inventory.slots, destSlot))
-                  : ItemStackRequest::instance().requestMove(inventory.slots, sourceSlot, destSlot);
-
-    if (!sent) {
-        if (!m_warnedNoRequest) {
-            m_warnedNoRequest = true;
-            log().warn(L"HandRestock: could not send the refill request for the {} "
-                       L"(open your inventory once with E so the mod can tell the server), "
-                       L"server thinks the screen is {}",
-                       (spot == kSpotHand) ? L"hand" : L"offhand",
-                       ItemStackRequest::instance().serverInventoryOpen() ? L"open" : L"closed");
-        }
-        return 0;
-    }
-    m_warnedNoRequest = false;
-
-    const std::int32_t requestId = ItemStackRequest::instance().lastRequestId();
-
-    const bool stashed = ItemStackOps::instance().cloneTo(m_before, sourceStack);
-
-    if (!predictRefill(inventory, spot, destSlot, sourceSlot)) {
-        if (stashed) {
-            ItemStackOps::instance().destroyClone(m_before);
-        }
-        if (!m_warnedNoPredict) {
-            m_warnedNoPredict = true;
-            log().warn(L"HandRestock: the refill request for the {} went out but the client side "
-                       L"could not be updated, it may look stale until you use the item",
-                       (spot == kSpotHand) ? L"hand" : L"offhand");
-        }
-        return 1;
-    }
-    m_warnedNoPredict = false;
-
-    m_outstanding = Outstanding{};
-    m_outstanding.active = true;
-    m_outstanding.hasBefore = stashed;
-    m_outstanding.requestId = requestId;
-    m_outstanding.spot = spot;
-    m_outstanding.container = inventory.container;
-    m_outstanding.source = sourceStack;
-    m_outstanding.sourceSlot = sourceSlot;
-    m_outstanding.destSlot = destSlot;
-    m_outstanding.giveUpAt = Clock::now() + std::chrono::milliseconds(kResponseWaitMs);
-    m_outstanding.contentSerialAtSend = ItemStackRequest::instance().inventoryContentSerial();
-    {
-        SlotView predicted;
-        const bool read = (spot == kSpotHand) ? readSlot(inventory.slots, destSlot, predicted)
-                                              : (inventory.offhand != nullptr && readStackAt(inventory.offhand, predicted));
-        m_outstanding.predItem = read ? predicted.item : nullptr;
-        m_outstanding.predCount = read ? predicted.count : 0;
-        m_outstanding.predDestNet = read ? predicted.netValue : 0;
-        SlotView source;
-        const bool readSource = readSlot(inventory.slots, sourceSlot, source);
-        m_outstanding.durabilitySwap = durabilitySwap;
-        m_outstanding.predSourceItem = readSource ? source.item : nullptr;
-        m_outstanding.predSourceCount = readSource ? source.count : 0;
-        m_outstanding.predSourceNet = readSource ? source.netValue : 0;
-    }
-
-    return 1;
+    return applyLegacyRefill(inventory, spot, destSlot, sourceSlot);
 }
 
 }

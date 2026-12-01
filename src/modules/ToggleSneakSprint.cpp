@@ -62,14 +62,14 @@ MenuItem ToggleSneakSprint::buildMenu()
     return item;
 }
 
-void ToggleSneakSprint::loadConfig(const nlohmann::json& section)
+void ToggleSneakSprint::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_sneak.store(Config::getBool(section, "toggleSneak", true), std::memory_order_relaxed);
     m_sprint.store(Config::getBool(section, "toggleSprint", true), std::memory_order_relaxed);
 }
 
-void ToggleSneakSprint::saveConfig(nlohmann::json& section) const
+void ToggleSneakSprint::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["toggleSneak"] = m_sneak.load(std::memory_order_relaxed);

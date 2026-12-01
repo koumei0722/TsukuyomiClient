@@ -1,4 +1,6 @@
 #include "game/FmodStats.h"
+#include <vector>
+#include <unordered_set>
 
 #include <windows.h>
 
@@ -36,9 +38,6 @@ struct Api {
 Api g_api{};
 
 constexpr unsigned int kCreateStream = 0x00000080;
-constexpr int kMaxDepth = 8;
-constexpr int kMaxChannels = 4096;
-constexpr int kMaxGroups = 256;
 
 LONG accessFilter(DWORD code)
 {
@@ -47,65 +46,45 @@ LONG accessFilter(DWORD code)
                : EXCEPTION_CONTINUE_SEARCH;
 }
 
-bool walk(void* master, Counts& out)
+bool scanGroup(void* group, Counts& out, std::vector<void*>& stack)
 {
     __try {
-        void* stack[kMaxGroups];
-        int depth[kMaxGroups];
-        int top = 0;
-        int seenGroups = 0;
-        int seenChannels = 0;
-        stack[top] = master;
-        depth[top] = 0;
-        ++top;
-        while (top > 0) {
-            --top;
-            void* const group = stack[top];
-            const int level = depth[top];
-            if (++seenGroups > kMaxGroups) {
-                break;
-            }
-            int channels = 0;
-            if (g_api.getNumChannels(group, &channels) == 0) {
-                for (int i = 0; i < channels && seenChannels < kMaxChannels; ++i, ++seenChannels) {
-                    void* channel = nullptr;
-                    if (g_api.getChannel(group, i, &channel) != 0 || channel == nullptr) {
-                        continue;
-                    }
-                    bool playing = false;
-                    if (g_api.isPlaying(channel, &playing) != 0 || !playing) {
-                        continue;
-                    }
-                    void* sound = nullptr;
-                    unsigned int mode = 0;
-                    if (g_api.getCurrentSound(channel, &sound) == 0 && sound != nullptr
-                        && g_api.getMode(sound, &mode) == 0 && (mode & kCreateStream) != 0) {
-                        ++out.streams;
-                    } else {
-                        ++out.statics;
-                    }
-                }
-            }
-            if (level + 1 >= kMaxDepth) {
-                continue;
-            }
-            int groups = 0;
-            if (g_api.getNumGroups(group, &groups) != 0) {
-                continue;
-            }
-            for (int i = 0; i < groups && top < kMaxGroups; ++i) {
-                void* child = nullptr;
-                if (g_api.getGroup(group, i, &child) == 0 && child != nullptr) {
-                    stack[top] = child;
-                    depth[top] = level + 1;
-                    ++top;
-                }
-            }
+        int channels = 0;
+        if (g_api.getNumChannels(group, &channels) != 0) return false;
+        for (int i = 0; i < channels; ++i) {
+            void* channel = nullptr;
+            bool playing = false;
+            if (g_api.getChannel(group, i, &channel) != 0 || !channel
+                || g_api.isPlaying(channel, &playing) != 0) return false;
+            if (!playing) continue;
+            void* sound = nullptr;
+            unsigned int mode = 0;
+            if (g_api.getCurrentSound(channel, &sound) != 0 || !sound
+                || g_api.getMode(sound, &mode) != 0) return false;
+            if (mode & kCreateStream) ++out.streams;
+            else ++out.statics;
+        }
+        int groups = 0;
+        if (g_api.getNumGroups(group, &groups) != 0) return false;
+        for (int i = 0; i < groups; ++i) {
+            void* child = nullptr;
+            if (g_api.getGroup(group, i, &child) != 0 || !child) return false;
+            stack.push_back(child);
         }
         return true;
-    } __except (accessFilter(GetExceptionCode())) {
-        return false;
+    } __except (accessFilter(GetExceptionCode())) { return false; }
+}
+
+bool walk(void* master, Counts& out)
+{
+    std::vector<void*> stack{master};
+    std::unordered_set<void*> visited;
+    while (!stack.empty()) {
+        void* group = stack.back();
+        stack.pop_back();
+        if (!visited.insert(group).second || !scanGroup(group, out, stack)) return false;
     }
+    return true;
 }
 
 }

@@ -5,13 +5,15 @@
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include "core/Json.h"
 
 namespace tsukuyomi::replay {
 namespace {
 using namespace jeworld;
 void emit(std::vector<Action>& out, Bytes bytes) { out.push_back({1, std::move(bytes)}); }
-int gameMode(int mode) { return mode == 6 ? 3 : mode >= 0 && mode <= 2 ? mode : 0; }
+bool knownGameMode(int mode) { return mode == 6 || (mode >= 0 && mode <= 2); }
+int gameMode(int mode) { return mode == 6 ? 3 : knownGameMode(mode) ? mode : 0; }
 std::int64_t number(const bedrock::Metadata& m, int key) {
     const auto it = m.find(key); if (it == m.end()) return 0;
     return std::visit([](const auto& v) -> std::int64_t { if constexpr (std::is_integral_v<std::decay_t<decltype(v)>>) return v; else return 0; }, it->second);
@@ -29,8 +31,10 @@ std::vector<java::Equipment> equipment(const std::map<int, java::ItemStack>& tab
 std::vector<java::EntityData> dataValues(const std::map<int, java::EntityData>& table) {
     std::vector<java::EntityData> out; for (const auto& [index, value] : table) { (void)index; out.push_back(value); } return out;
 }
-float attribute(const std::map<std::string, bedrock::Attribute>& table, const char* name, float fallback) {
-    const auto it = table.find(name); return it != table.end() && std::isfinite(it->second.value) ? it->second.value : fallback;
+std::optional<float> attribute(const std::map<std::string, bedrock::Attribute>& table, const char* name) {
+    const auto it = table.find(name);
+    if (it == table.end() || !std::isfinite(it->second.value)) return std::nullopt;
+    return it->second.value;
 }
 int boundedInt(float value) { return static_cast<int>(std::clamp(static_cast<double>(value), 0.0, static_cast<double>((std::numeric_limits<int>::max)()))); }
 int containerSlot(int slot) { return slot >= 36 && slot < 40 ? 75 - slot : slot; }
@@ -43,7 +47,7 @@ bool validPosition(bedrock::Vec3 p, double scale = 0) {
 }
 }
 JavaWorld::JavaWorld(Options options) : options_(std::move(options)), random_(options_.seed) {
-    if (options_.localName.empty()) options_.localName = "Player";
+    if (options_.localName.empty()) throw std::runtime_error("local player name is unreadable");
     java::PlayerInfo local; local.uuid = options_.localUuid; local.name = options_.localName; local.displayName = java::textComponent(options_.localName); profiles_[local.uuid] = local;
     for (int slot = 0; slot < 6; ++slot) localEquipment_[slot] = {};
     std::vector<Action> ignored; updateLocal(ignored);
@@ -69,7 +73,12 @@ int JavaWorld::idForUnique(std::int64_t unique) const {
 }
 java::ItemStack JavaWorld::item(const bedrock::ItemInstance& source) const {
     java::ItemStack out; if (source.empty()) return out;
-    const int id = jeworld::javaItem(jeworld::bedrockItemName(source.networkId), source.metadata); if (id <= 0) return out;
+    const auto itemName = jeworld::bedrockItemName(source.networkId);
+    const int id = jeworld::javaItem(itemName, source.metadata);
+    if (id <= 0) {
+        if (issues_) issues_->record("unknown item", itemName.empty() ? std::to_string(source.networkId) : std::string(itemName));
+        return out;
+    }
     out.id = id; out.count = std::clamp<int>(source.count, 1, 99);
     if (source.userData) {
         const auto& n = *source.userData;
@@ -131,8 +140,18 @@ void JavaWorld::updateEntity(std::uint64_t runtime, std::vector<Action>& out) {
     for (const auto& [slot, raw] : source.equipment) { auto next = item(raw); auto old = e.equipment.find(slot); if (old == e.equipment.end() || old->second != next) slots.push_back({static_cast<std::uint8_t>(slot), next}); e.equipment[slot] = std::move(next); }
     if (!slots.empty()) emit(out, java::setEquipment(e.id, slots));
 }
-Bytes JavaWorld::health() const { const auto& a = world_.localAttributes_; return java::setHealth(attribute(a, "minecraft:health", 20), boundedInt(attribute(a, "minecraft:player.hunger", 20)), attribute(a, "minecraft:player.saturation", 5)); }
-Bytes JavaWorld::experience() const { const auto& a = world_.localAttributes_; return java::setExperience(attribute(a, "minecraft:player.experience", 0), boundedInt(attribute(a, "minecraft:player.level", 0)), 0); }
+Bytes JavaWorld::health() const {
+    const auto& a = world_.localAttributes_;
+    const auto hp = attribute(a, "minecraft:health"), hunger = attribute(a, "minecraft:player.hunger"), saturation = attribute(a, "minecraft:player.saturation");
+    if (!hp || !hunger || !saturation) return {};
+    return java::setHealth(*hp, boundedInt(*hunger), *saturation);
+}
+Bytes JavaWorld::experience() const {
+    const auto& a = world_.localAttributes_;
+    const auto xp = attribute(a, "minecraft:player.experience"), level = attribute(a, "minecraft:player.level");
+    if (!xp || !level) return {};
+    return java::setExperience(*xp, boundedInt(*level), 0);
+}
 void JavaWorld::updateLocal(std::vector<Action>& out) {
     bedrock::Metadata m;
     std::uint64_t bits = 0, bits2 = 0;
@@ -144,8 +163,8 @@ void JavaWorld::updateLocal(std::vector<Action>& out) {
     const auto all = metadata(kPlayerType, m, {}); std::vector<java::EntityData> changed;
     for (const auto& value : all) { auto old = localMetadata_.find(value.index); if (old == localMetadata_.end() || old->second != value) changed.push_back(value); localMetadata_.insert_or_assign(value.index, value); }
     if (!changed.empty()) emit(out, java::setEntityData(1, changed));
-    auto hp = health(); if (hp != lastHealth_) { emit(out, hp); lastHealth_ = std::move(hp); }
-    auto xp = experience(); if (xp != lastExperience_) { emit(out, xp); lastExperience_ = std::move(xp); }
+    auto hp = health(); if (!hp.empty() && hp != lastHealth_) { emit(out, hp); lastHealth_ = std::move(hp); }
+    auto xp = experience(); if (!xp.empty() && xp != lastExperience_) { emit(out, xp); lastExperience_ = std::move(xp); }
 }
 void JavaWorld::updatePassengers(std::vector<Action>& out) {
     std::map<int, std::vector<int>> current;
@@ -155,7 +174,9 @@ void JavaWorld::updatePassengers(std::vector<Action>& out) {
     passengers_ = std::move(current);
 }
 void JavaWorld::addProfile(const bedrock::PlayerListEntry& p, int mode, std::vector<Action>& out) {
-    if (!profiles_.contains(p.uuid) && profiles_.size() >= 1025) return;
+    if (!profiles_.contains(p.uuid) && profiles_.size() >= 1025) { if (issues_) issues_->record("entity limit", "player profile"); return; }
+    if (p.name.empty()) { if (issues_) issues_->record("unreadable profile", p.name); return; }
+    if (!knownGameMode(mode) && issues_) issues_->record("game mode written as survival", std::to_string(mode));
     java::PlayerInfo info{p.uuid, p.name, gameMode(mode), true, java::textComponent(p.name)};
     if (world_.localUnique_ && p.uniqueId == *world_.localUnique_) { info.uuid = options_.localUuid; info.name = options_.localName; }
     const auto it = profiles_.find(info.uuid);
@@ -163,8 +184,8 @@ void JavaWorld::addProfile(const bedrock::PlayerListEntry& p, int mode, std::vec
     profiles_[info.uuid] = std::move(info);
 }
 std::string JavaWorld::rawText(std::string_view text) const {
-    const auto json = nlohmann::json::parse(text, nullptr, false); if (json.is_discarded()) return std::string(text);
-    std::function<std::string(const nlohmann::json&, unsigned)> flatten = [&](const nlohmann::json& node, unsigned depth) -> std::string {
+    const auto json = tsukuyomi::Json::parse(text, nullptr, false); if (json.is_discarded()) return std::string(text);
+    std::function<std::string(const tsukuyomi::Json&, unsigned)> flatten = [&](const tsukuyomi::Json& node, unsigned depth) -> std::string {
         if (depth > 64) return {};
         if (node.is_string()) return node.get<std::string>();
         if (!node.is_object()) return {};
@@ -201,12 +222,16 @@ void JavaWorld::apply(const bedrock::Received& received, std::vector<Action>& ou
             Entity entity;
             if constexpr (std::is_same_v<T, AddActor>) {
                 entity.type = javaEntityType(p.type);
+                if (!javaEntityInfo(entity.type) && issues_) issues_->record("unknown entity", p.type);
                 if (p.type == "minecraft:boat" || p.type == "minecraft:chest_boat") {
                     const auto variant = number(p.metadata, kEntityDataKeyVariant);
-                    if (variant < 0 || variant >= static_cast<std::int64_t>(std::size(kBoatTypes))) return;
+                    if (variant < 0 || variant >= static_cast<std::int64_t>(std::size(kBoatTypes))) {
+                        if (issues_) issues_->record("unknown boat", p.type + ":" + std::to_string(variant));
+                        return;
+                    }
                     entity.type = p.type == "minecraft:boat" ? kBoatTypes[variant] : kChestBoatTypes[variant];
                 }
-                if (entity.type == kFallingBlockType) { entity.data = blockStateOfHash(static_cast<std::uint32_t>(number(p.metadata, kEntityDataKeyVariant))); if (entity.data < 0) return; }
+                if (entity.type == kFallingBlockType) { entity.data = blockStateOfHash(static_cast<std::uint32_t>(number(p.metadata, kEntityDataKeyVariant))); if (entity.data < 0) { if (issues_) issues_->record("unknown falling block", std::to_string(number(p.metadata, kEntityDataKeyVariant))); return; } }
                 entity.uuid = uuidFor(p.uniqueId);
             } else if constexpr (std::is_same_v<T, AddPlayer>) {
                 entity.type = kPlayerType; entity.uuid = p.uuid;
@@ -246,11 +271,11 @@ void JavaWorld::apply(const bedrock::Received& received, std::vector<Action>& ou
             int count = 1; if (auto it = world_.entities_.find(p.itemId); it != world_.entities_.end()) if (auto* drop = std::get_if<AddItemActor>(&it->second.spawn)) count = drop->item.count;
             emit(out, java::takeItemEntity(itemId, taker, count));
         } else if constexpr (std::is_same_v<T, MobEffect>) {
-            if (idFor(p.runtimeId) != 1) return; const int effectId = jeworld::effect(p.effect); if (effectId < 0) return;
+            if (idFor(p.runtimeId) != 1) return; const int effectId = jeworld::effect(p.effect); if (effectId < 0) { if (issues_) issues_->record("unknown effect", std::to_string(p.effect)); return; }
             if (p.operation == kMobEffectRemove) emit(out, java::removeMobEffect(1, effectId));
             else if (p.operation == kMobEffectAdd || p.operation == kMobEffectModify) emit(out, java::updateMobEffect(1, effectId, p.amplifier, p.duration, static_cast<std::uint8_t>(4 | (p.particles ? 2 : 0))));
         } else if constexpr (std::is_same_v<T, SetPlayerGameType> || std::is_same_v<T, UpdatePlayerGameType>) {
-            const int mode = gameMode(p.gameMode); Uuid uuid = options_.localUuid; bool local = true;
+            const int mode = gameMode(p.gameMode); if (!knownGameMode(p.gameMode) && issues_) issues_->record("game mode written as survival", std::to_string(p.gameMode)); Uuid uuid = options_.localUuid; bool local = true;
             if constexpr (std::is_same_v<T, UpdatePlayerGameType>) {
                 local = world_.localUnique_ && *world_.localUnique_ == p.uniqueId;
                 if (!local) {
@@ -355,7 +380,8 @@ void JavaWorld::localInventory(std::vector<Action>& out) const {
     emit(out, java::setEntityData(1, dataValues(localMetadata_)));
     for (int i = 0; i < kHotbarSlots; ++i) if (slots_[i].count) emit(out, java::containerSetSlot(containerSlot(i), slots_[i]));
     emit(out, java::setHeldSlot(selected_)); auto eq = equipment(localEquipment_); if (!eq.empty()) emit(out, java::setEquipment(1, eq));
-    emit(out, health()); emit(out, experience());
+    if (auto hp = health(); !hp.empty()) emit(out, std::move(hp));
+    if (auto xp = experience(); !xp.empty()) emit(out, std::move(xp));
     for (const auto& [id, effect] : world_.effects_) { const int mapped = jeworld::effect(id); if (mapped >= 0) emit(out, java::updateMobEffect(1, mapped, effect.amplifier, effect.duration, static_cast<std::uint8_t>(4 | (effect.particles ? 2 : 0)))); }
 }
 void JavaWorld::snapshot(std::vector<Action>& out) const {
@@ -365,7 +391,8 @@ void JavaWorld::snapshot(std::vector<Action>& out) const {
     const auto localData = dataValues(localMetadata_); emit(out, java::setEntityData(1, localData));
     for (int i = 0; i < kHotbarSlots; ++i) if (slots_[i].count) emit(out, java::containerSetSlot(containerSlot(i), slots_[i]));
     emit(out, java::setHeldSlot(selected_)); auto eq = equipment(localEquipment_); if (!eq.empty()) emit(out, java::setEquipment(1, eq));
-    emit(out, health()); emit(out, experience());
+    if (auto hp = health(); !hp.empty()) emit(out, std::move(hp));
+    if (auto xp = experience(); !xp.empty()) emit(out, std::move(xp));
     for (const auto& [id, effect] : world_.effects_) { const int mapped = jeworld::effect(id); if (mapped >= 0) emit(out, java::updateMobEffect(1, mapped, effect.amplifier, effect.duration, static_cast<std::uint8_t>(4 | (effect.particles ? 2 : 0)))); }
     if (world_.rain_ > 0) { emit(out, java::gameEvent(1, 0)); emit(out, java::gameEvent(7, world_.rain_)); }
     if (world_.thunder_ > 0) emit(out, java::gameEvent(8, world_.thunder_));

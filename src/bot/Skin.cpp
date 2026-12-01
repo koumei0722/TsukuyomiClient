@@ -1,4 +1,5 @@
 #include "Skin.h"
+#include "GameCodec.h"
 #include "Base64.h"
 #include <algorithm>
 #include <bit>
@@ -98,19 +99,27 @@ possess::Uuid uuidFrom(const std::string& value)
     std::reverse(uuid.begin() + 8, uuid.end());
     return uuid;
 }
-std::uint32_t pieceType(const std::string& value)
-{
-    static constexpr std::string_view names[] = {
+constexpr std::string_view kPieceTypes[] = {
         "unknown", "skeleton", "body", "skin", "bottom", "feet", "dress", "top", "high_pants", "hands",
         "outerwear", "facial_hair", "mouth", "eyes", "hair", "hood", "back", "face_accessory", "head", "legs",
         "left_leg", "right_leg", "arms", "left_arm", "right_arm", "capes", "classic_skin", "emote", "unsupported"
-    };
+};
+constexpr std::string_view kHandName = "persona_hand";
+std::uint32_t pieceType(const std::string& value)
+{
+    if (value == kHandName) return 9;
     if (!value.starts_with("persona_")) throw InvalidSkin{};
-    for (std::uint32_t i = 0; i < std::size(names); ++i)
-        if (std::string_view(value).substr(8) == names[i]) return i;
+    for (std::uint32_t i = 0; i < std::size(kPieceTypes); ++i)
+        if (std::string_view(value).substr(8) == kPieceTypes[i]) return i;
     throw InvalidSkin{};
 }
-std::uint32_t jsonUInt(const nlohmann::json& value)
+std::string pieceTypeName(std::uint32_t type)
+{
+    if (type >= std::size(kPieceTypes)) throw std::invalid_argument("Unknown skin piece type");
+    return kPieceTypes[type] == "hands" ? std::string(kHandName) : "persona_" + std::string(kPieceTypes[type]);
+}
+thread_local std::string t_clientDataFailure;
+std::uint32_t jsonUInt(const tsukuyomi::Json& value)
 {
     if (!value.is_number_integer() || (value.is_number_integer() && !value.is_number_unsigned() && value.get<std::int64_t>() < 0))
         throw InvalidSkin{};
@@ -118,12 +127,12 @@ std::uint32_t jsonUInt(const nlohmann::json& value)
     if (number > UINT32_MAX) throw InvalidSkin{};
     return static_cast<std::uint32_t>(number);
 }
-std::string decoded(const nlohmann::json& value)
+std::string decoded(const tsukuyomi::Json& value)
 {
     const auto data = required(base64::decode(value.get<std::string>()));
     return {data.begin(), data.end()};
 }
-Image clientImage(const nlohmann::json& width, const nlohmann::json& height, const nlohmann::json& data)
+Image clientImage(const tsukuyomi::Json& width, const tsukuyomi::Json& height, const tsukuyomi::Json& data)
 {
     Image image{jsonUInt(width), jsonUInt(height), required(base64::decode(data.get<std::string>()))};
     if (!validImage(image)) throw InvalidSkin{};
@@ -208,71 +217,130 @@ std::optional<Skin> readSkin(protocol::Reader& reader, bool withPlayFabId)
 }
 std::optional<Skin> read(protocol::Reader& reader) { return readSkin(reader, false); }
 std::optional<Skin> readLegacy(protocol::Reader& reader) { return readSkin(reader, true); }
-std::string playerSkinPacket(std::uint8_t sub, const possess::Uuid& uuid, const Skin& skin)
+std::optional<std::vector<PlayerListRow>> readPlayerList(protocol::Bytes body, std::size_t* skippedRows)
 {
-    std::string out;
-    protocol::writeVarUInt32(out, protocol::header(0x5d, 0, sub));
-    out.append(reinterpret_cast<const char*>(uuid.data()), uuid.size());
-    out += serialize(skin); text(out, ""); text(out, "");
-    return out;
+    return gamecodec::readPlayerListRows(body, skippedRows);
 }
 std::optional<PlayerSkin> readPlayerSkin(protocol::Bytes body)
 {
-    try {
-        protocol::Reader reader(body);
-        PlayerSkin result;
-        for (auto& byte : result.uuid) byte = required(reader.byte());
-        result.skin = required(read(reader));
-        result.newName = required(reader.string()); result.oldName = required(reader.string());
-        if (reader.remaining()) return std::nullopt;
-        return result;
-    } catch (const InvalidSkin&) { return std::nullopt; }
+    return gamecodec::readPlayerSkinPacket(body);
 }
-std::optional<Skin> fromClientData(const nlohmann::json& data)
+std::optional<Skin> fromClientData(const tsukuyomi::Json& data)
 {
+    std::string where = "SkinId";
+    const auto fail = [&](std::string_view why) -> std::optional<Skin> {
+        t_clientDataFailure = where; if (!why.empty()) { t_clientDataFailure += ": "; t_clientDataFailure += why; }
+        return std::nullopt;
+    };
     try {
         Skin skin;
         skin.skinId = data.at("SkinId").get<std::string>(); skin.playFabId = data.value("PlayFabId", std::string());
         skin.profileHash = data.value("ProfileHash", std::string());
         skin.fullId = skin.skinId;
-        skin.resourcePatch = decoded(data.at("SkinResourcePatch"));
-        skin.image = clientImage(data.at("SkinImageWidth"), data.at("SkinImageHeight"), data.at("SkinData"));
+        where = "SkinResourcePatch"; skin.resourcePatch = decoded(data.at("SkinResourcePatch"));
+        where = "SkinData"; skin.image = clientImage(data.at("SkinImageWidth"), data.at("SkinImageHeight"), data.at("SkinData"));
+        where = "AnimatedImageData";
         const auto& animations = data.at("AnimatedImageData");
-        if (!animations.is_array()) return std::nullopt;
-        for (const auto& row : animations) {
+        if (!animations.is_array()) return fail("not an array");
+        for (std::size_t i = 0; i < animations.size(); ++i) {
+            const auto& row = animations[i];
+            where = "AnimatedImageData[" + std::to_string(i) + "]";
             Animation animation;
             animation.image = clientImage(row.at("ImageWidth"), row.at("ImageHeight"), row.at("Image"));
             animation.type = jsonUInt(row.at("Type")); animation.expression = jsonUInt(row.at("AnimationExpression"));
             animation.frames = row.at("Frames").get<float>();
-            if (!std::isfinite(animation.frames)) return std::nullopt;
+            if (!std::isfinite(animation.frames)) return fail("Frames is not finite");
             skin.animations.push_back(std::move(animation));
         }
-        skin.cape = clientImage(data.at("CapeImageWidth"), data.at("CapeImageHeight"), data.at("CapeData"));
-        skin.geometry = decoded(data.at("SkinGeometryData")); skin.geometryEngineVersion = decoded(data.at("SkinGeometryDataEngineVersion"));
-        skin.animationData = decoded(data.at("SkinAnimationData")); skin.capeId = data.at("CapeId").get<std::string>();
-        skin.slim = data.at("ArmSize").get<std::string>() == "slim"; skin.colour = colourFrom(data.at("SkinColor").get<std::string>());
+        where = "CapeData"; skin.cape = clientImage(data.at("CapeImageWidth"), data.at("CapeImageHeight"), data.at("CapeData"));
+        where = "SkinGeometryData"; skin.geometry = decoded(data.at("SkinGeometryData"));
+        where = "SkinGeometryDataEngineVersion"; skin.geometryEngineVersion = decoded(data.at("SkinGeometryDataEngineVersion"));
+        where = "SkinAnimationData"; skin.animationData = decoded(data.at("SkinAnimationData"));
+        where = "CapeId"; skin.capeId = data.at("CapeId").get<std::string>();
+        where = "ArmSize"; skin.slim = data.at("ArmSize").get<std::string>() == "slim";
+        where = "SkinColor"; skin.colour = colourFrom(data.at("SkinColor").get<std::string>());
+        where = "PersonaPieces";
         const auto& pieces = data.at("PersonaPieces");
-        if (!pieces.is_array()) return std::nullopt;
-        for (const auto& row : pieces) skin.pieces.push_back({row.at("PieceId").get<std::string>(), pieceType(row.at("PieceType").get<std::string>()),
-            uuidFrom(row.at("PackId").get<std::string>()), row.at("IsDefault").get<bool>(), row.at("ProductId").get<std::string>()});
+        if (!pieces.is_array()) return fail("not an array");
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& row = pieces[i];
+            where = "PersonaPieces[" + std::to_string(i) + "]";
+            if (row.contains("PieceType") && row["PieceType"].is_string()) where += " " + row["PieceType"].get<std::string>();
+            skin.pieces.push_back({row.at("PieceId").get<std::string>(), pieceType(row.at("PieceType").get<std::string>()),
+                uuidFrom(row.at("PackId").get<std::string>()), row.at("IsDefault").get<bool>(), row.at("ProductId").get<std::string>()});
+        }
+        where = "PieceTintColors";
         const auto& tints = data.at("PieceTintColors");
-        if (!tints.is_array()) return std::nullopt;
-        for (const auto& row : tints) {
+        if (!tints.is_array()) return fail("not an array");
+        for (std::size_t i = 0; i < tints.size(); ++i) {
+            const auto& row = tints[i];
+            where = "PieceTintColors[" + std::to_string(i) + "]";
             PieceTint tint;
             tint.pieceType = row.at("PieceType").get<std::string>();
-            if (!tint.pieceType.starts_with("persona_")) return std::nullopt;
-            tint.pieceType = tint.pieceType == "persona_hand" ? "hands" : tint.pieceType.substr(8);
+            where += " " + tint.pieceType;
+            if (!tint.pieceType.starts_with("persona_")) return fail("not a persona_ type");
+            tint.pieceType = tint.pieceType == kHandName ? "hands" : tint.pieceType.substr(8);
             const auto& colours = row.at("Colors");
-            if (!colours.is_array() || colours.size() != 4) return std::nullopt;
-            for (std::size_t i = 0; i < 4; ++i) tint.colours[i] = colourFrom(colours[i].get<std::string>());
+            if (!colours.is_array() || colours.size() != 4) return fail("Colors is not 4 colours");
+            for (std::size_t c = 0; c < 4; ++c) tint.colours[c] = colourFrom(colours[c].get<std::string>());
             skin.tints.push_back(std::move(tint));
         }
+        where = "flags";
         skin.premium = data.at("PremiumSkin").get<bool>(); skin.persona = data.at("PersonaSkin").get<bool>();
         skin.capeOnClassic = data.at("CapeOnClassicSkin").get<bool>(); skin.trusted = data.at("TrustedSkin").get<bool>();
         skin.overrideAppearance = data.value("OverrideSkin", false);
+        t_clientDataFailure.clear();
         return skin;
-    } catch (const InvalidSkin&) { return std::nullopt; }
-      catch (const nlohmann::json::exception&) { return std::nullopt; }
+    } catch (const InvalidSkin&) { return fail("invalid value"); }
+      catch (const tsukuyomi::Json::exception& e) { return fail(e.what()); }
+}
+std::string_view clientDataFailure() { return t_clientDataFailure; }
+namespace {
+std::string colourText(std::uint32_t colour)
+{
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result(9, '#');
+    for (unsigned i = 0; i < 8; ++i) result[8 - i] = digits[(colour >> (i * 4)) & 15];
+    return result;
+}
+std::string uuidText(possess::Uuid uuid)
+{
+    std::reverse(uuid.begin(), uuid.begin() + 8);
+    std::reverse(uuid.begin() + 8, uuid.end());
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < uuid.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
+        result += digits[uuid[i] >> 4]; result += digits[uuid[i] & 15];
+    }
+    return result;
+}
+}
+tsukuyomi::Json toClientData(const Skin& skin)
+{
+    using Json = tsukuyomi::Json;
+    auto animations = Json::array(), pieces = Json::array(), tints = Json::array();
+    for (const auto& animation : skin.animations) animations.push_back({
+        {"ImageWidth", animation.image.width}, {"ImageHeight", animation.image.height}, {"Image", base64::encode(animation.image.rgba)},
+        {"Type", animation.type}, {"Frames", animation.frames}, {"AnimationExpression", animation.expression}});
+    for (const auto& piece : skin.pieces) {
+        pieces.push_back({{"PieceId", piece.pieceId}, {"PieceType", pieceTypeName(piece.pieceType)},
+            {"PackId", uuidText(piece.packId)}, {"IsDefault", piece.isDefault}, {"ProductId", piece.productId}});
+    }
+    for (const auto& tint : skin.tints) {
+        auto colours = Json::array();
+        for (const auto colour : tint.colours) colours.push_back(colourText(colour));
+        tints.push_back({{"PieceType", tint.pieceType == "hands" ? "persona_hand" : "persona_" + tint.pieceType}, {"Colors", std::move(colours)}});
+    }
+    return {{"SkinId", skin.skinId}, {"PlayFabId", skin.playFabId}, {"ProfileHash", skin.profileHash},
+        {"SkinResourcePatch", base64::encode(skin.resourcePatch)}, {"SkinImageWidth", skin.image.width}, {"SkinImageHeight", skin.image.height},
+        {"SkinData", base64::encode(skin.image.rgba)}, {"AnimatedImageData", std::move(animations)},
+        {"CapeImageWidth", skin.cape.width}, {"CapeImageHeight", skin.cape.height}, {"CapeData", base64::encode(skin.cape.rgba)},
+        {"SkinGeometryData", base64::encode(skin.geometry)}, {"SkinGeometryDataEngineVersion", base64::encode(skin.geometryEngineVersion)},
+        {"SkinAnimationData", base64::encode(skin.animationData)}, {"CapeId", skin.capeId}, {"ArmSize", skin.slim ? "slim" : "wide"},
+        {"SkinColor", colourText(skin.colour)}, {"PersonaPieces", std::move(pieces)}, {"PieceTintColors", std::move(tints)},
+        {"PremiumSkin", skin.premium}, {"PersonaSkin", skin.persona}, {"CapeOnClassicSkin", skin.capeOnClassic},
+        {"TrustedSkin", skin.trusted}, {"OverrideSkin", skin.overrideAppearance}};
 }
 Skin defaultSkin()
 {

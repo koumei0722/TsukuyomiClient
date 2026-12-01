@@ -1,14 +1,13 @@
 #include "game/ExtendedStructureSize.h"
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "memory/Memory.h"
 #include "memory/Patch.h"
 #include "memory/Scanner.h"
-
-#include <libhat/process.hpp>
-#include <libhat/scanner.hpp>
-#include <libhat/signature.hpp>
 
 #include <array>
 #include <cstddef>
@@ -174,24 +173,15 @@ bool buildSite(std::byte* site, const char* name, std::vector<Patch>& out)
 
 std::vector<std::byte*> findScreenSites()
 {
-    std::vector<std::byte*> sites;
-    const auto text = hat::process::get_process_module().get_section_data(".text");
+    std::vector<ScanRequest> requests;
     for (const char* pattern : kScreenPatterns) {
-        const auto parsed = hat::parse_signature(pattern);
-        if (!parsed.has_value()) return {};
-        const hat::signature_view view{parsed.value()};
-        std::byte* at = text.data();
-        std::byte* const end = text.data() + text.size();
-        std::byte* found = nullptr;
-        while (at < end) {
-            const auto hit = hat::find_pattern(at, end, view);
-            if (!hit.has_result()) break;
-            if (found != nullptr) return {};
-            found = hit.get();
-            at = found + 1;
-        }
-        if (found == nullptr) return {};
-        sites.push_back(found);
+        requests.push_back(ScanRequest{pattern, {}});
+    }
+    scanMainModuleBatch(requests);
+    std::vector<std::byte*> sites;
+    for (const ScanRequest& request : requests) {
+        if (request.hit.count != 1) return {};
+        sites.push_back(request.hit.address);
     }
     return sites;
 }
@@ -222,7 +212,7 @@ std::size_t applyGroup(std::vector<Patch>& group)
 
 void start()
 {
-    nlohmann::json& section = Config::instance().section(kSection);
+    tsukuyomi::Json& section = Config::instance().section(kSection);
     Config::keepOnly(section, {"enabled"});
     if (!Config::ensureBool(section, "enabled", true)) {
         log().info(L"ExtendedStructureSize: disabled in Tsukuyomi.json");
@@ -237,8 +227,11 @@ void start()
     }
     std::size_t screenPatched = 0;
     if (!screenShape) {
-        log().error(L"ExtendedStructureSize: the structure editor's size clamps were not as expected ({} found)",
-                    screenSites.size());
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedStructureSize.theStructureEditorSSizeClampsWereNotAs", std::format(L"ExtendedStructureSize: the structure editor's size clamps were not as expected ({} found)",
+                    screenSites.size()), "ExtendedStructureSize: the structure editor's size clamps were not as expected");
+        }
     } else {
         screenPatched = applyGroup(screen);
     }
@@ -247,7 +240,10 @@ void start()
     std::vector<Patch> server;
     std::size_t serverPatched = 0;
     if (serverSite == nullptr || !buildSite(serverSite + kServerCmpOffset, "ExtendedStructureSize.Server", server)) {
-        log().error(L"ExtendedStructureSize: the integrated server's size clamp was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedStructureSize.theIntegratedServerSSizeClampWasNotFound", L"ExtendedStructureSize: the integrated server's size clamp was not found", "ExtendedStructureSize: the integrated server's size clamp was not found");
+        }
     } else {
         serverPatched = applyGroup(server);
     }

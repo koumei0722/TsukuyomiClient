@@ -122,21 +122,28 @@ void ShowInvisible::resolveLayer(std::size_t item)
     for (const auto& site : sites) {
         std::byte* const at = Scanner::instance().address(site.target);
         if (at == nullptr) {
-            continue;
+            notice::failOnce(patchName(item) + ".signature", L"ShowInvisible: a terrain-layer item stopped because a required branch is missing.",
+                             modtext::Text{"tsukuyomi.notice.showInvisibleBranch", "ShowInvisible: a terrain-layer item stopped because a required branch is missing.", {}});
+            m_patches[item].clear();
+            return;
         }
         if (!layerSiteMatches(at + site.jeOffset, kItems[item].layer)) {
-            notice::failOnce((patchName(item) + ".verify").c_str(),
+            notice::failOnce(patchName(item) + ".verify",
                              std::wstring(L"ShowInvisible: the ") + site.path + L" terrain layer branch for "
                                  + kItems[item].label + L" did not point at its layer; that item is off",
-                             "ShowInvisible: a terrain layer was not found (that item is off)");
+                             modtext::Text{"tsukuyomi.notice.showInvisibleLayer", "ShowInvisible: a terrain layer was not found (that item is off)", {}});
             m_patches[item].clear();
             return;
         }
 
         Patch patch = makeSkipPatch(at + site.jeOffset, 2, patchName(item).c_str());
-        if (patch.valid()) {
-            m_patches[item].push_back(std::move(patch));
+        if (!patch.valid()) {
+            notice::failOnce(patchName(item) + ".patch", L"ShowInvisible: a terrain-layer item stopped because a required patch could not be created.",
+                             modtext::Text{"tsukuyomi.notice.showInvisiblePatch", "ShowInvisible: a terrain-layer item stopped because a required patch could not be created.", {}});
+            m_patches[item].clear();
+            return;
         }
+        m_patches[item].push_back(std::move(patch));
     }
 }
 
@@ -145,6 +152,10 @@ void ShowInvisible::resolveSpectator()
     constexpr std::size_t item = static_cast<std::size_t>(Item::Spectator);
     std::byte* const site = Scanner::instance().address(kItems[item].target);
     if (site == nullptr) {
+
+        notice::failOnce("ShowInvisible.spectator.signature",
+                         L"ShowInvisible: Spectator heads is unavailable because the viewer flag signature was not found.",
+                         "ShowInvisible: Spectator heads is unavailable (missing viewer flag signature).");
         return;
     }
     std::byte* const andAlCl = site + kSpectatorAndOffset;
@@ -248,7 +259,7 @@ bool ShowInvisible::writeBlocked() const
     return true;
 }
 
-void ShowInvisible::loadConfig(const nlohmann::json& section)
+void ShowInvisible::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     for (std::size_t i = 0; i < kItemCount; ++i) {
@@ -256,7 +267,7 @@ void ShowInvisible::loadConfig(const nlohmann::json& section)
     }
 }
 
-void ShowInvisible::saveConfig(nlohmann::json& section) const
+void ShowInvisible::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     for (std::size_t i = 0; i < kItemCount; ++i) {

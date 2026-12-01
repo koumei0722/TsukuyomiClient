@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "game/AppleSkinMath.h"
+#include "input/Hotkey.h"
 #include "modules/Module.h"
 
 namespace tsukuyomi {
@@ -17,8 +18,8 @@ public:
     bool available() const override { return m_ready.load(std::memory_order_relaxed); }
     void onScansReady() override;
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
     void shutdown() override;
 
     void onPlayerViewUpdate();
@@ -49,7 +50,10 @@ private:
     int m_levelOffset = -1, m_difficultySlot = -1, m_rulesSlot = -1;
     std::atomic<bool> m_on{false}, m_stopping{false}, m_statsValid{false}, m_hasFood{false};
     std::atomic<bool> m_hudReady{false}, m_tooltipBroken{false};
-    std::array<std::atomic<bool>, 7> m_settings{true, true, true, true, true, true, true};
+    static constexpr std::size_t kTooltipSetting = 0;
+    std::array<std::atomic<bool>, 6> m_settings{true, true, true, true, true, true};
+    Hotkey m_tooltipKey;
+    bool tooltipWanted(bool held) const { return m_settings[kTooltipSetting].load() && (m_tooltipKey.empty() || held); }
     std::atomic<float> m_maxAlpha{0.65f};
     std::array<std::atomic<std::uint8_t>, 10> m_hunger{}, m_saturation{}, m_gain{}, m_health{};
     std::atomic<int> m_heartCount{0}, m_foodHunger{0};
@@ -58,7 +62,7 @@ private:
     std::uint64_t m_flashTick = 0;
     bool m_previousShift = false, m_shiftKnown = false;
     std::atomic<int> m_reserveRows{2}, m_reserveSpaces{12};
-    std::atomic<bool> m_loggedEffects{false}, m_loggedFoodFault{false};
+    std::atomic<bool> m_loggedFoodFault{false};
     bool m_loggedReserve = false, m_loggedDraw = false, m_loggedBusyQueue = false;
 };
 

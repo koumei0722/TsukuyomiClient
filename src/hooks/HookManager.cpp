@@ -1,10 +1,12 @@
+#include "core/Notice.h"
 #include "hooks/HookManager.h"
 
 #include "config/WriteSwitches.h"
 #include "core/Logger.h"
 #include "core/Strings.h"
 
-#include <MinHook.h>
+#include "hooks/HookEngine.h"
+#include <Windows.h>
 
 #include <algorithm>
 #include <string>
@@ -13,24 +15,6 @@
 namespace tsukuyomi {
 
 namespace {
-
-const wchar_t* statusText(MH_STATUS status)
-{
-    switch (status) {
-    case MH_OK:                       return L"OK";
-    case MH_ERROR_ALREADY_INITIALIZED:return L"already initialized";
-    case MH_ERROR_NOT_INITIALIZED:    return L"not initialized";
-    case MH_ERROR_ALREADY_CREATED:    return L"already created";
-    case MH_ERROR_NOT_CREATED:        return L"not created";
-    case MH_ERROR_ENABLED:            return L"already enabled";
-    case MH_ERROR_DISABLED:           return L"already disabled";
-    case MH_ERROR_NOT_EXECUTABLE:     return L"not executable memory";
-    case MH_ERROR_UNSUPPORTED_FUNCTION: return L"unsupported instructions";
-    case MH_ERROR_MEMORY_ALLOC:       return L"memory allocation failed";
-    case MH_ERROR_MEMORY_PROTECT:     return L"memory protection change failed";
-    default:                          return L"unknown error";
-    }
-}
 
 const wchar_t* groupName(HookGroup group)
 {
@@ -41,8 +25,10 @@ const wchar_t* groupName(HookGroup group)
     case HookGroup::Fullbright: return L"fullbright";
     case HookGroup::Ability:    return L"ability";
     case HookGroup::Tool:       return L"tool";
-    case HookGroup::Fog:        return L"fog";
     case HookGroup::Particles:  return L"particles";
+    case HookGroup::BotContainer: return L"botcontainer";
+    case HookGroup::Liquid:     return L"liquid";
+    case HookGroup::Hitbox:     return L"hitbox";
     default:                    return L"?";
     }
 }
@@ -62,9 +48,10 @@ bool HookManager::initialize()
         return true;
     }
 
-    const MH_STATUS status = MH_Initialize();
-    if (status != MH_OK) {
-        log().error(L"MinHook initialization failed: {}", statusText(status));
+    const hookengine::HookError status = hookengine::initialize();
+    if (status != hookengine::HookError::Ok) {
+        log().error(L"Hook engine initialization failed: {}", hookengine::errorText(status));
+        notice::failOnce("HookManager.initialize", L"Hook engine initialization failed; hooks are disabled", "Hook initialization failed");
         return false;
     }
 
@@ -77,7 +64,7 @@ bool HookManager::create(void* target, void* detour, void** original, const wcha
 {
     const std::lock_guard<std::recursive_mutex> guard(m_lock);
     if (!m_initialized) {
-        log().error(L"Cannot hook {} (MinHook not initialized)", name);
+        log().error(L"Cannot hook {} (Hook engine not initialized)", name);
         return false;
     }
     writes::noteUnknown(toUtf8(name));
@@ -94,18 +81,18 @@ bool HookManager::create(void* target, void* detour, void** original, const wcha
         return false;
     }
 
-    MH_STATUS status = MH_CreateHook(target, detour, original);
-    if (status != MH_OK) {
-        log().error(L"Failed to create hook for {}: {}", name, statusText(status));
+    hookengine::HookError status = hookengine::create(target, detour, original);
+    if (status != hookengine::HookError::Ok) {
+        log().error(L"Failed to create hook for {}: {}", name, hookengine::errorText(status));
         return false;
     }
 
     const bool wantNow = m_groupOn[static_cast<std::size_t>(group)];
     if (wantNow) {
-        status = MH_QueueEnableHook(target);
-        if (status != MH_OK) {
-            log().error(L"Failed to queue hook for {}: {}", name, statusText(status));
-            MH_RemoveHook(target);
+        status = hookengine::queueEnable(target);
+        if (status != hookengine::HookError::Ok) {
+            log().error(L"Failed to queue hook for {}: {}", name, hookengine::errorText(status));
+            hookengine::remove(target);
             return false;
         }
     }
@@ -126,9 +113,10 @@ bool HookManager::applyQueued()
         return false;
     }
 
-    const MH_STATUS status = MH_ApplyQueued();
-    if (status != MH_OK) {
-        log().error(L"Failed to enable hooks: {}", statusText(status));
+    const hookengine::HookError status = hookengine::applyQueued();
+    if (status != hookengine::HookError::Ok) {
+        log().error(L"Failed to enable hooks: {}", hookengine::errorText(status));
+        notice::failOnce("HookManager.applyQueued", L"Hook engine could not apply hooks", "Hook update failed");
         return false;
     }
 
@@ -142,6 +130,19 @@ bool HookManager::applyQueued()
     return true;
 }
 
+bool HookManager::beginDryRun(void* writes, void* sends)
+{
+    const std::lock_guard guard(m_lock);
+    if (m_dryRun || !hookengine::enabled(writes) || !hookengine::enabled(sends)) return false;
+    m_dryRun = true;
+    return true;
+}
+void HookManager::endDryRun()
+{
+    const std::lock_guard guard(m_lock);
+    m_dryRun = false;
+}
+
 bool HookManager::setGroupEnabled(HookGroup group, bool on)
 {
     const std::lock_guard<std::recursive_mutex> guard(m_lock);
@@ -152,53 +153,74 @@ bool HookManager::setGroupEnabled(HookGroup group, bool on)
     if (m_groupOn[index] == on) {
         return true;
     }
-    m_groupOn[index] = on;
+    if (m_dryRun && group == HookGroup::BlockWrite) return false;
+    const bool previous = m_groupOn[index];
 
+    bool complete = true;
     std::size_t queued = 0;
     for (const Entry& entry : m_entries) {
         if (entry.group != group) {
             continue;
         }
-        const MH_STATUS status =
-            on ? MH_QueueEnableHook(entry.target) : MH_QueueDisableHook(entry.target);
-        if (status != MH_OK) {
-            log().warn(L"Could not queue a {} hook ({})", groupName(group), statusText(status));
+        const hookengine::HookError status =
+            on ? hookengine::queueEnable(entry.target) : hookengine::queueDisable(entry.target);
+        if (status != hookengine::HookError::Ok) {
+            complete = false;
+            log().warn(L"Could not queue a {} hook ({})", groupName(group), hookengine::errorText(status));
             continue;
         }
         ++queued;
     }
-    const MH_STATUS status = MH_ApplyQueued();
-    if (status != MH_OK) {
-        log().error(L"Failed to switch the {} hooks {}: {}", groupName(group),
-                    on ? L"on" : L"off", statusText(status));
+    const hookengine::HookError status = hookengine::applyQueued();
+    if (status != hookengine::HookError::Ok || !complete) {
+        bool restored = true;
+        for (const Entry& entry : m_entries) {
+            if (entry.group != group) continue;
+            const hookengine::HookError rollback = previous ? hookengine::queueEnable(entry.target) : hookengine::queueDisable(entry.target);
+            restored = rollback == hookengine::HookError::Ok && restored;
+        }
+        restored = hookengine::applyQueued() == hookengine::HookError::Ok && restored;
+        notice::failOnce(std::string("HookManager.group.") + toUtf8(groupName(group)),
+                         std::wstring(L"Hook group switch failed: ") + groupName(group)
+                             + (restored ? L"; previous state restored" : L"; rollback also failed"),
+                         modtext::Text{"tsukuyomi.notice.hookGroupSwitch", "A hook group could not be switched completely", {}});
         return false;
     }
+    m_groupOn[index] = on;
     log().info(L"Hooks: {} {} ({} hooks)", groupName(group), on ? L"on" : L"off", queued);
     return true;
 }
 
-void HookManager::shutdown()
+bool HookManager::shutdown()
 {
     const std::lock_guard<std::recursive_mutex> guard(m_lock);
     if (!m_initialized) {
-        return;
+        return true;
     }
 
-    if (const MH_STATUS status = MH_DisableHook(MH_ALL_HOOKS); status != MH_OK) {
-        log().warn(L"MinHook: disabling all hooks failed: {}", statusText(status));
+    if (m_dryRun) return false;
+
+    if (const hookengine::HookError status = hookengine::disableAll(); status != hookengine::HookError::Ok) {
+        log().warn(L"Hook engine: disabling all hooks failed: {}", hookengine::errorText(status));
+        return false;
     }
     Sleep(250);
-    for (const Entry& entry : m_entries) {
-        MH_RemoveHook(entry.target);
+    while (!m_entries.empty()) {
+        const auto status = hookengine::remove(m_entries.back().target);
+        if (status != hookengine::HookError::Ok) {
+            log().error(L"Hook removal failed: {}", hookengine::errorText(status));
+            return false;
+        }
+        m_entries.pop_back();
     }
-    m_entries.clear();
-
-    const MH_STATUS status = MH_Uninitialize();
-    if (status != MH_OK) {
-        log().warn(L"MinHook shutdown failed: {}", statusText(status));
+    const hookengine::HookError status = hookengine::uninitialize();
+    if (status != hookengine::HookError::Ok) {
+        log().warn(L"Hook engine shutdown failed: {}", hookengine::errorText(status));
+        return false;
     }
 
     m_initialized = false;
+    return true;
 }
 
 }

@@ -95,7 +95,11 @@ bool Hotkey::isDownLocked() const
         return keys::isComboDown(m_combo);
     }
     GameButtons& buttons = GameButtons::instance();
-    return buttons.ready(m_slot) && buttons.held(m_slot);
+    if (!buttons.ready(m_slot)) return false;
+    if (buttons.held(m_slot)) return true;
+    return !m_combo.empty()
+        && std::all_of(m_combo.begin(), m_combo.end(),
+                       [&buttons](int key) { return keys::isModifier(key) && buttons.comboKeyHeld(key); });
 }
 
 bool Hotkey::triggered()

@@ -99,8 +99,8 @@ OpenManifest findOpenManifest()
             if (!path) continue;
             auto manifest = parseOpenManifestPath(*path);
             if (!manifest) continue;
-            if (result.path) result.multiple = true;
-            else result.path = std::move(manifest);
+            if (!result.path) result.path = std::move(manifest);
+            else if (result.path->db != manifest->db || result.path->manifestName != manifest->manifestName) result.multiple = true;
         }
         return result;
     }
@@ -369,7 +369,7 @@ UpdateEvent WorldIndex::update(std::uint64_t now, std::uint64_t worldEntry)
         m_lastFullSearch = now;
         m_worldEntry = worldEntry;
         OpenManifest open = findOpenManifest();
-        if (open.multiple) m_multipleManifestHandlesSeen = true;
+        if (open.multiple) { m_multipleManifestHandlesSeen = true; open.path.reset(); }
         if (!open.path) {
             m_db.clear(); m_folderName.clear(); m_manifestName.clear();
             m_lastCheck = 0; m_size = 0; m_modified = 0; m_index = {};

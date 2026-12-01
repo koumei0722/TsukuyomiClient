@@ -1,4 +1,6 @@
 #include "game/ExtendedFov.h"
+#include <format>
+#include "core/Notice.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
@@ -56,27 +58,6 @@ float g_last = 0.0f;
 std::chrono::steady_clock::time_point g_nextPoll{};
 int g_changeLogs = 0;
 
-LONG accessFilter(DWORD code)
-{
-    return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER
-                                                                                  : EXCEPTION_CONTINUE_SEARCH;
-}
-
-bool scanRegion(const std::uintptr_t* begin, std::size_t words, std::uintptr_t needle, std::byte** out, int cap,
-                int& found)
-{
-    __try {
-        for (std::size_t i = 0; i < words && found < cap; ++i) {
-            if (begin[i] == needle) {
-                out[found++] = reinterpret_cast<std::byte*>(const_cast<std::uintptr_t*>(begin + i));
-            }
-        }
-        return true;
-    } __except (accessFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
 bool readFields(const std::byte* option, float (&fields)[5])
 {
     return memory::copyGuarded(option + kFieldsOffset, fields, sizeof(fields));
@@ -85,25 +66,14 @@ bool readFields(const std::byte* option, float (&fields)[5])
 int findFovOptions(std::array<std::byte*, kMaxOptions>& out, int& vtableHits)
 {
     constexpr int kCap = 512;
-    std::byte* hits[kCap] = {};
-    vtableHits = 0;
-    MEMORY_BASIC_INFORMATION info{};
-    for (auto* at = reinterpret_cast<std::uint8_t*>(std::uintptr_t{0x10000});
-         !g_stop.load(std::memory_order_relaxed) && vtableHits < kCap
-         && VirtualQuery(at, &info, sizeof(info)) == sizeof(info);
-         at = static_cast<std::uint8_t*>(info.BaseAddress) + info.RegionSize) {
-        if (info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || info.Protect != PAGE_READWRITE
-            || info.RegionSize > (256ull << 20)) {
-            continue;
-        }
-        scanRegion(static_cast<const std::uintptr_t*>(info.BaseAddress), info.RegionSize / 8,
-                   reinterpret_cast<std::uintptr_t>(g_vtable), hits, kCap, vtableHits);
-    }
+    void* hits[kCap] = {};
+    vtableHits = memory::scanHeapWords(reinterpret_cast<std::uintptr_t>(g_vtable), hits, kCap, 256ull << 20, &g_stop);
     int count = 0;
     for (int i = 0; i < vtableHits && count < kMaxOptions; ++i) {
+        auto* const hit = static_cast<std::byte*>(hits[i]);
         float fields[5] = {};
-        if (readFields(hits[i], fields) && looksLikeFovOption(fields, g_reg)) {
-            out[count++] = hits[i];
+        if (readFields(hit, fields) && looksLikeFovOption(fields, g_reg)) {
+            out[count++] = hit;
         }
     }
     return count;
@@ -124,9 +94,11 @@ void work(bool restore, float saved)
             int raised = 0;
             int restored = 0;
             for (int i = 0; i < count; ++i) {
-                if (memory::writeGuarded(found[i] + kMaxOffset, &kExtendedMax, sizeof(kExtendedMax))) {
-                    ++raised;
-                }
+                float maximum = 0;
+                if (!memory::writeGuarded(found[i] + kMaxOffset, &kExtendedMax, sizeof(kExtendedMax))
+                    || !memory::copyGuarded(found[i] + kMaxOffset, &maximum, sizeof(maximum))
+                    || maximum != kExtendedMax) continue;
+                found[raised++] = found[i];
                 if (restore && memory::writeGuarded(found[i] + kValueOffset, &saved, sizeof(saved))) {
                     ++restored;
                 }
@@ -138,20 +110,22 @@ void work(bool restore, float saved)
                        g_reg.max, kExtendedMax, raised, count, vtableHits, attempt, elapsed, before, after,
                        restore ? (restored == count ? L" (restored the saved value)" : L" (could not restore)")
                                : L"");
-            g_options = found;
-            g_optionCount = count;
-            g_valueAfterStart = after;
-            g_ready.store(true, std::memory_order_release);
-            return;
+            if (raised > 0) {
+                g_options = found;
+                g_optionCount = raised;
+                g_valueAfterStart = after;
+                g_ready.store(true, std::memory_order_release);
+                return;
+            }
         }
         if (attempt == kScanAttempts) {
             g_clampPatch.restore();
         }
         if (attempt == 1 || attempt == kScanAttempts) {
-            log().info(L"ExtendedFov: the field of view option was not found on the heap "
+            notice::failOnce("ExtendedFov.heap", std::format(L"ExtendedFov: the field of view option was not found on the heap "
                        L"({} FloatOption(s), attempt {}/{}, {} ms){}",
                        vtableHits, attempt, kScanAttempts, elapsed,
-                       attempt == kScanAttempts ? L". Giving up" : L". Retrying every 5 s");
+                       attempt == kScanAttempts ? L". Giving up" : L". Retrying every 5 s"), "Extended FOV stopped: its option was not found");
         }
         for (auto waited = std::chrono::milliseconds(0);
              waited < kRetryInterval && !g_stop.load(std::memory_order_relaxed);
@@ -192,7 +166,10 @@ bool raiseRenderClamp()
     std::byte* const site = Scanner::instance().address(Target::FovRenderClamp);
     std::array<std::byte, kClampNextOffset> code{};
     if (site == nullptr || !memory::copyGuarded(site, code.data(), code.size()) || !isClampSite(code)) {
-        log().error(L"ExtendedFov: the clamp of the rendered field of view was not found");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theClampOfTheRenderedFieldOfViewWas", L"ExtendedFov: the clamp of the rendered field of view was not found", "ExtendedFov: the clamp of the rendered field of view was not found");
+        }
         return false;
     }
     std::int32_t disp = 0;
@@ -200,16 +177,25 @@ bool raiseRenderClamp()
     const std::byte* const next = site + kClampNextOffset;
     float current = 0.0f;
     if (!memory::copyGuarded(next + disp, &current, sizeof(current))) {
-        log().error(L"ExtendedFov: could not read the clamp of the rendered field of view");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotReadTheClampOfTheRenderedField", L"ExtendedFov: could not read the clamp of the rendered field of view", "ExtendedFov: could not read the clamp of the rendered field of view");
+        }
         return false;
     }
     if (!(current > g_reg.max && current < kExtendedMax)) {
-        log().error(L"ExtendedFov: unexpected clamp of the rendered field of view ({})", current);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.unexpectedClampOfTheRenderedFieldOfView", std::format(L"ExtendedFov: unexpected clamp of the rendered field of view ({})", current), "ExtendedFov: unexpected clamp of the rendered field of view");
+        }
         return false;
     }
     const float* const target = findRdataFloat(kExtendedMax);
     if (target == nullptr) {
-        log().error(L"ExtendedFov: no {} constant in the game to point the clamp at", kExtendedMax);
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.noConstantInTheGameToPointTheClamp", std::format(L"ExtendedFov: no {} constant in the game to point the clamp at", kExtendedMax), "ExtendedFov stopped: the FOV limit constant was not found");
+        }
         return false;
     }
     const std::int64_t newDisp = reinterpret_cast<const std::byte*>(target) - next;
@@ -224,7 +210,10 @@ bool raiseRenderClamp()
         return false;
     }
     if (!g_clampPatch.apply()) {
-        log().error(L"ExtendedFov: could not patch the clamp of the rendered field of view");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotPatchTheClampOfTheRenderedField", L"ExtendedFov: could not patch the clamp of the rendered field of view", "ExtendedFov: could not patch the clamp of the rendered field of view");
+        }
         return false;
     }
     log().info(L"ExtendedFov: rendered field of view clamp {} -> {}", current, kExtendedMax);
@@ -233,7 +222,7 @@ bool raiseRenderClamp()
 
 bool remember(float fov)
 {
-    nlohmann::json& section = Config::instance().section(kSection);
+    tsukuyomi::Json& section = Config::instance().section(kSection);
     if (shouldRemember(fov, g_reg)) {
         const auto it = section.find("fov");
         if (it != section.end() && it->is_number() && it->get<float>() == fov) {
@@ -249,7 +238,7 @@ bool remember(float fov)
 
 void start()
 {
-    nlohmann::json& section = Config::instance().section(kSection);
+    tsukuyomi::Json& section = Config::instance().section(kSection);
     Config::keepOnly(section, {"enabled", "fov"});
     if (const auto it = section.find("fov"); it != section.end() && !it->is_number()) {
         (void)Config::getFloat(section, "fov", 0.0f);
@@ -268,17 +257,26 @@ void start()
     if (site == nullptr || !memory::isReadable(site, code.size()) || !memory::copyGuarded(site, code.data(), code.size())
         || !memory::isReadable(pool, values.size()) || !memory::copyGuarded(pool, values.data(), values.size())
         || !readRegistration(code, values, g_reg)) {
-        log().error(L"ExtendedFov: the field of view option was not found in the game. Not raising the limit");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theFieldOfViewOptionWasNotFoundIn", L"ExtendedFov: the field of view option was not found in the game. Not raising the limit", "ExtendedFov: the field of view option was not found in the game. Not raising the limit");
+        }
         return;
     }
     g_vtable = memory::ripTarget(site + kVtableLea, 3);
     if (g_vtable == nullptr) {
-        log().error(L"ExtendedFov: could not read the FloatOption vtable. Not raising the limit");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotReadTheFloatOptionVtableNotRaisingThe", L"ExtendedFov: could not read the FloatOption vtable. Not raising the limit", "ExtendedFov: could not read the FloatOption vtable. Not raising the limit");
+        }
         return;
     }
 
     if (!raiseRenderClamp()) {
-        log().error(L"ExtendedFov: not raising the field of view limit");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.notRaisingTheFieldOfViewLimit", L"ExtendedFov: not raising the field of view limit", "ExtendedFov: not raising the field of view limit");
+        }
         return;
     }
 
@@ -328,7 +326,10 @@ void update()
     if (!readAny) {
         g_watching = false;
         g_enabled = false;
-        log().warn(L"ExtendedFov: the field of view option no longer looks right. Stopped watching it");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theFieldOfViewOptionNoLongerLooksRight", L"ExtendedFov: the field of view option no longer looks right. Stopped watching it", "ExtendedFov: the field of view option no longer looks right. Stopped watching it");
+        }
         return;
     }
     if (current == g_last) {

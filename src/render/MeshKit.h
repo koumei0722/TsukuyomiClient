@@ -57,7 +57,6 @@ struct TopMatrix {
     float savedPushed[16] = {};
     unsigned char* stack = nullptr;
     float* slot = nullptr;
-    float savedSlot[3] = {};
     std::uint64_t slotIndex = 0;
     std::uint64_t savedPushedIndex = 0;
     unsigned char savedFlag = 0;

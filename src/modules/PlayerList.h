@@ -18,8 +18,8 @@ public:
     const wchar_t* name() const override { return L"PlayerList"; }
     bool available() const override { return m_definitionRegistered.load(std::memory_order_relaxed); }
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
     void onScansReady() override;
     void shutdown() override;
     void onPlayerViewUpdate();
@@ -37,6 +37,7 @@ private:
         std::uint64_t at = 0;
         bool readable = false;
         bool objective = false;
+        bool scoreboardReadable = false;
     };
     struct LevelSlots {
         std::int32_t players = 0, scoreboard = 0;

@@ -4,11 +4,12 @@
 #include <cstdint>
 
 #include "game/InventoryHudLayout.h"
+#include "modules/HUDEditor.h"
 #include "modules/Module.h"
 
 namespace tsukuyomi {
 
-class InventoryHUD : public Module {
+class InventoryHUD : public Module, public HudPlaceable {
 public:
     static InventoryHUD& instance();
 
@@ -16,11 +17,16 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
+
+    bool hudShown() const override { return enabled() && available(); }
+    hudplace::Size hudSize() const override;
+    hudplace::Placement hudPlacement() const override;
+    void setHudPlacement(const hudplace::Placement& placement) override;
 
     int anchor() const { return m_anchor.load(std::memory_order_relaxed); }
     int offsetX() const { return m_offsetX.load(std::memory_order_relaxed); }
@@ -31,6 +37,7 @@ protected:
     void onEnabledChanged(bool enabled) override;
 
 private:
+    std::atomic<bool> m_bindingFailed{false};
     InventoryHUD() = default;
 
     void publish();

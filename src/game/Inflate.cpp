@@ -308,7 +308,8 @@ const char* gunzip(const char* bytes, std::size_t size, std::vector<char>& out, 
     const auto* const p = reinterpret_cast<const unsigned char*>(bytes);
     std::size_t at = 0;
     bool any = false;
-    while (size - at >= 18 && isGzip(bytes + at, size - at)) {
+    while (size - at >= 2 && isGzip(bytes + at, size - at)) {
+        if (size - at < 18) return "gzip: truncated header";
         if (p[at + 2] != 8) return "gzip: not deflate";
         const unsigned flags = p[at + 3];
         std::size_t head = at + 10;
@@ -337,6 +338,30 @@ const char* gunzip(const char* bytes, std::size_t size, std::vector<char>& out, 
         any = true;
     }
     return any ? nullptr : "not gzip";
+}
+
+const char* unzlib(const char* bytes, std::size_t size, std::vector<char>& out, std::size_t maxOutput)
+{
+    const auto* const p = reinterpret_cast<const unsigned char*>(bytes);
+    if (bytes == nullptr || size < 6) return "zlib: truncated";
+    if ((p[0] & 0x0f) != 8 || (p[0] >> 4) > 7 || ((p[0] << 8) | p[1]) % 31 != 0) return "zlib: bad header";
+    if (p[1] & 0x20) return "zlib: preset dictionary";
+    const std::size_t begin = out.size();
+    std::size_t used = 0;
+    if (const char* why = inflateRaw(bytes + 2, size - 2, out, maxOutput, &used)) return why;
+    const std::size_t tail = 2 + used;
+    if (size - tail < 4) return "zlib: truncated trailer";
+    std::uint32_t a = 1, b = 0;
+    const auto* q = reinterpret_cast<const unsigned char*>(out.data() + begin);
+    for (std::size_t left = out.size() - begin; left != 0;) {
+        const std::size_t chunk = left < 5552 ? left : 5552;
+        for (std::size_t i = 0; i < chunk; ++i) { a += q[i]; b += a; }
+        a %= 65521; b %= 65521; q += chunk; left -= chunk;
+    }
+    const std::uint32_t want = (static_cast<std::uint32_t>(p[tail]) << 24) | (static_cast<std::uint32_t>(p[tail + 1]) << 16)
+                               | (static_cast<std::uint32_t>(p[tail + 2]) << 8) | p[tail + 3];
+    if (want != ((b << 16) | a)) return "zlib: adler32 mismatch";
+    return nullptr;
 }
 
 }

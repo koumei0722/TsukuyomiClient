@@ -46,6 +46,7 @@ struct MenuItem {
     std::vector<std::wstring> choices;
     std::function<int()> getChoice;
     std::function<void(int)> setChoice;
+    bool choiceSlider = false;
 
     TextInputKind textInput = TextInputKind::Integer;
     std::function<std::wstring()> getText;
@@ -59,6 +60,7 @@ struct MenuItem {
     bool opensPage = false;
 
     bool hidden = false;
+    std::string clickGuiPage;
 
     std::string commandName;
 

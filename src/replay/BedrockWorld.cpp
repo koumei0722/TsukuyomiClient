@@ -13,6 +13,17 @@ int weatherData(float strength) {
 }
 void BedrockWorld::setLocal(std::uint64_t runtime, std::int64_t unique) { localRuntime_ = runtime; localUnique_ = unique; entities_.erase(runtime); }
 void BedrockWorld::reset() { *this = BedrockWorld{}; }
+void BedrockWorld::advanceEffects(std::uint64_t ticks)
+{
+    for (auto it = effects_.begin(); it != effects_.end();) {
+        int& duration = it->second.duration;
+        if (duration >= 0 && static_cast<std::uint64_t>(duration) <= ticks) it = effects_.erase(it);
+        else {
+            if (duration > 0) duration -= static_cast<int>(ticks);
+            ++it;
+        }
+    }
+}
 void BedrockWorld::apply(const bedrock::Received& received) {
     using namespace bedrock;
     using namespace jeworld;
@@ -25,9 +36,9 @@ void BedrockWorld::apply(const bedrock::Received& received) {
     std::visit([&](const auto& p) {
         using T = std::decay_t<decltype(p)>;
         if constexpr (std::is_same_v<T, StartGameHead>) { setLocal(p.runtimeId, p.uniqueId); gameMode_ = p.gameMode; }
-        else if constexpr (std::is_same_v<T, ItemRegistry>) { registry_ = p; jeworld::setBedrockItemNames(p.items); for (const auto& [id, name] : p.items) if (name == "minecraft:shield") setShieldNetworkId(id); }
+        else if constexpr (std::is_same_v<T, ItemRegistry>) { registry_ = p; jeworld::setBedrockItemNames(p.items); }
         else if constexpr (std::is_same_v<T, AddActor> || std::is_same_v<T, AddPlayer> || std::is_same_v<T, AddItemActor>) {
-            if (local(p.runtimeId) || (!entities_.contains(p.runtimeId) && entities_.size() >= 4096)) return;
+            if (local(p.runtimeId)) return;
             Entity e; e.spawn = p; e.uniqueId = p.uniqueId; e.position = p.position; e.metadata = p.metadata;
             if constexpr (!std::is_same_v<T, AddItemActor>) { e.pitch = p.pitch; e.yaw = p.yaw; e.headYaw = p.headYaw; }
             if constexpr (std::is_same_v<T, AddActor>) for (const auto& attr : p.attributes) e.attributes[attr.name] = attr;
@@ -78,7 +89,7 @@ void BedrockWorld::apply(const bedrock::Received& received) {
         else if constexpr (std::is_same_v<T, PlayerList>) {
             for (const auto& e : p.entries) {
                 if (!e.add) players_.erase(e.uuid);
-                else if (players_.contains(e.uuid) || players_.size() < 1024) {
+                else {
                     int mode = players_.contains(e.uuid) ? players_.at(e.uuid).gameMode : 0;
                     for (const auto& [id, entity] : entities_) { (void)id; if (auto* a = std::get_if<AddPlayer>(&entity.spawn); a && a->uuid == e.uuid) mode = a->gameMode; }
                     players_[e.uuid] = {e, mode};
@@ -90,7 +101,7 @@ void BedrockWorld::apply(const bedrock::Received& received) {
             else if (p.type == kLevelEventStartThunderstorm) thunder_ = strength; else if (p.type == kLevelEventStopThunderstorm) thunder_ = 0;
         } else if constexpr (std::is_same_v<T, BossEvent>) {
             if (p.type == kBossEventHide) bosses_.erase(p.uniqueId);
-            else if (p.type == kBossEventShow) { if (bosses_.contains(p.uniqueId) || bosses_.size() < 64) bosses_[p.uniqueId] = p; }
+            else if (p.type == kBossEventShow) bosses_[p.uniqueId] = p;
             else if (auto it = bosses_.find(p.uniqueId); it != bosses_.end()) {
                 auto& b = it->second;
                 if (p.type == kBossEventHealthPercentage) b.health = p.health;

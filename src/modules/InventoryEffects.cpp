@@ -1,3 +1,5 @@
+#include <format>
+#include <atomic>
 #include "modules/InventoryEffects.h"
 
 #include "core/Logger.h"
@@ -63,9 +65,14 @@ void InventoryEffects::onScansReady()
     cui::onScansReady();
     m_ready = mobeffects::ready() && fields && cui::available();
     if (!m_ready) {
-        log().warn(L"InventoryEffects: NOT usable (list {} / name {} / duration {} / fields {} / strings {} / screens {})",
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("InventoryEffects.notice73", std::format(L"InventoryEffects: NOT usable (list {} / name {} / duration {} / fields {} / strings {} / screens {})",
                    scanner.found(Target::MobEffectScreenListLoop), scanner.found(Target::MobEffectInstanceDisplayName),
-                   scanner.found(Target::MobEffectDurationText), fields, gamestring::available(), cui::available());
+                   scanner.found(Target::MobEffectDurationText), fields, gamestring::available(), cui::available()), "InventoryEffects: unavailable because a required game function or field was not found");
+            }
+        } while (false);
         return;
     }
     cui::addObserver(this);
@@ -104,8 +111,13 @@ void InventoryEffects::onScreenCreated(void* ctrl)
         if (bound == kExpected) {
             log().info(L"InventoryEffects: {} bindings were registered on the screen", bound);
         } else {
-            log().warn(L"InventoryEffects: only {} of {} bindings were registered (float bindings {})", bound, kExpected,
-                       cui::floatBindingsAvailable() ? L"available" : L"NOT available");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("InventoryEffects.notice117", std::format(L"InventoryEffects: only {} of {} bindings were registered (float bindings {})", bound, kExpected,
+                       cui::floatBindingsAvailable() ? L"available" : L"NOT available"), "InventoryEffects: some bindings could not be registered");
+                }
+            } while (false);
         }
     }
 }
@@ -148,7 +160,13 @@ std::string InventoryEffects::timeOf(int duration)
         if (m_infinite.empty()) {
             alignas(8) unsigned char str[0x20]{};
             if (!hooks::translate(str, kInfiniteKey) || !takeGameString(str, m_infinite) || m_infinite.empty()) {
-                m_infinite = kInfiniteKey;
+                do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("InventoryEffects.infinite", L"InventoryEffects: the infinite-duration row was omitted because its translation is unavailable.", "InventoryEffects: the infinite-duration row was omitted because its translation is unavailable.");
+                    }
+                } while (false);
+                m_infinite.clear();
             }
         }
         return m_infinite;
@@ -170,7 +188,16 @@ const std::string& InventoryEffects::iconOf(int id, const void* effect)
     std::string name;
     std::string over;
     auto* const base = static_cast<char*>(const_cast<void*>(effect));
-    if (gamestring::read(base + kEffectIconOverride, over) && !over.empty()) {
+    if (!gamestring::read(base + kEffectIconOverride, over)) {
+        do {
+            static std::atomic_bool nbFixedTold{false};
+            if (!nbFixedTold.exchange(true)) {
+                notice::failOnce("InventoryEffects.iconOverride", L"InventoryEffects: an effect was omitted because its icon override could not be read.", "InventoryEffects: an effect was omitted because its icon override could not be read.");
+            }
+        } while (false);
+        return m_icons.emplace(id, std::string()).first->second;
+    }
+    if (!over.empty()) {
         name = std::move(over);
     } else if (!gamestring::read(base + kEffectIconName, name)) {
         name.clear();
@@ -185,7 +212,12 @@ void InventoryEffects::refresh()
     if (enabled()) {
         if (!mobeffects::read(raw) && !m_failLogged) {
             m_failLogged = true;
-            log().warn(L"InventoryEffects: the player's effects could not be read (nothing is shown until they can)");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("InventoryEffects.failure197", L"InventoryEffects: the player's effects could not be read (nothing is shown until they can)", "InventoryEffects: the player's effects could not be read (nothing is shown until they can)");
+                }
+            } while (false);
         }
     }
     std::vector<invfx::EffectKey> keys;
@@ -216,6 +248,7 @@ void InventoryEffects::refresh()
         row.name = nameOf(e.id, e.amplifier);
         row.time = timeOf(e.duration);
         row.icon = iconOf(e.id, e.effect);
+        if (row.time.empty() || row.icon.empty()) continue;
         row.tip = row.name + "\n" + row.time;
         rows.push_back(std::move(row));
         ids.push_back((e.id << 8) | (e.amplifier & 0xff) | (e.ambient ? 0x10000 : 0));

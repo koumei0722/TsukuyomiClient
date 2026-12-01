@@ -102,7 +102,7 @@ MenuItem LightOverlay::buildMenu()
     return item;
 }
 
-void LightOverlay::loadConfig(const nlohmann::json& section)
+void LightOverlay::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_range.store(std::clamp(Config::getInt(section, "range", kDefaultRange), kMinRange, kMaxRange),
@@ -111,7 +111,7 @@ void LightOverlay::loadConfig(const nlohmann::json& section)
                      std::memory_order_relaxed);
 }
 
-void LightOverlay::saveConfig(nlohmann::json& section) const
+void LightOverlay::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["range"] = m_range.load(std::memory_order_relaxed);

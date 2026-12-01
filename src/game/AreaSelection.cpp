@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 namespace tsukuyomi::selection {
 bool Area::boundsOf(std::int32_t lo[3], std::int32_t hi[3]) const
@@ -35,40 +35,86 @@ bool Area::insideAnyBox(std::int32_t x, std::int32_t y, std::int32_t z) const
     return false;
 }
 
-std::uint64_t Area::blockCount() const
+namespace {
+using Bounds = std::array<std::int64_t, 6>;
+
+void sortUnique(std::vector<std::int64_t>& cuts)
+{
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+}
+
+std::uint64_t unionVolume(const std::vector<Bounds>& boxes)
 {
     std::vector<std::int64_t> xs, ys;
-    for (const auto& b : boxes) if (b.has1 && b.has2) {
-        xs.push_back((std::min)(b.p1[0],b.p2[0])); xs.push_back(std::int64_t((std::max)(b.p1[0],b.p2[0]))+1);
-        ys.push_back((std::min)(b.p1[1],b.p2[1])); ys.push_back(std::int64_t((std::max)(b.p1[1],b.p2[1]))+1);
+    std::vector<const Bounds*> active;
+    std::vector<std::pair<std::int64_t,std::int64_t>> spans;
+    for (const auto& box : boxes) {
+        xs.push_back(box[0]);
+        xs.push_back(box[3]);
     }
-    const auto unique = [](auto& v) { std::sort(v.begin(),v.end()); v.erase(std::unique(v.begin(),v.end()),v.end()); };
-    unique(xs); unique(ys);
-    std::uint64_t result = 0;
-    const auto max = (std::numeric_limits<std::uint64_t>::max)();
-    for (std::size_t i=1;i<xs.size();++i) for (std::size_t j=1;j<ys.size();++j) {
-        std::vector<std::pair<std::int64_t,std::int64_t>> zs;
-        for (const auto& b : boxes) if (b.has1 && b.has2
-            && xs[i-1]>=(std::min)(b.p1[0],b.p2[0]) && xs[i-1]<=(std::max)(b.p1[0],b.p2[0])
-            && ys[j-1]>=(std::min)(b.p1[1],b.p2[1]) && ys[j-1]<=(std::max)(b.p1[1],b.p2[1]))
-            zs.emplace_back((std::min)(b.p1[2],b.p2[2]),std::int64_t((std::max)(b.p1[2],b.p2[2]))+1);
-        std::sort(zs.begin(),zs.end());
-        std::uint64_t depth=0;
-        std::int64_t end=(std::numeric_limits<std::int64_t>::min)();
-        for (const auto& [low,high] : zs) if (high>end) { depth+=static_cast<std::uint64_t>(high-(std::max)(low,end)); end=high; }
-        const auto width=static_cast<std::uint64_t>(xs[i]-xs[i-1]), height=static_cast<std::uint64_t>(ys[j]-ys[j-1]);
-        if (depth && width>max/height) return max;
-        const auto volume=width*height;
-        if (depth && (volume>max/depth || volume*depth>max-result)) return max;
-        result+=volume*depth;
+    sortUnique(xs);
+    std::uint64_t total = 0;
+    for (std::size_t x = 1; x < xs.size(); ++x) {
+        active.clear();
+        ys.clear();
+        for (const auto& box : boxes) {
+            if (xs[x-1] < box[0] || xs[x-1] >= box[3]) continue;
+            active.push_back(&box);
+            ys.push_back(box[1]);
+            ys.push_back(box[4]);
+        }
+        sortUnique(ys);
+        for (std::size_t y = 1; y < ys.size(); ++y) {
+            spans.clear();
+            for (const auto* box : active) {
+                if (ys[y-1] >= (*box)[1] && ys[y-1] < (*box)[4])
+                    spans.emplace_back((*box)[2], (*box)[5]);
+            }
+            std::sort(spans.begin(), spans.end());
+            std::int64_t end = INT64_MIN;
+            std::uint64_t depth = 0;
+            for (const auto& [lo, hi] : spans) {
+                if (hi <= end) continue;
+                depth += hi - (std::max)(lo, end);
+                end = hi;
+            }
+            if (!depth) continue;
+            const auto width = static_cast<std::uint64_t>(xs[x] - xs[x-1]);
+            const auto height = static_cast<std::uint64_t>(ys[y] - ys[y-1]);
+            if (width > (UINT64_MAX - total) / height / depth) return UINT64_MAX;
+            total += width * height * depth;
+        }
     }
-    return result;
+    return total;
+}
+}
+
+std::uint64_t Area::blockCount() const
+{
+    thread_local std::vector<Bounds> previous, current;
+    thread_local std::uint64_t volume = 0;
+    current.clear();
+    for (const auto& box : boxes) {
+        if (!box.has1 || !box.has2) continue;
+        Bounds bounds;
+        for (int axis = 0; axis < 3; ++axis) {
+            bounds[axis] = (std::min)(box.p1[axis],box.p2[axis]);
+            bounds[axis+3] = static_cast<std::int64_t>((std::max)(box.p1[axis],box.p2[axis])) + 1;
+        }
+        current.push_back(bounds);
+    }
+    if (current != previous) {
+        volume = unionVolume(current);
+        previous.swap(current);
+    }
+    return volume;
 }
 
 std::string toJson(const Area& area)
 {
-    nlohmann::json j{{"name",area.name},{"selected",area.selected},{"originSet",area.originSet},
-        {"origin",area.origin},{"boxes",nlohmann::json::array()}};
+    tsukuyomi::Json j{{"name",area.name},{"selected",area.selected},{"originSet",area.originSet},
+        {"origin",area.origin},{"boxes",tsukuyomi::Json::array()}};
     for (const auto& b : area.boxes) j["boxes"].push_back({{"name",b.name},{"has1",b.has1},{"has2",b.has2},{"p1",b.p1},{"p2",b.p2}});
     return j.dump(2);
 }
@@ -76,7 +122,7 @@ std::string toJson(const Area& area)
 bool fromJson(std::string_view text, Area& area)
 {
     try {
-        const auto j=nlohmann::json::parse(text,nullptr,false);
+        const auto j=tsukuyomi::Json::parse(text,nullptr,false);
         if (!j.is_object() || !j.at("boxes").is_array()) return false;
         Area next;
         next.name=j.at("name").get<std::string>();
@@ -107,6 +153,6 @@ bool fromJson(std::string_view text, Area& area)
         if (next.selected < -1 || (next.selected>=0 && static_cast<std::size_t>(next.selected)>=next.boxes.size())) return false;
         area=std::move(next);
         return true;
-    } catch (const nlohmann::json::exception&) { return false; }
+    } catch (const tsukuyomi::Json::exception&) { return false; }
 }
 }

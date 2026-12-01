@@ -36,7 +36,6 @@ void* g_airA1 = nullptr;
 void* g_airA2 = nullptr;
 const void* g_cacheAir = nullptr;
 std::int32_t g_airDefaultBlock = 0;
-bool g_airTried = false;
 std::atomic<bool> g_ready{false}, g_broken{false};
 std::atomic<bool> g_releaseAsked{false}, g_released{false}, g_inside{false};
 std::atomic<std::size_t> g_meshCount{0};
@@ -299,12 +298,6 @@ void drawBody(void* lrp, void* ctx)
     float camF[3]{};
     if (!contextOf(lrp, ctx, tess, bt, owner, camF)) { g_badContext.fetch_add(1, std::memory_order_relaxed); return; }
     g_cacheAir = lookupAir();
-    if (!g_airTried) {
-        g_airTried = true;
-        log().info(L"GhostMesh: terrain registry {:#x}; cache air {:#x}; registry air {:#x}",
-                   reinterpret_cast<std::uintptr_t>(meshkit::terrainMaterialGroup()),
-                   reinterpret_cast<std::uintptr_t>(g_cacheAir), reinterpret_cast<std::uintptr_t>(blocks::airBlock()));
-    }
     if (g_cacheAir == nullptr) { fail("GhostMesh.resolve", L"GhostMesh: the game's cache air lookup failed"); return; }
     if (g_snap == nullptr || g_snap->serial != snap->serial) {
         if (g_snap != nullptr
@@ -394,7 +387,11 @@ void drawBody(void* lrp, void* ctx)
     bool haveVp = boxes::cameraSnapshot(eye, vp);
     if (haveVp) for (int k = 0; k < 3; ++k) if (std::fabs(eye[k] - camF[k]) > 0.5F) haveVp = false;
     meshkit::TopMatrix matrix{};
-    if (!meshkit::findTopMatrix(ctx, matrix)) return;
+    if (!haveVp) return;
+    if (!meshkit::findTopMatrix(ctx, matrix)) {
+        notice::failOnce("GhostMesh.sortMatrix", L"GhostMesh: own sort matrix is unavailable; this frame is skipped", "Ghost blocks could not set their drawing order");
+        return;
+    }
     struct MatrixGuard { meshkit::TopMatrix& matrix; ~MatrixGuard() { meshkit::restoreTopMatrix(matrix); } } matrixGuard{matrix};
     const float rgba[4] = {1, 1, 1, 1};
     for (const auto& [key, section] : g_kept) {
@@ -461,6 +458,43 @@ void drawFrame(void* lrp, void* ctx)
     g_inside.store(false, std::memory_order_seq_cst);
 }
 
+bool ready()
+{
+    return g_ready.load(std::memory_order_acquire) && meshkit::ready();
+}
+
+bool borrow(void* lrp, void* ctx, void*& tess, void*& bt)
+{
+    void* owner = nullptr;
+    float cam[3]{};
+    return ready() && contextOf(lrp, ctx, tess, bt, owner, cam);
+}
+
+const void* cacheAir()
+{
+    return ready() ? lookupAir() : nullptr;
+}
+
+void beginBlocks(void* tess)
+{
+    beginTess(static_cast<unsigned char*>(tess));
+}
+
+void endBlocks(void* tess)
+{
+    finishTess(static_cast<unsigned char*>(tess));
+}
+
+void tessellate(void* bt, void* tess, const void* block, const std::int32_t pos[3])
+{
+    tessellateBlock(static_cast<unsigned char*>(bt), static_cast<unsigned char*>(tess), block, pos);
+}
+
+std::size_t vertexCount(const void* tess)
+{
+    return tripleLength(static_cast<const unsigned char*>(tess));
+}
+
 void shutdown()
 {
     g_releaseAsked.store(true, std::memory_order_seq_cst);
@@ -480,7 +514,7 @@ void report()
     }
     if (!toldContext && g_badContext.load(std::memory_order_relaxed) != 0) {
         toldContext = true;
-        log().warn(L"GhostMesh: drawing context could not be read ({} attempts)", g_badContext.load(std::memory_order_relaxed));
+        (notice::failOnce("GhostMesh.nbD505", L"GhostMesh: the drawing context could not be read", "GhostMesh: the drawing context could not be read"), log().warn(L"GhostMesh: drawing context could not be read ({} attempts)", g_badContext.load(std::memory_order_relaxed)));
     }
 }
 }

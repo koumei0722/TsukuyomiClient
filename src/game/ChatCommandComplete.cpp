@@ -119,6 +119,38 @@ TkCommandSpec buildTkCommandSpec(std::uint32_t firstEnumIndex, std::optional<std
     spec.overloads.push_back({fly, player, {"horizontal", 0, false, ParamType::Float},
                              {"vertical", 0, true, ParamType::Float}});
     spec.overloads.push_back({fly, player, {"reset", resetIndex, false}});
+    const auto noClipIndex = firstEnumIndex + static_cast<std::uint32_t>(spec.enums.size());
+    spec.enums.push_back({"TsukuyomiNoClip", {"noclip"}});
+    const auto noClipStateIndex = firstEnumIndex + static_cast<std::uint32_t>(spec.enums.size());
+    spec.enums.push_back({"TsukuyomiNoClipState", {"on", "off"}});
+    const auto noClipModeIndex = firstEnumIndex + static_cast<std::uint32_t>(spec.enums.size());
+    spec.enums.push_back({"TsukuyomiNoClipMode", {"flying", "always"}});
+    const CompletionParam noClip{"noclip", noClipIndex, false};
+    spec.overloads.push_back({noClip});
+    spec.overloads.push_back({noClip, player, {"state", noClipStateIndex, true}, {"mode", noClipModeIndex, true}});
+    const auto langIndex = firstEnumIndex + static_cast<std::uint32_t>(spec.enums.size());
+    spec.enums.push_back({"TsukuyomiLang", {"lang"}});
+    spec.overloads.push_back({{"lang", langIndex, false}});
+    return spec;
+}
+
+TkCommandSpec buildRemoteTkCommandSpec(std::uint32_t firstEnumIndex)
+{
+    TkCommandSpec spec;
+    const auto add = [&](std::string name, std::vector<std::string> values) {
+        spec.enums.push_back({std::move(name), std::move(values)});
+        return firstEnumIndex + static_cast<std::uint32_t>(spec.enums.size() - 1);
+    };
+    const CompletionParam player{"player", 0, false, ParamType::Player};
+    const CompletionParam fly{"flyspeed", add("tkFlySpeed", {"flyspeed"}), false};
+    const auto reset = add("tkFlyReset", {"reset"});
+    spec.overloads.push_back({fly, player});
+    spec.overloads.push_back({fly, player, {"horizontal", 0, false, ParamType::Float}, {"vertical", 0, true, ParamType::Float}});
+    spec.overloads.push_back({fly, player, {"reset", reset, false}});
+    const CompletionParam noClip{"noclip", add("tkNoClip", {"noclip"}), false};
+    const auto state = add("tkNoClipState", {"on", "off"});
+    const auto mode = add("tkNoClipMode", {"flying", "always"});
+    spec.overloads.push_back({noClip, {"state", state, true}, {"mode", mode, true}});
     return spec;
 }
 

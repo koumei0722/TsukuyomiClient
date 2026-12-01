@@ -36,8 +36,8 @@ inline constexpr bool kDefaultBar = true;
 inline constexpr int kDefaultText = kNoText;
 inline constexpr int kDefaultOffsetX = 0;
 inline constexpr int kDefaultOffsetY = 0;
-inline constexpr int kOffsetMin = -400;
-inline constexpr int kOffsetMax = 400;
+inline constexpr int kOffsetMin = -4000;
+inline constexpr int kOffsetMax = 4000;
 
 int clampOrientation(int value);
 int clampTextMode(int value);

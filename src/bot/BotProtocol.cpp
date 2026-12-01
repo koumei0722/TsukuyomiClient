@@ -19,11 +19,6 @@ void writeVarInt32(std::string& out, std::int32_t value)
     const auto bits = std::bit_cast<std::uint32_t>(value);
     writeVarUInt32(out, (bits << 1) ^ (0u - (bits >> 31)));
 }
-void writeVarInt64(std::string& out, std::int64_t value)
-{
-    const auto bits = std::bit_cast<std::uint64_t>(value);
-    writeVarUInt64(out, (bits << 1) ^ (std::uint64_t{0} - (bits >> 63)));
-}
 bool writeString(std::string& out, std::string_view value)
 {
     if (value.size() > (std::numeric_limits<std::uint32_t>::max)()) return false;
@@ -61,18 +56,11 @@ std::optional<std::uint32_t> Reader::varUInt32()
     if (!value) return std::nullopt;
     return static_cast<std::uint32_t>(*value);
 }
-std::optional<std::uint64_t> Reader::varUInt64() { return varUInt(64); }
 std::optional<std::int32_t> Reader::varInt32()
 {
     const auto value = varUInt32();
     if (!value) return std::nullopt;
     return std::bit_cast<std::int32_t>((*value >> 1) ^ (0u - (*value & 1)));
-}
-std::optional<std::int64_t> Reader::varInt64()
-{
-    const auto value = varUInt64();
-    if (!value) return std::nullopt;
-    return std::bit_cast<std::int64_t>((*value >> 1) ^ (std::uint64_t{0} - (*value & 1)));
 }
 std::optional<std::string> Reader::string()
 {
@@ -82,14 +70,6 @@ std::optional<std::string> Reader::string()
     if (*length) result.assign(reinterpret_cast<const char*>(data_.data() + position_), *length);
     position_ += *length;
     return result;
-}
-std::optional<std::uint64_t> Reader::fixed64()
-{
-    if (remaining() < 8) return std::nullopt;
-    std::uint64_t value = 0;
-    for (unsigned i = 0; i < 8; ++i) value |= std::uint64_t{data_[position_ + i]} << (i * 8);
-    position_ += 8;
-    return value;
 }
 std::optional<std::uint64_t> Reader::fixedBytes(unsigned count)
 {
@@ -120,6 +100,7 @@ std::optional<Header> readHeader(Bytes data)
 bool isReadPacket(std::uint16_t id)
 {
     return id == 2 || id == 5 || id == 0x0b || id == 0x13 || id == 0x2d || id == 0x3a || id == 0x3d
-        || id == 0x46 || id == 0x73 || id == 0xa1 || id == 0x11 || id == 0x1f || id == 0x30 || id == 0x31 || id == 0x32 || id == 0x94;
+        || id == 0x46 || id == 0x73 || id == 0xa1 || id == 0x11 || id == 0x1f || id == 0x30 || id == 0x31 || id == 0x32 || id == 0x94 || id == 0x4f || id == 0x2e || id == 0x2f
+        || id == 0x97 || id == 0xbb;
 }
 }

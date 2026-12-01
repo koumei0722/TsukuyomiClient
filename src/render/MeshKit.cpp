@@ -214,18 +214,7 @@ __declspec(noinline) bool findTopMatrix(void* ctx, TopMatrix& m)
                 m.sortControl = true;
             }
         }
-        if (!m.sortControl && size >= 2) {
-            m.slotIndex = size - 2;
-            std::memcpy(&m.slot, reinterpret_cast<const unsigned char*>(map) + ((first + m.slotIndex) & mask) * 8,
-                        sizeof(m.slot));
-            if (m.slot != nullptr && m.slot != m.top && pageChecked(m.slot, sizeof(float) * 16, true)) {
-                std::memcpy(m.savedSlot, m.slot + 12, sizeof(m.savedSlot));
-                m.sortControl = true;
-            } else {
-                m.slot = nullptr;
-            }
-        }
-        return true;
+        return m.sortControl;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -234,10 +223,6 @@ __declspec(noinline) bool findTopMatrix(void* ctx, TopMatrix& m)
 __declspec(noinline) void restoreSortSlot(TopMatrix& m)
 {
     __try {
-        if (m.mapEntry == nullptr) {
-            std::memcpy(m.slot + 12, m.savedSlot, sizeof(m.savedSlot));
-            return;
-        }
         std::uint64_t map = 0;
         std::uint64_t mapSize = 0;
         std::memcpy(&map, m.stack + 0x48, 8);
@@ -384,7 +369,7 @@ double regionBoxDistance(const std::int32_t origin[3], const double cam[3])
 bool regionVisible(const std::int32_t origin[3], const double cam[3], const float vp[16], bool haveVp)
 {
     if (!haveVp) {
-        return true;
+        return false;
     }
     if (regionBoxDistance(origin, cam) <= static_cast<double>(boxmesh::kRegionSize)) {
         return true;

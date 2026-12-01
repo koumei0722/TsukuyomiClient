@@ -159,7 +159,7 @@ MenuItem FlexiblePlacement::buildMenu()
     item.isOn = [this] { return enabled(); };
     return item;
 }
-void FlexiblePlacement::loadConfig(const nlohmann::json& section)
+void FlexiblePlacement::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     const char* names[]{"rotationKeys", "offsetKeys", "adjacentKeys", "accurateInKeys", "accurateReverseKeys"};
@@ -174,7 +174,7 @@ void FlexiblePlacement::loadConfig(const nlohmann::json& section)
     }
     m_gridOverlay.store(Config::getBool(section, "gridOverlay", true));
 }
-void FlexiblePlacement::saveConfig(nlohmann::json& section) const
+void FlexiblePlacement::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["rotationKeys"] = m_rotationKey.combo(); section["offsetKeys"] = m_offsetKey.combo();
@@ -188,8 +188,25 @@ bool FlexiblePlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned ch
     if (!enabled()) return false;
     const auto keys = pressedKeys();
     if (!keys.rotation && !keys.offset && !keys.adjacent && !keys.accurateIn && !keys.accurateReverse) return false;
-    if (containerui::itemName(HandRestock::instance().heldStack()).empty()) return false;
+    const auto item = containerui::itemName(HandRestock::instance().heldStack());
+    if (item.empty()) return false;
+    placementquery::HeldBlock held;
+    const auto kind = heldBlock(item, held);
+    if (kind == HeldResult::Unsupported) {
+        bool first = false;
+        { std::lock_guard lock(m_noticeMutex); first = m_passedItems.emplace(item, true).second && m_passedItems.size() <= 64; }
+        if (first) log().info(L"FlexiblePlacement: {} has no block to ask about; left to the game", toUtf16(item));
+        return false;
+    }
     handled = true;
+    if (kind == HeldResult::Failed) {
+        if (!m_queryFailed.exchange(true)) {
+            std::lock_guard lock(m_noticeMutex);
+            m_notices.emplace_back(modtext::Text{"tsukuyomi.chat.flexiblePlacement.heldBlockCouldNotRead",
+                "FlexiblePlacement: the held block could not be read; placement stopped."});
+        }
+        return false;
+    }
     if (m_queryFailed.load() || simTick || face > 5 || lookplace::busy() || HandRestock::instance().itemMovePending()) return false;
     std::int32_t pos[3]{}, placePos[3]{}, hitPos[3]{};
     if (!blockPos || !memory::copyGuarded(blockPos, pos, sizeof(pos))) return false;
@@ -197,11 +214,10 @@ bool FlexiblePlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned ch
     facePoint(face, 0.5F, rel);
     int hitFace = -1;
     float hitRel[3]{};
-    if (readHit(hitPos, hitFace, hitRel) && std::equal(pos, pos + 3, hitPos)) std::copy_n(hitRel, 3, rel);
+    if (!readHit(hitPos, hitFace, hitRel)) return false;
+    if (std::equal(pos, pos + 3, hitPos)) std::copy_n(hitRel, 3, rel);
     flexible::Look real;
     if (!lookplace::readLook(real)) return false;
-    const auto item = containerui::itemName(HandRestock::instance().heldStack());
-    if (item.empty()) return false;
     bool empty = false;
     if (!blockEmpty(gameMode, pos, empty)) return false;
     if (empty) std::copy_n(pos, 3, placePos);
@@ -210,26 +226,16 @@ bool FlexiblePlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned ch
     if (!blockEmpty(gameMode, plan.target, empty) || !empty) return false;
     lookplace::Request request;
     request.gameMode = gameMode; request.look = plan.look; request.owner = "FlexiblePlacement";
-    const auto result = solve(plan, rel, real, item, request);
+    const auto result = solve(plan, rel, real, item, held, request);
     if (result == Solved::Failed) {
         if (!m_queryFailed.exchange(true)) {
             std::lock_guard lock(m_noticeMutex);
-            m_notices.emplace_back("[Tsukuyomi] FlexiblePlacement: placement query failed; placement stopped.");
+            m_notices.emplace_back(modtext::Text{"tsukuyomi.chat.flexiblePlacement.placementQueryFailedPlacementStopped",
+                "FlexiblePlacement: placement query failed; placement stopped."});
         }
         return false;
     }
     if (result == Solved::Impossible) return false;
-    if (result == Solved::Unsupported) {
-        std::int32_t neighbor[3]{};
-        flexible::offset(plan.target, flexible::opposite(plan.side), neighbor);
-        if (!blockEmpty(gameMode, neighbor, empty)) return false;
-        if (!empty) {
-            std::copy_n(neighbor, 3, request.pos); request.face = static_cast<std::uint8_t>(plan.side);
-            facePoint(plan.side, rel[1], request.click);
-        } else {
-            std::copy_n(plan.target, 3, request.pos); request.face = 1; facePoint(1, 0.5F, request.click);
-        }
-    }
     if (std::fabs(std::remainder(request.look.yaw - real.yaw, 360.0F)) <= 0.5F)
         return hooks::callOriginalBuildBlock(gameMode, request.pos, request.face, request.click, extra, false);
     const std::array<std::int32_t, 3> target{plan.target[0], plan.target[1], plan.target[2]};
@@ -243,12 +249,9 @@ bool FlexiblePlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned ch
     return false;
 }
 FlexiblePlacement::Solved FlexiblePlacement::solve(const flexible::Plan& plan, const float rel[3], flexible::Look real,
-                                                    const std::string& item, lookplace::Request& request)
+                                                    const std::string& item, const placementquery::HeldBlock& held,
+                                                    lookplace::Request& request)
 {
-    placementquery::HeldBlock held;
-    const auto kind=heldBlock(item,held);
-    if (kind==HeldResult::Failed) return Solved::Failed;
-    if (kind==HeldResult::Unsupported) return Solved::Unsupported;
     flexible::Scenario ideal;
     const void* want = nullptr;
     const float clickY = rel[1] >= 1.0F ? 0.25F : rel[1] <= 0.0F ? 0.75F : std::clamp(rel[1], 0.05F, 0.95F);
@@ -260,6 +263,11 @@ FlexiblePlacement::Solved FlexiblePlacement::solve(const flexible::Plan& plan, c
     struct Option { std::int32_t pos[3]{}; std::uint8_t face = 1; float click[3]{}; };
     std::vector<Option> options;
     const bool sneaking = FastUseItem::playerSneaking(request.gameMode);
+    {
+        Option air;
+        std::copy_n(plan.target, 3, air.pos); air.face = 1; facePoint(1, 0.5F, air.click);
+        options.push_back(air);
+    }
     const auto add = [&](const std::int32_t neighbor[3], int face, float y) {
         float click[3]{};
         facePoint(face, y, click);
@@ -277,11 +285,6 @@ FlexiblePlacement::Solved FlexiblePlacement::solve(const flexible::Plan& plan, c
             flexible::offset(plan.target, side, neighbor);
             add(neighbor, flexible::opposite(side), y);
         }
-    }
-    {
-        Option air;
-        std::copy_n(plan.target, 3, air.pos); air.face = 1; facePoint(1, 0.5F, air.click);
-        options.push_back(air);
     }
     std::vector<flexible::Look> looks{real, {real.pitch, ideal.look.yaw}};
     for (int dir = 2; dir < 6; ++dir) looks.push_back({real.pitch, flexible::yawOf(dir)});
@@ -307,7 +310,8 @@ FlexiblePlacement::Solved FlexiblePlacement::solve(const flexible::Plan& plan, c
         else reason = "no placement from here gives that facing";
         std::string block = item;
         if (block.rfind("minecraft:", 0) == 0) block.erase(0, 10);
-        notify(std::format("{}:{}", block, reason), std::format("[Tsukuyomi] FlexiblePlacement: {}: {}", block, reason));
+        notify(std::format("{}:{}", block, reason), modtext::Text{"tsukuyomi.chat.flexiblePlacement.placementFailed",
+            "FlexiblePlacement: %s: %s", {std::format("{}", block), std::format("{}", reason)}});
         if (said++ < 48) log().info(L"FlexiblePlacement: {} wants {} - not reproducible ({})",
             toUtf16(item), statesText(want), toUtf16(reason));
         return Solved::Impossible;
@@ -318,14 +322,14 @@ FlexiblePlacement::Solved FlexiblePlacement::solve(const flexible::Plan& plan, c
         toUtf16(item), statesText(want), chosen->face, chosen->pos[0], chosen->pos[1], chosen->pos[2], chosenLook.yaw);
     return Solved::Found;
 }
-void FlexiblePlacement::notify(const std::string& key, const std::string& message)
+void FlexiblePlacement::notify(const std::string& key, modtext::Text message)
 {
     const auto now = GetTickCount64();
     std::lock_guard lock(m_noticeMutex);
     auto& last = m_noticeAt[key];
     if (last != 0 && now - last < 2000) return;
     last = now;
-    m_notices.push_back(message);
+    m_notices.push_back(std::move(message));
 }
 void FlexiblePlacement::clearLines()
 {
@@ -336,9 +340,9 @@ void FlexiblePlacement::clearLines()
 }
 void FlexiblePlacement::onPlayerViewUpdate()
 {
-    std::vector<std::string> notices;
+    std::vector<modtext::Text> notices;
     { std::lock_guard lock(m_noticeMutex); notices.swap(m_notices); }
-    for (const auto& message : notices) clientchat::printLocal(message);
+    for (const auto& message : notices) clientchat::printLocal(clientchat::kChatPrefix + message.resolve());
     if (enabled()) placementquery::initialize();
     const auto keys = pressedKeys();
     std::int32_t pos[3]{};

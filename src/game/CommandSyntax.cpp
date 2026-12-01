@@ -41,8 +41,7 @@ std::atomic_bool g_faulted{false};
 void unavailable(const wchar_t* reason)
 {
     if (!g_toldUnavailable.exchange(true)) {
-        log().warn(L"CommandSyntax: the game's command parser is not used for /tk ({}); its own replies are shown instead",
-                   reason);
+        log().error(L"CommandSyntax: the game's command parser cannot check /tk ({}); /tk is not run", reason);
     }
 }
 
@@ -143,7 +142,7 @@ Result check(const std::string& command, std::string& message)
     }
     if (!gamestring::available()) { unavailable(L"game strings are unavailable"); return Result::Unavailable; }
     alignas(16) std::byte text[32]{};
-    if (!gamestring::assign(text, command)) return Result::Unavailable;
+    if (!gamestring::assign(text, command)) { unavailable(L"the command text could not be copied"); return Result::Unavailable; }
     alignas(16) std::byte parser[kParserBytes]{};
     if (!constructGuarded(fns.ctor, parser, registry, fns.version)) {
         g_faulted.store(true, std::memory_order_release);

@@ -1,6 +1,9 @@
+#include "core/Notice.h"
 #include "BotSession.h"
 #include "Possess.h"
+#include "GameCodec.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -28,34 +31,45 @@ bool blockPosition(protocol::Vec3 p)
         && double(p.z) >= low && double(p.z) <= high;
 }
 }
-const char* stateName(State state)
+displaytext::Literal stateLabel(State state)
 {
     switch (state) {
-    case State::Idle: return "Idle";
-    case State::Preparing: return "Preparing";
-    case State::LoggingIn: return "LoggingIn";
-    case State::Spawning: return "Spawning";
-    case State::Spawned: return "Spawned";
-    case State::Disconnected: return "Disconnected";
+    case State::Idle: return {"tsukuyomi.cmd.bot.stateIdle", "Idle"};
+    case State::Preparing: return {"tsukuyomi.cmd.bot.statePreparing", "Preparing"};
+    case State::LoggingIn: return {"tsukuyomi.cmd.bot.stateLoggingIn", "LoggingIn"};
+    case State::Spawning: return {"tsukuyomi.cmd.bot.stateSpawning", "Spawning"};
+    case State::Spawned: return {"tsukuyomi.cmd.bot.stateSpawned", "Spawned"};
+    case State::Disconnected: return {"tsukuyomi.cmd.bot.stateDisconnected", "Disconnected"};
     }
-    return "Unknown";
+    return {"tsukuyomi.cmd.bot.stateUnknown", "Unknown"};
+}
+const char* stateName(State state)
+{
+    return stateLabel(state).english;
 }
 void BotSession::reset()
 {
     state_ = State::Idle;
     runtimeId_.reset(); startedAt_.reset(); uniqueId_ = 0;
     spawnReceived_ = false; loginReceived_ = false; chunkUnreadable_ = false;
-    outgoing_.clear(); events_.clear();
+    outgoing_.clear(); events_.clear(); commandOutputs_.clear();
     movable_ = false; onGround_ = false; teleported_ = false; dead_ = false;
     position_ = {}; dimension_.reset(); pitch_ = 0; yaw_ = 0;
     tick_ = 0; nextTickAt_ = 0; respawnAt_.reset();
     spawnSerial_ = 0;
     clearActions(); inventory_ = {}; armor_ = {}; offhand_ = {}; cursor_ = {};
-    inventorySerial_ = 0; lastStackResponseAt_ = 0; lastPickupAt_ = 0; resyncWanted_ = false; stackResponses_.clear();
-    selectedSlot_ = 0; cannotBuild_.clear();
+    inventorySerial_ = 0; lastStackResponseAt_ = 0; lastPickupAt_ = 0; resyncWanted_ = false; gamePackets_.clear(); screenClosedAt_.reset(); lateOpen_.reset(); gaveUpOpenAt_.reset();
+    closedWindow_ = 0xfe; openContents_ = 0; uiContents_ = 0; stackRequests_ = 0; stackResponses_ = 0;
+    selectedSlot_ = 0; cannotBuild_.clear(); emptyAuthInputs_ = 0;
     following_ = false; leader_.reset(); leaderDimension_.reset(); followRetryAt_ = 0; followWaitingNoted_ = false; notes_.clear();
     inLiquid_ = false; jumpHeld_ = false;
+    liquidKnown_ = true;
     inventoryStale_ = false; resyncSentAt_.reset();
+    mismatchAt_.reset(); mismatchResends_ = 0; lastRejectAt_.reset(); rejectSummaryAt_ = 0; rejectUnreported_ = 0; rejectStatuses_.clear();
+    pickupStaleAt_.reset(); pickupSyncedAt_.reset(); pickupAgain_ = false; resyncAskedAt_ = 0; pickupSyncs_ = 0;
+    chunkRadiusTries_ = 0;
+    dimensionDonePending_ = false; dimensionScreenId_.reset();
+    deferred_.clear(); deferredSince_ = 0;
 }
 bool BotSession::send(std::string packet, const char* name)
 {
@@ -66,12 +80,18 @@ bool BotSession::send(std::string packet, const char* name)
     outgoing_.push_back(std::move(packet));
     return true;
 }
+bool BotSession::sendAll(std::vector<std::string> packets, const char* name, bool emptyOk)
+{
+    if (packets.empty()) return emptyOk || send({}, name);
+    for (auto& packet : packets) if (!send(std::move(packet), name)) return false;
+    return true;
+}
 void BotSession::clearActions()
 {
     walkTarget_.reset(); actions_.clear(); usingItem_.reset();
     walkMode_ = WalkMode::Straight; path_.clear(); pathIndex_ = 0; pathComplete_ = false; pathWaiting_ = false; pathRequests_ = 0;
 }
-bool BotSession::canAct() const { return state_ == State::Spawned && movable_ && !classic_ && !dead_ && runtimeId_.has_value(); }
+bool BotSession::canAct() const { return state_ == State::Spawned && movable_ && !invincible_ && !dead_ && runtimeId_.has_value(); }
 void BotSession::lookAt(protocol::Vec3 point)
 {
     const double dx = double(point.x) - position_.x, dy = double(point.y) - position_.y, dz = double(point.z) - position_.z;
@@ -225,6 +245,12 @@ void BotSession::pathFailed(std::uint64_t serial, const std::string& reason)
     if (!pathWaiting_ || serial != pathSerial_ || !walkTarget_) return;
     finishWalk("cannot find a path (" + reason + ")", false);
 }
+void BotSession::setInLiquid(std::optional<bool> value)
+{
+    liquidKnown_ = value.has_value();
+    if (value) inLiquid_ = *value;
+    else notice::failOnce("BotSession.liquid", L"Bot: liquid state is unreadable; movement skipped", "Bot movement skipped: liquid state is unknown");
+}
 const char* BotSession::followPath(protocol::AuthInput& input, bool aiming)
 {
     if (pathWaiting_) {
@@ -288,7 +314,7 @@ void BotSession::stopActions()
     std::erase_if(actions_, [](const PendingAction& action) { return action.kind == Action::StartUse || action.kind == Action::Stop; });
     actions_.push_front(PendingAction{Action::Stop});
 }
-std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t face)
+std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t face, double reach, bool aim)
 {
     if (!canAct()) return "cannot act now";
     if (face > 5) return "invalid face";
@@ -300,8 +326,9 @@ std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t 
     else if (face <= 3) clicked.z = side;
     else clicked.x = side;
     PendingAction action{Action::Build};
+    action.aim = aim;
     action.point = {p.x + clicked.x, p.y + clicked.y, p.z + clicked.z};
-    if (distance(position_, action.point) > 6) return "the block is out of reach";
+    if (distance(position_, action.point) > reach) return "the block is out of reach";
     static constexpr const char* faces[] = {"down", "up", "north", "south", "west", "east"};
     action.label = coordinates(p) + " " + faces[face];
     action.use.action = 0; action.use.face = face; action.use.clicked = clicked;
@@ -323,7 +350,7 @@ void BotSession::releaseUse(bool finished)
 {
     if (!usingItem_) return;
     const auto value = *usingItem_; usingItem_.reset();
-    if (!send(codec().releaseItem(sub_, {0, value.slot, value.held, position_}), "releaseItem")) return;
+    if (!sendAll(codec().releaseItemPackets(sub_, {0, value.slot, value.held, position_}), "releaseItem", true)) return;
     if (finished) events_.push_back(value.eat ? "finished eating" : "used");
 }
 void BotSession::sendActions()
@@ -334,33 +361,38 @@ void BotSession::sendActions()
     if (resyncWanted_ && actions_.front().kind != Action::Stop) return;
     if (inventoryStale_ && actions_.front().kind != Action::Stop) {
         if (!resyncSentAt_) {
-            send(codec().releaseItem(sub_, {0, selectedSlot_, inventory_[selectedSlot_], position_}), "releaseItem");
+            sendAll(codec().inventoryResyncPackets(sub_, {0, selectedSlot_, inventory_[selectedSlot_], position_}), "inventoryResync");
             resyncSentAt_ = tick_;
             return;
         }
         if (tick_ - *resyncSentAt_ < kInventoryResponseWaitTicks) return;
-        inventoryStale_ = false; resyncSentAt_.reset();
+        notice::failOnce("BotSession.inventoryTimeout", L"Bot: inventory resync has no reply; item actions stopped", "Bot item actions stopped: inventory resync has no reply");
+        return;
     }
     auto action = std::move(actions_.front()); actions_.pop_front();
     if (action.kind == Action::Stop) { releaseUse(false); events_.push_back("stopped"); return; }
     if (usingItem_) releaseUse(false);
     const auto& held = inventory_[selectedSlot_];
     if (action.kind == Action::StartUse && held.empty()) { events_.push_back("the hand is empty"); return; }
-    if (action.kind == Action::Build) send(codec().animateSwing(sub_, *runtimeId_), "animateSwing");
+    if (action.kind == Action::Build && !send(codec().animateSwing(sub_, *runtimeId_), "animateSwing")) {
+        notice::failOnce("BotSession.swing", L"Bot: swing could not be built; block interaction refused", "Bot block interaction refused: swing is unavailable");
+        return;
+    }
     action.use.hotbarSlot = selectedSlot_; action.use.held = held; action.use.position = position_;
-    if (!send(codec().useItem(sub_, action.use), "useItem")) return;
+    if (!sendAll(codec().useItemPackets(sub_, action.use), "useItem")) return;
     if (action.kind == Action::StartUse) usingItem_ = UsingItem{selectedSlot_, held, action.eat, tick_ + (action.eat ? 40 : 20)};
     else events_.push_back("clicked " + action.label);
 }
 bool BotSession::sendInput()
 {
+    if (!gameContext_) return false;
     protocol::AuthInput input;
-    const bool aiming = !actions_.empty() && actions_.front().kind == Action::Build;
+    const bool aiming = !actions_.empty() && actions_.front().kind == Action::Build && actions_.front().aim;
     if (following_ && canAct()) updateFollow();
-    if (walkTarget_ && canAct() && walkMode_ == WalkMode::Path) {
+    if (liquidKnown_ && walkTarget_ && canAct() && walkMode_ == WalkMode::Path) {
         if (const char* result = followPath(input, aiming))
             finishWalk(std::string(result) + coordinates(position_), std::string_view(result).starts_with("arrived"));
-    } else if (walkTarget_ && canAct()) {
+    } else if (liquidKnown_ && walkTarget_ && canAct()) {
         const auto d = horizontalDistance(*walkTarget_, position_);
         const char* result = nullptr;
         if (d < 0.35) result = "arrived at ";
@@ -379,7 +411,7 @@ bool BotSession::sendInput()
             input.moveZ = 1; input.extraFlags.push_back(10);
         }
     }
-    if (canAct() && inLiquid_ && (walkTarget_ || following_)
+    if (liquidKnown_ && canAct() && inLiquid_ && (walkTarget_ || following_)
         && std::uniform_real_distribution<double>(0.0, 1.0)(floatRandom_) < kFloatChance) {
         static constexpr std::int32_t kHold[] = {3, 6, 16, 61}, kPress[] = {60};
         input.extraFlags.insert(input.extraFlags.end(), std::begin(kHold), std::end(kHold));
@@ -388,7 +420,7 @@ bool BotSession::sendInput()
     } else jumpHeld_ = false;
     if (!actions_.empty() && canAct()) {
         const auto& action = actions_.front();
-        if (action.kind == Action::Build) lookAt(action.point);
+        if (action.kind == Action::Build && action.aim) lookAt(action.point);
         if (action.kind == Action::StartUse) input.extraFlags.push_back(53);
     }
     input.pitch = pitch_; input.yaw = yaw_; input.position = position_;
@@ -396,7 +428,10 @@ bool BotSession::sendInput()
     input.tick = tick_;
     input.handledTeleport = teleported_;
     input.verticalCollision = onGround_;
-    if (!send(codec().playerAuthInput(sub_, input), "playerAuthInput")) return false;
+    auto authInput = codec().playerAuthInput(sub_, input);
+    if (authInput.empty() && (dead_ || ++emptyAuthInputs_ < 20)) return false;
+    if (!authInput.empty()) emptyAuthInputs_ = 0;
+    if (!send(std::move(authInput), "playerAuthInput")) return false;
     teleported_ = false;
     return true;
 }
@@ -417,26 +452,65 @@ void BotSession::beginPrimary()
 void BotSession::fail(std::string reason)
 {
     state_ = State::Disconnected;
-    outgoing_.clear(); clearActions();
+    outgoing_.clear(); clearActions(); deferred_.clear();
     events_.push_back("disconnected (" + std::move(reason) + ")");
 }
 void BotSession::spawnIfReady()
 {
     if (!spawnReceived_ || !runtimeId_ || state_ == State::Spawned) return;
-    send(codec().setLocalPlayerAsInitialized(sub_, *runtimeId_), "setLocalPlayerAsInitialized");
-    if (!classic_) send(codec().loadingScreen(sub_, 2, std::nullopt), "loadingScreen");
+    if (deferToGamePlayer()) deferred_.push_back({Deferred::Kind::Initialized, {}});
+    else send(codec().setLocalPlayerAsInitialized(sub_, *runtimeId_), "setLocalPlayerAsInitialized");
+    if (deferToGamePlayer()) deferred_.push_back({Deferred::Kind::LoadingEnd, {}});
+    else if (!invincible_) sendAll(codec().loadingScreenEndPackets(sub_), "loadingScreen");
     state_ = State::Spawned; spawnSerial_ = nextSpawnSerial(); events_.push_back("spawned");
     inventoryStale_ = true;
+}
+void BotSession::noteOwnClose(protocol::Bytes body)
+{
+    if (!body.empty()) closedWindow_ = static_cast<std::uint8_t>(body[0]);
+}
+void BotSession::noteStackRequests(protocol::Bytes body)
+{
+    protocol::Reader reader(body);
+    if (const auto count = reader.varUInt32()) stackRequests_ += *count;
 }
 void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
 {
     if (state_ == State::Idle || state_ == State::Preparing || state_ == State::Disconnected) return;
+    serverClock_.notePacket(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()));
+    if (id == 0x2e && !body.empty()) {
+        openWindow_ = static_cast<std::uint8_t>(body[0]);
+        closedWindow_ = 0xfe; openContents_ = 0; uiContents_ = 0;
+    }
+    if (id == 0x2f) {
+        codec().containerClosed(body);
+        if (!body.empty() && static_cast<std::uint8_t>(body[0]) == openWindow_ && closedWindow_ != openWindow_) {
+            ++containerCloses_;
+            closedWindow_ = openWindow_;
+        }
+    }
+    if (id == 0x31 && !body.empty()) {
+        constexpr std::uint8_t kUiWindow = 124;
+        if (static_cast<std::uint8_t>(body[0]) == openWindow_) ++openContents_;
+        else if (static_cast<std::uint8_t>(body[0]) == kUiWindow) ++uiContents_;
+    }
+    if (id == 0x94) {
+        protocol::Reader reader(body);
+        if (const auto count = reader.varUInt32()) stackResponses_ = std::min(stackResponses_ + *count, stackRequests_);
+    }
+    if ((id == 0x2e && screenWanted_) || (id == 0x94 && screenOpen_))
+        gamePackets_.push_back({id, std::string(reinterpret_cast<const char*>(body.data()), body.size())});
+    if (id == 0x2e && !screenWanted_ && !screenOpen_ && gaveUpOpenAt_ && tick_ - *gaveUpOpenAt_ <= 1200)
+        lateOpen_ = std::string(reinterpret_cast<const char*>(body.data()), body.size());
     switch (id) {
     case 2:
         if (const auto status = codec().readPlayStatus(body)) {
             if (*status == 0) {
                 if (!loginReceived_) { loginReceived_ = true; events_.push_back("logged in"); }
             } else if (*status == 3) {
+                if (deferToGamePlayer()) deferred_.push_back({Deferred::Kind::Spawned, std::string(reinterpret_cast<const char*>(body.data()), body.size())});
+                else sendAll(codec().spawnedPackets(sub_, body), "spawned", true);
                 spawnReceived_ = true; spawnIfReady();
             } else fail("PlayStatus " + std::to_string(*status));
         }
@@ -444,17 +518,26 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
     case 0x0b:
         if (const auto start = codec().readStartGame(body); start && !runtimeId_) {
             runtimeId_ = start->runtimeId; uniqueId_ = start->uniqueId;
-            if (const auto head = possess::readStartGameHead(body)) dimension_ = head->dimension;
+            if (const auto head = possess::readStartGameHead(body)) {
+                dimension_ = head->dimension;
+                gameMode_ = head->gameMode;
+            }
             if (start->spawn) {
                 movable_ = true;
                 position_ = start->spawn->position; pitch_ = start->spawn->pitch; yaw_ = start->spawn->yaw;
                 teleported_ = true;
             } else events_.push_back("cannot read the spawn position from StartGame; the bot will not fall or take damage like a player");
-            send(codec().requestChunkRadius(sub_, 4, 4), "requestChunkRadius");
+            chunkRadiusTries_ = 1;
+            if (gameContext_) requestChunkRadius();
+            else if (auto saved = codec().savedChunkRadiusRequest(sub_); !saved.empty()) {
+                send(std::move(saved), "requestChunkRadius");
+                notes_.push_back("asked for the chunk radius with the request the game sent for this account before");
+            }
             state_ = State::Spawning; spawnIfReady();
         }
         break;
     case 0x3a:
+        if (recording_) break;
         if (const auto hashes = codec().readLevelChunkBlobs(body)) {
             for (std::size_t at = 0; at < hashes->size(); at += protocol::kMaxBlobStatusHashes) {
                 const auto count = (std::min)(protocol::kMaxBlobStatusHashes, hashes->size() - at);
@@ -481,18 +564,20 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
         }
         break;
     case 0x2d:
-        if (const auto value = codec().readRespawn(body); value && runtimeId_ && movable_ && !classic_
+        if (const auto value = codec().readRespawn(body); value && runtimeId_ && movable_ && !invincible_
             && (value->runtimeId == *runtimeId_ || value->runtimeId == 0)) {
             if (value->state == 0 && state_ == State::Spawned && !dead_) {
                 dead_ = true; clearActions(); respawnAt_ = tick_ + 20; respawnPresses_ = 0; events_.push_back("died");
+                respawnHandled(body, false, "respawnHandled", true);
                 break;
             }
-            if (value->state != 1) break;
+            if (value->state != 1) { respawnHandled(body, false, "respawnHandled", true); break; }
             clearActions();
             position_ = value->position; onGround_ = false; teleported_ = true;
-            if (state_ != State::Spawned || !dead_) break;
+            const bool respawned = state_ == State::Spawned && dead_;
+            respawnHandled(body, respawned, "playerAction", !respawned);
+            if (!respawned) break;
             dead_ = false; respawnAt_.reset();
-            send(codec().playerAction(sub_, *runtimeId_, 7), "playerAction");
             events_.push_back("respawned");
         }
         break;
@@ -500,66 +585,53 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
         if (const auto change = codec().readChangeDimension(body)) dimension_ = change->dimension;
         if (const auto change = codec().readChangeDimension(body); change && runtimeId_ && movable_) {
             position_ = change->position; onGround_ = false; teleported_ = true;
-            if (classic_) break;
-            if (change->screenId) {
-                send(codec().loadingScreen(sub_, 1, change->screenId), "loadingScreen");
-                send(codec().loadingScreen(sub_, 2, change->screenId), "loadingScreen");
-            }
-            send(codec().playerAction(sub_, *runtimeId_, 14), "playerAction");
+            if (invincible_) break;
+            sendAll(codec().dimensionChangePackets(sub_, body, *runtimeId_, change->screenId), "playerAction", true);
+            dimensionDonePending_ = true; dimensionScreenId_ = change->screenId;
         }
         break;
     case 0x46:
         (void)codec().readChunkRadiusUpdated(body);
         break;
     case 0x73:
-        if (const auto needs = codec().readNetworkStackLatencyNeedsResponse(body); needs && *needs)
-            send(codec().networkStackLatencyReply(sub_, body), "networkStackLatency");
+        sendAll(codec().networkStackLatencyReplies(sub_, body), "networkStackLatency", true);
         break;
     case 0x1f:
         if (const auto value = codec().readMobEquipment(body); value && value->runtimeId == runtimeId_.value_or(0)
             && value->window == 0 && value->hotbarSlot < 9) selectedSlot_ = value->hotbarSlot;
         break;
     case 0x30:
-        if (const auto value = codec().readPlayerHotbar(body); value && value->window == 0 && value->slot < 9)
+        if (const auto value = codec().readPlayerHotbar(body); value && value->select && value->window == 0 && value->slot < 9)
             selectedSlot_ = static_cast<std::uint8_t>(value->slot);
         break;
     case 0x11: {
-        protocol::Reader reader(body);
-        const auto item = reader.varUInt64(), taker = reader.varUInt64();
-        if (!item || !taker) { inventoryStale_ = true; break; }
-        if (*taker != runtimeId_.value_or(0)) break;
+        const auto pickup = gamecodec::readTakeItem(body);
+        if (!pickup) { notice::failOnce("BotSession.takeItem", L"Bot: TakeItem is unreadable; pickup not assumed", "Bot: an item pickup could not be read"); break; }
+        if (pickup->second != runtimeId_.value_or(0)) break;
         inventoryStale_ = true; resyncWanted_ = true; lastPickupAt_ = tick_;
+        if (screenOpen_) notePickupInScreen();
         break;
     }
+    case 0xbb:
+    case 0x97:
     case 0x31:
-        if (const auto value = codec().readInventoryContent(body)) {
-            if (value->window == 0) {
-                inventoryStale_ = false; resyncSentAt_.reset(); resyncWanted_ = false;
-                inventory_ = {};
-                std::copy_n(value->items.begin(), (std::min)(value->items.size(), inventory_.size()), inventory_.begin());
-            } else if (value->window == 120) {
-                armor_ = {};
-                std::copy_n(value->items.begin(), (std::min)(value->items.size(), armor_.size()), armor_.begin());
-            } else if (value->window == 119) offhand_ = value->items.empty() ? Item{} : value->items[0];
-            else if (value->window == 124) cursor_ = value->items.empty() ? Item{} : value->items[0];
-            else break;
-            ++inventorySerial_;
-        }
-        break;
     case 0x32:
-        if (const auto value = codec().readInventorySlot(body)) {
-            if (value->window == 0 && value->slot < inventory_.size()) inventory_[value->slot] = value->item;
-            else if (value->window == 120 && value->slot < armor_.size()) armor_[value->slot] = value->item;
-            else if (value->window == 119 && value->slot == 0) offhand_ = value->item;
-            else if (value->window == 124 && value->slot == 0) cursor_ = value->item;
-            else break;
-            ++inventorySerial_;
-        }
+        if (!invincible_) gamePackets_.push_back({id, std::string(reinterpret_cast<const char*>(body.data()), body.size())});
+        break;
+    case 0x4f:
+        if (auto output = chat::readCommandOutput(body)) {
+            if (commandOutputs_.size() == 16) commandOutputs_.erase(commandOutputs_.begin());
+            commandOutputs_.push_back(std::move(*output));
+        } else notes_.push_back("cannot read a CommandOutput (" + std::to_string(body.size()) + " bytes)");
         break;
     case 0x94: {
         lastStackResponseAt_ = tick_;
-        if (stackResponses_.size() == 64) stackResponses_.erase(stackResponses_.begin());
-        stackResponses_.emplace_back(reinterpret_cast<const char*>(body.data()), body.size());
+        if (screenOpen_) {
+            if (const auto rejected = codec().readItemStackResponse(body))
+                for (const auto& response : *rejected)
+                    if (response.status != 0) noteRejected(response.requestId, response.status);
+            break;
+        }
         const auto responses = codec().readItemStackResponse(body);
         if (!responses) break;
         const auto before = inventory();
@@ -570,7 +642,10 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
             return {};
         };
         for (const auto& response : *responses) {
-            if (response.status != 0) continue;
+            if (response.status != 0) {
+                noteRejected(response.requestId, response.status);
+                continue;
+            }
             for (const auto& container : response.containers) for (const auto& slot : container.slots) {
                 Item* target = nullptr;
                 const auto c = container.container;
@@ -583,8 +658,14 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
                 if (slot.count && slot.netId) {
                     item = find(slot.netId);
                     if (item.empty()) {
-                        item.id = 1; item.netId = slot.netId;
                         inventoryStale_ = true; resyncWanted_ = true;
+                        constexpr std::uint64_t kLateAfterScreenTicks = 100;
+                        if (screenClosedAt_ && tick_ - *screenClosedAt_ <= kLateAfterScreenTicks) {
+                            if (rejectNotes_++ < 32) notes_.push_back("a late stack response after the screen closed names an item the bot does not know; asking the server to resend the inventory");
+                        } else {
+                            notice::failOnce("BotSession.unknownItem", L"Bot: stack response references an unknown item; item actions refused", "Bot item actions refused: an item is unknown");
+                        }
+                        continue;
                     }
                     item.count = slot.count;
                 }
@@ -601,10 +682,57 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
         break;
     }
 }
+void BotSession::respawnHandled(protocol::Bytes body, bool respawned, const char* name, bool emptyOk)
+{
+    if (deferToGamePlayer()) {
+        deferred_.push_back({Deferred::Kind::Respawn, std::string(reinterpret_cast<const char*>(body.data()), body.size()), respawned});
+        return;
+    }
+    sendAll(codec().respawnPackets(sub_, body, *runtimeId_, respawned), name, emptyOk);
+}
+void BotSession::buildDeferred(const Deferred& item)
+{
+    const protocol::Bytes body = protocol::bytes(item.body);
+    switch (item.kind) {
+    case Deferred::Kind::Respawn:
+        sendAll(codec().respawnPackets(sub_, body, *runtimeId_, item.respawned), item.respawned ? "playerAction" : "respawnHandled", !item.respawned);
+        break;
+    case Deferred::Kind::Spawned: sendAll(codec().spawnedPackets(sub_, body), "spawned", true); break;
+    case Deferred::Kind::Initialized: send(codec().setLocalPlayerAsInitialized(sub_, *runtimeId_), "setLocalPlayerAsInitialized"); break;
+    case Deferred::Kind::LoadingEnd: sendAll(codec().loadingScreenEndPackets(sub_), "loadingScreen"); break;
+    }
+}
+void BotSession::requestChunkRadius()
+{
+    auto packet = codec().requestChunkRadius(sub_, chunkRadius_, static_cast<std::uint8_t>(chunkRadius_));
+    if (!packet.empty()) { send(std::move(packet), "requestChunkRadius"); chunkRadiusTries_ = 0; return; }
+    if (++chunkRadiusTries_ > 40) { send({}, "requestChunkRadius"); chunkRadiusTries_ = 0; }
+}
 void BotSession::onTick(std::uint64_t nowMs)
 {
+    if (dimensionDonePending_ && gameContext_ && runtimeId_) {
+        dimensionDonePending_ = false;
+        sendAll(codec().dimensionChangeDonePackets(sub_, *runtimeId_, dimensionScreenId_), "playerAction", true);
+    }
+    if (chunkRadiusTries_ && gameContext_ && (state_ == State::Spawning || state_ == State::Spawned)) requestChunkRadius();
+    if (!deferred_.empty() && runtimeId_) {
+        if (gameContext_) {
+            for (const auto& item : std::exchange(deferred_, {})) buildDeferred(item);
+            deferredSince_ = 0;
+            notes_.push_back("built the entry replies that waited for the bot's game player");
+        } else if (!deferredSince_) {
+            deferredSince_ = nowMs;
+        } else if (nowMs - deferredSince_ >= kDeferredLimitMs) {
+            for (const auto& item : std::exchange(deferred_, {})) {
+                if (item.kind == Deferred::Kind::Initialized) send({}, "setLocalPlayerAsInitialized");
+                else if (item.kind == Deferred::Kind::LoadingEnd) send({}, "loadingScreen");
+                else if (item.kind == Deferred::Kind::Respawn && item.respawned) send({}, "playerAction");
+            }
+            deferredSince_ = 0;
+        }
+    }
     if (state_ == State::Spawned && movable_) {
-        if (classic_) return;
+        if (invincible_) return;
         if (!nextTickAt_ || nowMs + kTickMs < nextTickAt_ || nowMs > nextTickAt_ + 1000) nextTickAt_ = nowMs;
         for (int sent = 0; sent < 4 && nowMs >= nextTickAt_; ++sent, nextTickAt_ += kTickMs) {
             ++tick_;
@@ -617,13 +745,40 @@ void BotSession::onTick(std::uint64_t nowMs)
                     respawnAt_.reset(); events_.push_back("respawn gave up (no answer from the server)");
                 }
             }
-            if (canAct() && resyncWanted_ && tick_ - lastStackResponseAt_ >= 10 && tick_ - lastPickupAt_ >= 5 && !resyncSentAt_) {
-                if (send(codec().releaseItem(sub_, {0, selectedSlot_, inventory_[selectedSlot_], position_}), "releaseItem")) {
-                    resyncSentAt_ = tick_; resyncWanted_ = false;
+            if (pickupAgain_ && screenOpen_ && !pickupStaleAt_ && (!pickupSyncedAt_ || tick_ - *pickupSyncedAt_ >= kPickupSyncGapTicks)) {
+                pickupAgain_ = false; pickupStaleAt_ = tick_;
+            }
+            const auto syncSince = mismatchAt_ ? mismatchAt_ : pickupStaleAt_;
+            if (syncSince && !resyncSentAt_) resyncWanted_ = true;
+            if (syncSince && resyncSentAt_ && tick_ - *resyncSentAt_ >= 2 * kInventoryResponseWaitTicks) {
+                if (mismatchResends_ < 3) {
+                    ++mismatchResends_;
+                    resyncSentAt_.reset(); resyncWanted_ = true;
+                    if (rejectNotes_++ < 200) notes_.push_back("the server has not resent the inventory yet; asking again");
+                } else {
+                    if (rejectNotes_++ < 200) notes_.push_back("the server did not resend the inventory after 4 requests; going on with what the bot has");
+                    mismatchAt_.reset(); pickupStaleAt_.reset(); pickupSyncedAt_ = tick_; mismatchResends_ = 0;
                 }
             }
+            const bool syncWaited = syncSince && tick_ - *syncSince >= 20;
+            const bool answered = syncSince && screenOpen_ && stackRequestsAnswered() && tick_ > lastStackResponseAt_;
+            const bool quiet = tick_ - lastStackResponseAt_ >= 10 || answered;
+            const std::uint64_t pickupQuietTicks = syncSince ? 2 : 5;
+            if (canAct() && resyncWanted_ && quiet && (tick_ - lastPickupAt_ >= pickupQuietTicks || syncWaited) && !resyncSentAt_) {
+                if (sendAll(codec().inventoryResyncPackets(sub_, {0, selectedSlot_, inventory_[selectedSlot_], position_}), "inventoryResync")) {
+                    resyncSentAt_ = tick_; resyncAskedAt_ = tick_; resyncWanted_ = false;
+                    if (mismatchAt_ && rejectNotes_++ < 200)
+                        notes_.push_back(std::format("asking the server to resend the inventory ({} ms after the first rejection)", (tick_ - *mismatchAt_) * 50));
+                }
+            }
+            if (rejectUnreported_ && tick_ - rejectSummaryAt_ >= 20) {
+                if (rejectNotes_++ < 200)
+                    notes_.push_back(std::format("the server rejected {} more item request(s) (status {})", rejectUnreported_, rejectStatuses_));
+                rejectUnreported_ = 0; rejectStatuses_.clear(); rejectSummaryAt_ = tick_;
+            }
             if (resyncSentAt_ && tick_ - *resyncSentAt_ >= kInventoryResponseWaitTicks) {
-                inventoryStale_ = false; resyncSentAt_.reset();
+                inventoryStale_ = true;
+                notice::failOnce("BotSession.inventoryTimeout", L"Bot: inventory resync has no reply; item actions stopped", "Bot item actions stopped: inventory resync has no reply");
             }
             if (sendInput()) sendActions();
         }
@@ -648,13 +803,77 @@ std::optional<std::string> BotSession::selectSlot(std::uint8_t slot)
     return std::nullopt;
 }
 bool BotSession::sendPacket(std::string packet, const char* name) { return send(std::move(packet), name); }
-std::vector<std::string> BotSession::takeStackResponses() { return std::exchange(stackResponses_, {}); }
+void BotSession::applyGameInventory(const GameInventory& before, const GameInventory& after, bool content)
+{
+    const auto same = [](const Item& a, const Item& b) { return a.id == b.id && a.count == b.count && a.netId == b.netId; };
+    bool changed = false;
+    const auto take = [&](const Item& was, const Item& now, Item& kept) {
+        if (same(was, now)) return;
+        kept = now; changed = true;
+    };
+    for (std::size_t i = 0; i < inventory_.size(); ++i) take(before.slots[i], after.slots[i], inventory_[i]);
+    for (std::size_t i = 0; i < armor_.size(); ++i) take(before.armor[i], after.armor[i], armor_[i]);
+    take(before.offhand, after.offhand, offhand_);
+    take(before.cursor, after.cursor, cursor_);
+    if (content) { inventoryStale_ = false; resyncSentAt_.reset(); resyncWanted_ = false; }
+    if (changed) ++inventorySerial_;
+}
 bool BotSession::openInventoryOnServer()
 {
     return canAct() && send(codec().interact(sub_, 6, *runtimeId_), "interact");
 }
-bool BotSession::closeInventoryOnServer() { return send(codec().containerClose(sub_, 0, 0xf7, false), "containerClose"); }
 std::vector<std::string> BotSession::takeOutgoing() { return std::exchange(outgoing_, {}); }
 std::vector<std::string> BotSession::takeEvents() { return std::exchange(events_, {}); }
 std::vector<std::string> BotSession::takeNotes() { return std::exchange(notes_, {}); }
+void BotSession::noteRejected(std::int32_t requestId, std::int32_t status)
+{
+    const bool burst = !lastRejectAt_ || tick_ - *lastRejectAt_ >= 40;
+    lastRejectAt_ = tick_;
+    resyncWanted_ = true;
+    if (!mismatchAt_) { mismatchAt_ = tick_; mismatchResends_ = 0; }
+    if (burst && rejectUnreported_ == 0) {
+        rejectSummaryAt_ = tick_;
+        if (rejectNotes_++ < 200)
+            notes_.push_back(std::format("the server rejected item request {} (status {}); the bot's inventory differs from the server's, so it asks for "
+                                         "the inventory before the next move", requestId, status));
+        return;
+    }
+    ++rejectUnreported_;
+    const auto text = std::to_string(status);
+    if (("," + rejectStatuses_ + ",").find("," + text + ",") == std::string::npos && rejectStatuses_.size() < 40)
+        rejectStatuses_ += (rejectStatuses_.empty() ? "" : ",") + text;
+}
+void BotSession::noteInventoryResent()
+{
+    if (!mismatchAt_ && !pickupStaleAt_) return;
+    if (mismatchAt_ && rejectNotes_++ < 200)
+        notes_.push_back(std::format("the server resent the inventory ({} ms after the first rejection)", (tick_ - *mismatchAt_) * 50));
+    if (pickupStaleAt_) {
+        ++pickupSyncs_;
+        if (lastPickupAt_ >= resyncAskedAt_) pickupAgain_ = true;
+        pickupSyncedAt_ = tick_;
+    }
+    mismatchAt_.reset(); pickupStaleAt_.reset(); mismatchResends_ = 0;
+}
+void BotSession::notePickupInScreen()
+{
+    if (pickupStaleAt_) return;
+    if (pickupSyncedAt_ && tick_ - *pickupSyncedAt_ < kPickupSyncGapTicks) { pickupAgain_ = true; return; }
+    pickupStaleAt_ = tick_; mismatchResends_ = 0;
+    if (pickupSyncs_ < 3 && rejectNotes_++ < 200)
+        notes_.push_back("picked up items while the screen was open; holding the moves until the server resends the inventory");
+}
+std::vector<chat::Output> BotSession::takeCommandOutputs() { return std::exchange(commandOutputs_, {}); }
+std::optional<std::string> BotSession::chat(const std::string& source, const std::string& message, const std::string& xuid)
+{
+    if (state_ != State::Spawned || !runtimeId_) return "cannot chat before spawning";
+    if (!send(codec().chat(sub_, source, message, xuid), "chat")) return "cannot build the chat message (see Tsukuyomi.log)";
+    return std::nullopt;
+}
+std::optional<std::string> BotSession::command(const std::string& gameBody)
+{
+    if (state_ != State::Spawned || !runtimeId_) return "cannot run commands before spawning";
+    if (!send(codec().commandRequest(sub_, gameBody), "commandRequest")) return "cannot send the command";
+    return std::nullopt;
+}
 }

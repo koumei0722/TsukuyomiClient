@@ -1,4 +1,9 @@
 #include "game/GameModeWheel.h"
+#include "core/DisplayText.h"
+#include "game/ModText.h"
+#include "core/Strings.h"
+#include <format>
+#include "core/Notice.h"
 
 #include "core/Logger.h"
 #include "game/ContainerUi.h"
@@ -9,6 +14,7 @@
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 #include "modules/DebugKeys.h"
+#include "modules/HUDEditor.h"
 
 #include <Windows.h>
 
@@ -63,6 +69,7 @@ SetTextFn g_setText = nullptr;
 const char* g_indexKey = nullptr;
 std::int32_t g_helperOffset = 0;
 std::atomic<std::uint64_t> g_armedAt{0};
+std::atomic_bool g_openRejected{false};
 std::atomic<int> g_armedPurpose{0};
 std::atomic<int> g_oursPurpose{0};
 std::atomic<void*> g_ours{nullptr};
@@ -73,7 +80,12 @@ constexpr const char* kImages[] = {
     "textures/blocks/grass_side_carried", "textures/items/iron_sword",
     "textures/items/map_empty", "textures/items/ender_eye"
 };
-constexpr const char* kNames[] = {"Creative", "Survival", "Adventure", "Spectator"};
+constexpr displaytext::Literal kModeLabels[] = {
+    {"tsukuyomi.hud.gameModeWheel.creative", "Creative"},
+    {"tsukuyomi.hud.gameModeWheel.survival", "Survival"},
+    {"tsukuyomi.hud.gameModeWheel.adventure", "Adventure"},
+    {"tsukuyomi.hud.gameModeWheel.spectator", "Spectator"},
+};
 constexpr int kModes[] = {gamemode::kCreative, gamemode::kSurvival,
                           gamemode::kAdventure, gamemode::kSpectator};
 constexpr std::uint32_t kHashes[] = {
@@ -208,58 +220,99 @@ void replaceText(void* bag, const std::string* key, const char* text)
     std::string value(text);
     if (!setTextRaw(bag, &name, &value)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"GameModeWheel: text binding could not be written");
+        if (!warned.exchange(true)) {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.textBindingCouldNotBeWritten", L"GameModeWheel: text binding could not be written", "GameModeWheel: text binding could not be written");
+        }
     }
 }
 
-void replaceBool(void* bag, const std::string* key)
+void replaceBool(void* bag, const std::string* key, bool value = true)
 {
     if (bag == nullptr || key == nullptr) return;
     RawName raw{};
     if (!readNameRaw(key, raw)) return;
     const std::string_view name(raw.data, raw.length);
-    const bool value = true;
     if (!setBoolRaw(bag, &name, &value)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"GameModeWheel: bool binding could not be written");
+        if (!warned.exchange(true)) {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.boolBindingCouldNotBeWritten", L"GameModeWheel: bool binding could not be written", "GameModeWheel: bool binding could not be written");
+        }
     }
+}
+
+void noteWheelIndex()
+{
+    static std::atomic_bool told{false};
+    if (!told.exchange(true)) notice::failOnce("GameModeWheel.index", L"GameModeWheel: own wheel index unreadable; binding contents omitted", "Game mode wheel contents could not be read");
 }
 
 void __fastcall image(void* closure, const std::string* key, void* bag)
 {
+    if (!ownClosure(closure)) { if (g_image) g_image(closure, key, bag); return; }
     int idx = -1;
-    if (ownClosure(closure) && indexRaw(bag, idx) && idx >= 0 && idx < 4)
-        replaceText(bag, key, kImages[idx]);
-    else if (g_image) g_image(closure, key, bag);
+    if (!indexRaw(bag, idx) || idx < 0 || idx >= 4) {
+        noteWheelIndex();
+        replaceText(bag, key, "");
+        return;
+    }
+    replaceText(bag, key, kImages[idx]);
 }
 
 void __fastcall imageValid(void* closure, const std::string* key, void* bag)
 {
+    if (!ownClosure(closure)) { if (g_imageValid) g_imageValid(closure, key, bag); return; }
     int idx = -1;
-    if (ownClosure(closure) && indexRaw(bag, idx) && idx >= 0 && idx < 4)
-        replaceBool(bag, key);
-    else if (g_imageValid) g_imageValid(closure, key, bag);
+    if (!indexRaw(bag, idx) || idx < 0 || idx >= 4) {
+        noteWheelIndex();
+        replaceBool(bag, key, false);
+        return;
+    }
+    replaceBool(bag, key);
 }
 
 void __fastcall fileSystem(void* closure, const std::string* key, void* bag)
 {
+    if (!ownClosure(closure)) { if (g_fileSystem) g_fileSystem(closure, key, bag); return; }
     int idx = -1;
-    if (ownClosure(closure) && indexRaw(bag, idx) && idx >= 0 && idx < 4)
-        replaceText(bag, key, "InUserPackage");
-    else if (g_fileSystem) g_fileSystem(closure, key, bag);
+    if (!indexRaw(bag, idx) || idx < 0 || idx >= 4) {
+        noteWheelIndex();
+        replaceText(bag, key, "");
+        return;
+    }
+    replaceText(bag, key, "InUserPackage");
 }
 
 void __fastcall emoteValid(void* closure, const std::string* key, void* bag)
 {
+    if (!ownClosure(closure)) { if (g_emoteValid) g_emoteValid(closure, key, bag); return; }
     int idx = -1;
-    if (ownClosure(closure) && indexRaw(bag, idx) && idx >= 0 && idx < 4)
-        replaceBool(bag, key);
-    else if (g_emoteValid) g_emoteValid(closure, key, bag);
+    if (!indexRaw(bag, idx) || idx < 0 || idx >= 4) {
+        noteWheelIndex();
+        replaceBool(bag, key, false);
+        return;
+    }
+    replaceBool(bag, key);
 }
 
-bool pausing()
+bool hidesContents()
 {
-    return g_oursPurpose.load(std::memory_order_acquire) == static_cast<int>(Purpose::Pause);
+    const int purpose = g_oursPurpose.load(std::memory_order_acquire);
+    return purpose == static_cast<int>(Purpose::Pause) || purpose == static_cast<int>(Purpose::HudEdit);
+}
+
+std::string* writeName(std::string* out, const char* text, std::size_t length)
+{
+    __try {
+        std::memset(out, 0, 0x20);
+        std::memcpy(out, text, length);
+        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x10) = length;
+        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x18) = 15;
+        return out;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return out;
+    }
 }
 
 std::string* __fastcall name(std::string* out, void* closure)
@@ -270,19 +323,12 @@ std::string* __fastcall name(std::string* out, void* closure)
     int idx = -1;
     if (!memory::copyGuarded(static_cast<std::byte*>(closure) + 8, &helper, sizeof(helper))
         || !memory::copyGuarded(static_cast<std::byte*>(helper) + 0x64, &idx, sizeof(idx))) {
-        return g_name ? g_name(out, closure) : out;
+        noteWheelIndex();
+        idx = -1;
     }
-    const char* text = idx >= 0 && idx < 4 && !pausing() ? kNames[idx] : "";
-    const std::size_t length = std::strlen(text);
-    __try {
-        std::memset(out, 0, 0x20);
-        std::memcpy(out, text, length);
-        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x10) = length;
-        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x18) = 15;
-        return out;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return out;
-    }
+    const std::string text = idx >= 0 && idx < 4 && !hidesContents()
+        ? modtext::text(kModeLabels[idx].key, kModeLabels[idx].english) : "";
+    return writeName(out, text.c_str(), utf8PrefixSize(text, 15));
 }
 
 void* __fastcall ctor(void* self, void* a2, void* a3, void* a4)
@@ -296,10 +342,11 @@ void* __fastcall ctor(void* self, void* a2, void* a3, void* a4)
         g_oursHelper.store(static_cast<std::byte*>(result) + g_helperOffset, std::memory_order_release);
         g_ours.store(result, std::memory_order_release);
         g_armedAt.store(0, std::memory_order_release);
-        if (purpose == static_cast<int>(Purpose::Pause)
+        if ((purpose == static_cast<int>(Purpose::Pause) || purpose == static_cast<int>(Purpose::HudEdit))
             && !containerui::bindPersistentBool(result, dbgscreen::kBindPauseWheel, dbgscreen::kPauseWheelSlot)) {
             static std::atomic<bool> warned{false};
-            if (!warned.exchange(true)) log().warn(L"GameModeWheel: the pause wheel binding could not be registered");
+            if (!warned.exchange(true)) notice::failOnce("GameModeWheel.pauseBinding", L"GameModeWheel: pause binding registration failed; wheel opening stopped", "Game mode wheel stopped: its hide binding could not be registered");
+            g_openRejected.store(true, std::memory_order_release);
         }
     }
     return result;
@@ -308,11 +355,12 @@ void* __fastcall ctor(void* self, void* a2, void* a3, void* a4)
 void* __fastcall dtor(void* self, unsigned flags)
 {
     if (self == g_ours.load(std::memory_order_acquire)) {
-        const bool paused = pausing();
+        const int purpose = g_oursPurpose.load(std::memory_order_acquire);
         g_ours.store(nullptr, std::memory_order_release);
         g_oursHelper.store(nullptr, std::memory_order_release);
         g_oursPurpose.store(0, std::memory_order_release);
-        if (paused) DebugKeys::instance().onPauseWheelClosed();
+        if (purpose == static_cast<int>(Purpose::Pause)) DebugKeys::instance().onPauseWheelClosed();
+        if (purpose == static_cast<int>(Purpose::HudEdit)) HUDEditor::instance().onWheelClosed();
     }
     return g_dtor ? g_dtor(self, flags) : self;
 }
@@ -336,11 +384,14 @@ void __fastcall selected(void* self, int idx)
         if (g_selected) g_selected(self, idx);
         return;
     }
-    if (pausing()) return;
+    if (hidesContents()) return;
     if (idx >= 0 && idx < 4) DebugKeys::instance().selectGameMode(kModes[idx]);
     if (!exitRaw(self)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"GameModeWheel: could not close the wheel");
+        if (!warned.exchange(true)) {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.couldNotCloseTheWheel", L"GameModeWheel: could not close the wheel", "GameModeWheel: could not close the wheel");
+        }
     }
 }
 
@@ -426,7 +477,10 @@ bool installHooks()
         || ctorBody[0x111] != std::byte{0xB2}
         || !bindingBodies(bindings, body)
         || !resolveJson(static_cast<std::byte*>(body[3]), static_cast<std::byte*>(body[0]))) {
-        log().warn(L"GameModeWheel: a signature or binding shape was unavailable");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.aSignatureOrBindingShapeWasUnavailable", L"GameModeWheel: a signature or binding shape was unavailable", "GameModeWheel: a signature or binding shape was unavailable");
+        }
         return false;
     }
     std::memcpy(&g_helperOffset, ctorBody + 0x112, sizeof(g_helperOffset));
@@ -464,17 +518,25 @@ bool open(Purpose purpose)
     void* ci = hooks::gameClientInstance();
     if (ci == nullptr || !memory::isReadable(ci, sizeof(void*))) return false;
     if (g_ours.load(std::memory_order_acquire) != nullptr) return false;
+    g_openRejected.store(false, std::memory_order_release);
     g_armedPurpose.store(static_cast<int>(purpose), std::memory_order_release);
     g_armedAt.store(GetTickCount64(), std::memory_order_release);
     const bool pushed = pushRaw(ci);
     const bool built = g_ours.load(std::memory_order_acquire) != nullptr;
     if (!built) g_armedAt.store(0, std::memory_order_release);
+    if (g_openRejected.exchange(false, std::memory_order_acq_rel)) {
+        closeOurs();
+        return false;
+    }
     if (!pushed || !built) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 3)
-            log().warn(L"GameModeWheel: the wheel was not opened (pushed {} / constructed {})", pushed, built);
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.theWheelWasNotOpenedPushedConstructed", std::format(L"GameModeWheel: the wheel was not opened (pushed {} / constructed {})", pushed, built), "GameModeWheel: the wheel was not opened");
+            }
     }
-    return built;
+    return pushed && built;
 }
 
 void closeOurs()
@@ -482,7 +544,10 @@ void closeOurs()
     void* const ours = g_ours.load(std::memory_order_acquire);
     if (ours != nullptr && !exitRaw(ours)) {
         static std::atomic<bool> warned{false};
-        if (!warned.exchange(true)) log().warn(L"GameModeWheel: could not close the wheel");
+        if (!warned.exchange(true)) {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("GameModeWheel.couldNotCloseTheWheel2", L"GameModeWheel: could not close the wheel", "GameModeWheel: could not close the wheel");
+        }
     }
 }
 

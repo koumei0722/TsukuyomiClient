@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "replay/ReplayCapture.h"
 #include "replay/JeTables.h"
 #include "replay/BedrockLang.h"
@@ -8,10 +9,10 @@
 #include "replay/PacketTap.h"
 #include "bot/BotProtocol.h"
 #include "bot/GameCodec.h"
+#include "bot/GameReplayCodec.h"
 #include "bot/LocalPlayerIds.h"
 #include "bot/PlayerInteract.h"
 #include "core/Logger.h"
-#include "game/GameOptions.h"
 #include "core/Paths.h"
 #include "game/BlockRegistry.h"
 #include "game/BlockWrite.h"
@@ -19,6 +20,7 @@
 #include "game/ChunkResend.h"
 #include "game/GameData.h"
 #include "game/GameModeState.h"
+#include "game/LookPlacement.h"
 #include "game/SubChunkTable.h"
 #include "modules/ModuleManager.h"
 #include <Windows.h>
@@ -31,7 +33,6 @@
 #include <unordered_map>
 #include <random>
 #include <exception>
-#include <fstream>
 #include <iterator>
 
 namespace tsukuyomi::replay {
@@ -41,11 +42,11 @@ std::atomic<bool> g_recording{false};
 struct Write { int x, y, z; unsigned index; void* sub; };
 std::mutex g_writesMutex;
 std::vector<Write> g_writes;
-bool g_overflow = false;
+std::uint64_t g_overflow = 0;
 void resetPointers()
 {
     std::lock_guard lock(g_writesMutex);
-    g_subs.clear(); g_writes.clear(); g_overflow = false;
+    g_subs.clear(); g_writes.clear(); g_overflow = 0;
 }
 std::string timestamp()
 {
@@ -71,35 +72,6 @@ bool dimensionOf(const chunkmem::ChunkShape& shape, Dimension& dim)
     else return false;
     return true;
 }
-PlayerPosition playerPosition()
-{
-    float x = 0, y = 0, z = 0; GameData::instance().playerFeet(x, y, z);
-    const auto view = GameData::instance().playerView(); return {x, y, z, view.yaw, view.pitch, false};
-}
-std::shared_ptr<const BedrockLang> loadLang()
-{
-    auto lang = std::make_shared<BedrockLang>();
-    std::string language;
-    if (!gameoptions::getString("game_language", language) || language.empty()) language = "en_US";
-    const auto packs = paths::dataDir().parent_path() / "data" / "resource_packs";
-    std::vector<std::filesystem::path> dirs;
-    std::error_code ec;
-    for (std::filesystem::directory_iterator it(packs, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_directory(ec)) dirs.push_back(it->path());
-    std::sort(dirs.begin(), dirs.end());
-    auto readAll = [&](const std::string& name) {
-        for (const auto& dir : dirs) {
-            std::ifstream file(dir / "texts" / (name + ".lang"), std::ios::binary);
-            if (!file) continue;
-            const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-            lang->addFile(text);
-        }
-    };
-    readAll(language);
-    if (lang->empty() && language != "en_US") readAll("en_US");
-    if (lang->empty()) log().warn(L"Replay: no Bedrock language file under {}; chat translations stay as keys", packs.wstring());
-    return lang;
-}
 void transposeLight(const std::uint8_t* source, Bytes& out)
 {
     out.assign(2048, 0);
@@ -117,7 +89,7 @@ void onSubChunkWrite(void* self, unsigned int layer, unsigned int index)
     if (!g_recording.load(std::memory_order_relaxed)) return;
     const auto i = g_subs.findByPointer(self); const auto* slot = g_subs.slot(i);
     if (!slot || i == subchunks::Table::kNone) return;
-    if (g_writes.size() >= 65536) { g_overflow = true; return; }
+    if (g_writes.size() >= 65536) { ++g_overflow; return; }
     g_writes.push_back({slot->baseX.load(), slot->baseY.load(), slot->baseZ.load(), index, self});
 }
 struct ReplayCapture::Impl {
@@ -127,7 +99,8 @@ struct ReplayCapture::Impl {
     std::size_t initialCount = 0;
     bool toldHeight = false;
     Dimension dim = Dimension::Overworld;
-    std::uint64_t generation = 0, lastRegionAt = 0, settleUntil = 0, lastScan = 0, lastTick = 0, lastView = 0, lastTime = 0;
+    std::uint64_t generation = 0, lastRegionAt = 0, settleUntil = 0, lastScan = 0, lastTime = 0;
+    std::uint64_t tickInput = 0;
     void* region = nullptr; void* source = nullptr;
     struct Signature {
         void* chunk = nullptr; std::uint8_t* table = nullptr;
@@ -135,44 +108,46 @@ struct ReplayCapture::Impl {
         std::int64_t status = 0;
         bool operator==(const Signature&) const = default;
     };
-    struct Tracked { chunkmem::ChunkRef ref{}; Signature signature; std::uint64_t stableSince = 0, loadingSince = 0, askedAt = 0; int asks = 0; bool pending = true, loading = false, read = false; };
+    struct Tracked { chunkmem::ChunkRef ref{}; Signature signature; std::uint64_t stableSince = 0, loadingSince = 0, askedAt = 0; int asks = 0; bool pending = true, loading = false, read = false, missingReported = false; };
     std::map<std::pair<int, int>, Tracked> columns;
     std::set<std::pair<int, int>> initial;
-    std::unordered_map<Pair, std::uint16_t, PairHash> blockCache;
-    std::unordered_map<const void*, int> biomeCache;
+    std::unordered_map<Pair, std::pair<std::uint16_t, std::string>, PairHash> blockCache;
+    std::unordered_map<const void*, std::pair<int, std::string>> biomeCache;
     std::map<std::tuple<int, int, int>, BlockChange> changes;
     BedrockWorld world;
     std::uint64_t worldSeen = 0, idsAt = 0, inventoryAt = 0;
     int selected = 0, sentSelected = -1;
-    struct SlotKey { std::int32_t id = -1; std::uint16_t count = 0; std::int32_t netId = 0; bool operator==(const SlotKey&) const = default; };
-    std::array<SlotKey, 41> slotKeys{};
+    std::array<std::optional<bedrock::ItemInstance>, 41> slotKeys{};
+    std::array<bot::gamereplay::StackKey, 41> stackKeys{};
     unsigned parseFailures = 0;
-    bool overflowTold = false, inventoryTold = false;
+    bool inventoryTold = false;
     void pump()
     {
         const auto now = GetTickCount64();
-        if (const auto generation = blockwrite::worldGeneration(); generation != worldSeen) {
-            worldSeen = generation; world.reset(); selected = 0; sentSelected = -1; slotKeys.fill({});
+        if (const auto worldGeneration = blockwrite::worldGeneration(); worldGeneration != worldSeen) {
+            worldSeen = worldGeneration; world.reset(); selected = 0; sentSelected = -1; slotKeys.fill({}); stackKeys.fill({});
         }
         if (!world.localRuntime() && now - idsAt >= 1000) {
             idsAt = now;
             if (const auto ids = bot::readLocalPlayerIds()) world.setLocal(ids->runtimeId, ids->uniqueId);
         }
         auto taken = PacketTap::instance().take();
-        if (PacketTap::instance().takeOverflowed() && !std::exchange(overflowTold, true))
-            log().warn(L"Replay: the packet tap overflowed (the game thread did not read it for a long time); the world copy may miss entities");
+        if (const auto lost = PacketTap::instance().takeDropped(); lost && active)
+            worker.issues()->record("packet tap overflow", "packets", lost);
         if (taken.empty()) return;
         std::vector<bedrock::Received> batch;
         for (auto& tapped : taken) {
-            auto parsed = bedrock::parse(tapped.id, tapped.body, tapped.sent);
+            bool nothing = false;
+            auto parsed = bedrock::parse(tapped.id, tapped.body, tapped.sent, &nothing);
             if (!parsed) {
+                if (nothing) continue;
+                if (active) worker.issues()->record("unreadable packet", std::to_string(tapped.id));
                 if (parseFailures++ < 8)
                     log().warn(L"Replay: cannot read {} packet {:#x} ({} bytes)", tapped.sent ? L"sent" : L"received", tapped.id, tapped.body.size());
                 continue;
             }
             if (const auto* registry = std::get_if<bedrock::ItemRegistry>(&*parsed)) {
                 std::vector<std::pair<int, std::string>> names = registry->items;
-                for (const auto& [id, name] : names) if (name == "minecraft:shield") bedrock::setShieldNetworkId(id);
                 jeworld::setBedrockItemNames(std::move(names));
             }
             if (const auto* equipment = std::get_if<bedrock::MobEquipment>(&*parsed); equipment && tapped.sent && equipment->window == 0)
@@ -180,6 +155,7 @@ struct ReplayCapture::Impl {
             if (const auto* hotbar = std::get_if<bedrock::PlayerHotBar>(&*parsed); hotbar && !tapped.sent && hotbar->window == 0 && hotbar->select)
                 selected = static_cast<int>(hotbar->selected);
             bedrock::Received received{tapped.sent, std::move(*parsed)};
+            if (received.sent && std::holds_alternative<bedrock::PlayerAuthInputHead>(received.packet)) world.advanceEffects(1);
             world.apply(received);
             if (active && launched) batch.push_back(std::move(received));
         }
@@ -191,27 +167,31 @@ struct ReplayCapture::Impl {
         inventoryAt = now;
         void* actor = GameData::instance().player();
         if (!actor || !bot::playerinteract::layoutReady()) {
-            if (!std::exchange(inventoryTold, true)) log().warn(L"Replay: cannot read your inventory; the replay shows you empty-handed");
+            if (!std::exchange(inventoryTold, true)) notice::failOnce("Replay.inventory", L"Replay: inventory is unreadable; no local item values are recorded", "Replay: your inventory could not be read");
             return;
         }
-        const auto snap = bot::playerinteract::snapshot(actor);
-        if (!snap) return;
         ReplayWorker::LocalSlots out;
-        auto consider = [&](int index, const bot::Item& item, std::uint8_t window, std::uint32_t slot) {
-            const SlotKey key = item.empty() ? SlotKey{0, 0, 0} : SlotKey{item.id, item.count, item.netId};
-            if (key == slotKeys[index]) return;
-            const auto bytes = bot::gamecodec::inventorySlotToGame(window, slot, item);
-            const auto head = bytes.empty() ? std::nullopt : bot::protocol::readHeader(bot::protocol::bytes(bytes));
-            if (!head) return;
-            const auto body = std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()).subspan(head->bodyOffset);
-            const auto parsed = bedrock::parse(0x32, body, false);
-            const auto* packet = parsed ? std::get_if<bedrock::InventorySlot>(&*parsed) : nullptr;
-            if (!packet) return;
-            out.slots.push_back({index, packet->item}); slotKeys[index] = key;
-        };
-        for (int i = 0; i < 36; ++i) consider(i, snap->slots[i], 0, static_cast<std::uint32_t>(i));
-        for (int i = 0; i < 4; ++i) consider(36 + i, snap->armor[i], 120, static_cast<std::uint32_t>(i));
-        consider(40, snap->offhand, 119, 0);
+        const auto previousSlots = slotKeys;
+        const auto previousKeys = stackKeys;
+        struct Visit { Impl* self; ReplayWorker::LocalSlots* out; } visit{this,&out};
+        if (!bot::playerinteract::visitStacks(actor, [](void* context, int index, const void* stack) {
+            auto& v = *static_cast<Visit*>(context);
+            const auto key = bot::gamereplay::stackKey(stack);
+            if (key.valid && v.self->slotKeys[index] && v.self->stackKeys[index] == key) return;
+            auto item = bot::gamereplay::itemFromStack(stack);
+            if (!item || !key.valid) {
+                v.self->worker.issues()->record("unreadable item", std::to_string(index));
+                return;
+            }
+            if (v.self->slotKeys[index] == *item) return;
+            v.self->stackKeys[index] = key;
+            v.self->slotKeys[index] = *item;
+            v.out->slots.push_back({index,std::move(*item)});
+        }, &visit)) {
+            slotKeys = previousSlots; stackKeys = previousKeys;
+            notice::failOnce("Replay.inventory", L"Replay: inventory is unreadable; local item changes omitted", "Replay: your inventory could not be read");
+            return;
+        }
         if (out.slots.empty() && selected == sentSelected) return;
         out.selected = selected; sentSelected = selected;
         worker.post(std::move(out));
@@ -235,35 +215,58 @@ struct ReplayCapture::Impl {
     }
     void stop(bool save)
     {
-        if (!launched && save) ModuleManager::instance().postNotice("Replay: stopped before the initial world read; no recording saved");
+        if (!launched && save) ModuleManager::instance().postNotice(modtext::Text{"tsukuyomi.chat.replay.stoppedBeforeInitialWorldRead",
+            "Replay: stopped before the initial world read; no recording saved"});
         if (askedSubChunks > 0) {
             static std::atomic<int> logged{0};
             if (logged.fetch_add(1, std::memory_order_relaxed) < 32)
                 log().info(L"Replay: asked the server for {} chunk sections the game left unrequested ({} chunk asks) during the recording",
                            askedSubChunks, askedColumns);
         }
+        for (const auto& [key, column] : columns) {
+            if (column.pending && !column.missingReported)
+                worker.issues()->record("missing chunk", std::to_string(key.first) + "," + std::to_string(key.second));
+        }
+        if (save && launched) flushChanges();
         active = false; g_recording.store(false, std::memory_order_release); clearColumns();
         blockCache.clear(); biomeCache.clear();
         if (launched) worker.post(ReplayWorker::Stop{save});
+        else worker.issues()->finish();
     }
-    std::uint16_t state(const void* block, const void* extra)
+    std::optional<std::uint16_t> state(const void* block, const void* extra)
     {
         const Pair key{block, extra};
-        if (const auto it = blockCache.find(key); it != blockCache.end()) return it->second;
-        char name[256]{}; int javaState = 0;
-        if (block && blocks::nameOfBlock(block, name, sizeof(name))) {
-            std::vector<structure::StateValue> values;
-            std::vector<std::pair<std::string, std::string>> states;
-            if (blocks::typedStatesOfBlock(block, values)) for (const auto& v : values) states.emplace_back(v.name, v.normalized());
-            javaState = jetables::bedrockToJava(name, states);
-        } else if (block) javaState = 1;
+        if (const auto it = blockCache.find(key); it != blockCache.end()) {
+            if (!it->second.second.empty()) worker.issues()->record("unknown block/state", it->second.second);
+            return it->second.first;
+        }
+        char name[256]{};
+        std::vector<structure::StateValue> values;
+        if (!block || !blocks::nameOfBlock(block, name, sizeof(name)) || !blocks::typedStatesOfBlock(block, values)) {
+            notice::failOnce("Replay.blockStateRead", L"Replay: block name or state is unreadable; chunk is not recorded", "Replay: a chunk was skipped because a block could not be read");
+            return std::nullopt;
+        }
+        std::vector<std::pair<std::string, std::string>> states;
+        std::string description = name;
+        for (const auto& v : values) {
+            states.emplace_back(v.name, v.normalized());
+            description += "|" + v.name + "=" + v.normalized();
+        }
+        bool substituted = false;
+        int javaState = jetables::bedrockToJava(name, states, &substituted);
         char extraName[256]{};
-        if (extra && blocks::nameOfBlock(extra, extraName, sizeof(extraName))
-            && (std::string_view(extraName) == "minecraft:water" || std::string_view(extraName) == "minecraft:flowing_water")) {
+        if (extra && !blocks::nameOfBlock(extra, extraName, sizeof(extraName))) {
+            notice::failOnce("Replay.extraBlockRead", L"Replay: extra block name is unreadable; chunk is not recorded", "Replay: a chunk was skipped because an extra block could not be read");
+            return std::nullopt;
+        }
+        if (extra && (std::string_view(extraName) == "minecraft:water" || std::string_view(extraName) == "minecraft:flowing_water")) {
             if (jetables::stateFlags(javaState) & 1) javaState = jetables::bedrockToJava("minecraft:water", {{"liquid_depth", "0"}});
             else if (const int wet = jetables::waterlogged(javaState); wet >= 0) javaState = wet;
         }
-        const auto result = static_cast<std::uint16_t>(javaState); blockCache.emplace(key, result); return result;
+        const auto result = static_cast<std::uint16_t>(javaState);
+        blockCache.emplace(key, std::pair{result, substituted ? description : std::string{}});
+        if (substituted) worker.issues()->record("unknown block/state", description);
+        return result;
     }
     bool signature(const chunkmem::ChunkRef& ref, Signature& sig, bool& loading)
     {
@@ -296,13 +299,17 @@ struct ReplayCapture::Impl {
             if (!sub && !aboveTop) return false;
             if (sub) {
                 chunkmem::SubView view{}; if (!chunkmem::viewSub(sub, view)) return false;
-                if (!view.storage[0]) { pointers[s] = sub; continue; }
-                const void* base[4096]{}; const void* extra[4096]{};
-                if (!chunkmem::readStorage(view.storage[0], base) || (view.storage[1] && !chunkmem::readStorage(view.storage[1], extra))) return false;
-                section.blocks.resize(4096);
-                for (unsigned x = 0; x < 16; ++x) for (unsigned z = 0; z < 16; ++z) for (unsigned ly = 0; ly < 16; ++ly) {
-                    const unsigned be = (x << 8) | (z << 4) | ly, je = (ly << 8) | (z << 4) | x;
-                    section.blocks[je] = state(base[be], extra[be]);
+                if (view.status >= 2 && view.status <= 6) return false;
+                if (view.storage[0]) {
+                    const void* base[4096]{}; const void* extra[4096]{};
+                    if (!chunkmem::readStorage(view.storage[0], base) || (view.storage[1] && !chunkmem::readStorage(view.storage[1], extra))) return false;
+                    section.blocks.resize(4096);
+                    for (unsigned x = 0; x < 16; ++x) for (unsigned z = 0; z < 16; ++z) for (unsigned ly = 0; ly < 16; ++ly) {
+                        const unsigned be = (x << 8) | (z << 4) | ly, je = (ly << 8) | (z << 4) | x;
+                        const auto converted = state(base[be], extra[be]);
+                        if (!converted) return false;
+                        section.blocks[je] = *converted;
+                    }
                 }
                 std::uint8_t light[2048]{};
                 if (view.sky) { if (!chunkmem::copyLight(view.sky, light)) return false; transposeLight(light, section.sky); }
@@ -310,14 +317,23 @@ struct ReplayCapture::Impl {
                 pointers[s] = sub;
             }
             const void* biomes[64]{};
-            if (chunkmem::readBiomes(tracked.ref.chunk, s, biomes)) for (unsigned i = 0; i < 64; ++i) {
+            if (!chunkmem::readBiomes(tracked.ref.chunk, s, biomes)) {
+                notice::failOnce("Replay.biomeStorageRead", L"Replay: biome storage is unreadable; chunk is not recorded", "Replay: a chunk was skipped because biomes could not be read");
+                return false;
+            }
+            for (unsigned i = 0; i < 64; ++i) {
                 auto it = biomeCache.find(biomes[i]);
                 if (it == biomeCache.end()) {
                     char name[256]{}; int id = -1;
-                    if (chunkmem::biomeName(biomes[i], name, sizeof(name))) id = jetables::biomeOf(name);
-                    it = biomeCache.emplace(biomes[i], id).first;
+                    if (!chunkmem::biomeName(biomes[i], name, sizeof(name))) {
+                        notice::failOnce("Replay.biomeNameRead", L"Replay: biome name is unreadable; chunk is not recorded", "Replay: a chunk was skipped because a biome name could not be read");
+                        return false;
+                    }
+                    id = jetables::biomeOf(name);
+                    it = biomeCache.emplace(biomes[i], std::pair{id, std::string(name)}).first;
                 }
-                if (it->second >= 0) section.biomes[i] = static_cast<std::uint16_t>(it->second);
+                if (it->second.first >= 0) section.biomes[i] = static_cast<std::uint16_t>(it->second.first);
+                else worker.issues()->record("unknown biome", it->second.second);
             }
         }
         if (dim == Dimension::Overworld) {
@@ -363,7 +379,8 @@ struct ReplayCapture::Impl {
             const auto* extra = view.storage[1] ? chunkmem::storageGet(view.storage[1], w.index) : nullptr;
             if (!base || (view.storage[1] && !extra)) continue;
             const int x = w.x + static_cast<int>(w.index >> 8), y = w.y + static_cast<int>(w.index & 15), z = w.z + static_cast<int>((w.index >> 4) & 15);
-            changes[{x, y, z}] = {x, y, z, state(base, extra)};
+            if (const auto converted = state(base, extra)) changes[{x, y, z}] = {x, y, z, *converted};
+            else worker.issues()->record("unreadable block update", std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z));
         }
         if (!initialDone && !changes.empty()) flushChanges();
     }
@@ -378,8 +395,9 @@ struct ReplayCapture::Impl {
     {
         std::vector<chunkmem::ChunkRef> refs;
         if (!chunkmem::listChunks(region, refs)) return;
-        bool overflow = false;
-        { std::lock_guard lock(g_writesMutex); overflow = std::exchange(g_overflow, false); }
+        std::uint64_t overflow = 0;
+        { std::lock_guard lock(g_writesMutex); overflow = std::exchange(g_overflow, std::uint64_t{0}); }
+        if (overflow) worker.issues()->record("block update tap overflow", "updates", overflow);
         std::set<std::pair<int, int>> found;
         for (const auto& ref : refs) {
             Signature sig; bool loading = false;
@@ -406,12 +424,13 @@ struct ReplayCapture::Impl {
             initialListed = true; initialListedAt = now;
             for (const auto& [key, col] : columns) { (void)col; initial.insert(key); }
             initialCount = initial.size();
-            ModuleManager::instance().postNotice("Replay: reading " + std::to_string(initialCount) + " chunks...");
+            ModuleManager::instance().postNotice(modtext::Text{"tsukuyomi.chat.replay.readingChunks",
+                "Replay: reading %s chunks...", {std::to_string(initialCount)}});
         }
         askPendingSubChunks(now);
     }
     std::uint64_t askedSubChunks = 0, askedColumns = 0;
-    bool askTold = false;
+
     void askPendingSubChunks(std::uint64_t now)
     {
         constexpr int kBudget = 256, kMaxAsks = 3;
@@ -427,8 +446,7 @@ struct ReplayCapture::Impl {
         }
         if (batch.empty()) return;
         if (!chunkresend::askPending(batch.data(), batch.size(), kBudget)) {
-            if (!std::exchange(askTold, true))
-                log().warn(L"Replay: cannot ask the server for chunk sections the game left unrequested; deep underground far away may be recorded as air");
+            worker.issues()->record("section request failed", "pending sections", batch.size());
             return;
         }
         int queued = 0, columnsQueued = 0;
@@ -457,27 +475,43 @@ struct ReplayCapture::Impl {
             region = newRegion; source = newSource; settleUntil = now + 1000;
             blockCache.clear(); biomeCache.clear();
         }
-        if (now < settleUntil || !source) { lastTick = now; lastView = now; return; }
+        if (now < settleUntil || !source) { tickInput = lookplace::inputsSent(); return; }
         float fx = 0, fy = 0, fz = 0;
-        if (!GameData::instance().playerFeet(fx, fy, fz)) return;
+        if (!GameData::instance().playerFeet(fx, fy, fz) || !GameData::instance().hasPlayerView()) {
+            notice::failOnce("Replay.playerPosition", L"Replay: player position is unreadable; this frame is not recorded", "Replay: player position could not be read");
+            return;
+        }
+        const auto view = GameData::instance().playerView();
+        const PlayerPosition position{fx, fy, fz, view.yaw, view.pitch, false};
         chunkmem::ChunkShape feetShape{}; Dimension newDim;
         void* feetChunk = chunkmem::gridChunkAt(region, static_cast<int>(std::floor(fx)), static_cast<int>(std::floor(fz)));
-        if (!chunkmem::shapeOf(feetChunk, feetShape)) { lastTick = now; return; }
+        if (!chunkmem::shapeOf(feetChunk, feetShape)) { tickInput = lookplace::inputsSent(); return; }
         if (!dimensionOf(feetShape, newDim)) {
-            if (!toldHeight) { toldHeight = true; ModuleManager::instance().postNotice("Replay: this dimension's height is not supported; waiting"); }
-            lastTick = now; return;
+            if (!toldHeight) { toldHeight = true; ModuleManager::instance().postNotice(modtext::Text{"tsukuyomi.chat.replay.thisDimensionHeightNotSupported",
+                "Replay: this dimension's height is not supported; waiting"}); }
+            tickInput = lookplace::inputsSent(); return;
+        }
+        std::int32_t dayTime = 0;
+        const bool haveTime = chunkmem::readDayTime(region, dayTime);
+        if (!haveTime) {
+            notice::failOnce("Replay.dayTime", L"Replay: world time is unreadable; no time is recorded and startup is refused",
+                             "Replay: world time could not be read");
+            if (!launched) { stop(false); return; }
         }
         if (!launched) {
             const auto stamp = timestamp(); const auto dir = paths::replaysDir(); auto zip = dir / ("Replay-" + stamp + ".zip");
             std::error_code ec; unsigned suffix = 0;
             while (std::filesystem::exists(zip, ec)) zip = dir / ("Replay-" + stamp + "-" + std::to_string(++suffix) + ".zip");
             const auto uuid = randomUuid();
-            if (!worker.launch(dir / (".recording-" + stamp + "-" + uuidString(uuid)), zip)) {
-                ModuleManager::instance().postNotice("Replay: could not start recording worker"); stop(false); return;
+            int mode = GameModeState::instance().currentMode();
+            if (mode != 6 && (mode < 0 || mode > 2)) {
+                notice::failOnce("Replay.gameModeAsSurvival", std::format(L"Replay: game mode {} has no Java equivalent; recorded as survival", mode),
+                                 "Replay: the game mode was recorded as survival (no Java equivalent)");
+                mode = 0;
             }
-            int mode = GameModeState::instance().currentMode(); mode = mode == 6 ? 3 : (mode >= 0 && mode <= 2 ? mode : 0);
+            mode = mode == 6 ? 3 : mode;
             dim = newDim;
-            ReplayWorker::Start start{dim, uuid, mode, static_cast<std::uint64_t>(chunkmem::readDayTime(region)), playerPosition()};
+            ReplayWorker::Start start{dim, uuid, mode, static_cast<std::uint64_t>(dayTime), position};
             start.world = world.snapshot();
             start.localRuntime = world.localRuntime(); start.localUnique = world.localUnique();
             for (const auto& received : start.world)
@@ -485,7 +519,11 @@ struct ReplayCapture::Impl {
                     for (const auto& row : list->entries)
                         if (row.add && start.localUnique && row.uniqueId == *start.localUnique) start.localName = row.name;
             start.lang = loadLang();
-            worker.post(std::move(start));
+            if (start.lang->empty()) log().warn(L"Replay: no Bedrock language file under {}; chat translations stay as keys", (paths::dataDir().parent_path() / "data" / "resource_packs").wstring());
+            if (!worker.launch(dir / (".recording-" + stamp + "-" + uuidString(uuid)), zip, std::move(start))) {
+                ModuleManager::instance().postNotice(modtext::Text{"tsukuyomi.chat.replay.couldNotStartRecordingWorker",
+                    "Replay: could not start recording worker"}); stop(false); return;
+            }
             launched = true;
         } else if (newDim != dim) {
             worker.post(ReplayWorker::DimensionEvent{newDim}); clearColumns(); blockCache.clear(); biomeCache.clear(); dim = newDim; lastScan = 0;
@@ -494,7 +532,14 @@ struct ReplayCapture::Impl {
         LARGE_INTEGER begin{}, frequency{}; QueryPerformanceCounter(&begin); QueryPerformanceFrequency(&frequency);
         for (auto& [key, col] : columns) {
             (void)key;
-            if (!col.pending || (col.loading && now - col.loadingSince < 3000) || now - col.stableSince < 500) continue;
+            if (!col.pending || now - col.stableSince < 500) continue;
+            if (col.loading) {
+                if (now - col.loadingSince >= 3000 && !col.missingReported) {
+                    col.missingReported = true;
+                    worker.issues()->record("loading chunk omitted", std::to_string(col.ref.cx) + "," + std::to_string(col.ref.cz));
+                }
+                continue;
+            }
             if (!read(col)) col.stableSince = now;
             LARGE_INTEGER end{}; QueryPerformanceCounter(&end);
             if ((end.QuadPart - begin.QuadPart) * 1000 >= frequency.QuadPart * 3) break;
@@ -502,20 +547,20 @@ struct ReplayCapture::Impl {
         drain();
         sampleInventory(now);
         if (!initialDone && initialListed && (initial.empty() || now - initialListedAt >= 15000)) {
-            worker.post(ReplayWorker::Player{playerPosition()}); worker.post(ReplayWorker::InitialDone{}); initialDone = true; lastTick = now;
+            worker.post(ReplayWorker::Player{position}); worker.post(ReplayWorker::InitialDone{}); initialDone = true; tickInput = lookplace::inputsSent();
             const auto read = initialCount - std::min(initialCount, initial.size());
-            ModuleManager::instance().postNotice(initial.empty()
-                ? "Replay: read all " + std::to_string(initialCount) + " chunks; recording"
-                : "Replay: read " + std::to_string(read) + " of " + std::to_string(initialCount)
-                      + " chunks in 15 s; recording (the rest are added as they load)");
+            ModuleManager::instance().postNotice(initial.empty() ? modtext::Text{"tsukuyomi.chat.replay.readAllChunksRecording",
+                "Replay: read all %s chunks; recording",
+                    {std::to_string(initialCount)}} : modtext::Text{"tsukuyomi.chat.replay.readChunksRecordingRestAdded",
+                "Replay: read %s of %s chunks in 15 s; recording (the rest are added as they load)",
+                    {std::to_string(read), std::to_string(initialCount)}});
         }
-        if (now - lastTime >= 1000) { worker.post(ReplayWorker::Time{static_cast<std::uint64_t>(chunkmem::readDayTime(region))}); lastTime = now; }
-        if (GameData::instance().msSinceView() >= 200 || (lastView && now - lastView >= 200)) lastTick = now;
-        lastView = now;
+        if (haveTime && now - lastTime >= 1000) { worker.post(ReplayWorker::Time{static_cast<std::uint64_t>(dayTime)}); lastTime = now; }
         if (!initialDone) return;
-        unsigned sent = 0;
-        while (now - lastTick >= 50 && sent < 20) {
-            flushChanges(); worker.post(ReplayWorker::Player{playerPosition()}); worker.post(ReplayWorker::Tick{}); lastTick += 50; ++sent;
+        const std::uint64_t inputs = lookplace::inputsSent();
+        if (tickInput > inputs || inputs - tickInput > 20) tickInput = inputs == 0 ? 0 : inputs - 1;
+        while (tickInput < inputs) {
+            flushChanges(); worker.post(ReplayWorker::Player{position}); worker.post(ReplayWorker::Tick{}); ++tickInput;
         }
     }
 };
@@ -524,12 +569,12 @@ ReplayCapture::~ReplayCapture() { stop(); wait(); }
 bool ReplayCapture::start()
 {
     auto& i = *impl_; if (i.active || !i.worker.finished()) return false;
-    i.worker.wait(); i.clearColumns(); i.blockCache.clear(); i.biomeCache.clear();
+    i.worker.prepareSession(); i.clearColumns(); i.blockCache.clear(); i.biomeCache.clear();
     i.active = true; i.launched = false; i.toldHeight = false; i.region = nullptr; i.source = nullptr;
     i.generation = blockwrite::worldGeneration(); i.lastRegionAt = GetTickCount64();
-    i.settleUntil = i.lastScan = i.lastTick = i.lastView = i.lastTime = 0;
-    i.slotKeys.fill({}); i.sentSelected = -1; i.inventoryAt = 0;
-    i.askedSubChunks = i.askedColumns = 0; i.askTold = false;
+    i.settleUntil = i.lastScan = i.lastTime = 0; i.tickInput = 0;
+    i.slotKeys.fill({}); i.stackKeys.fill({}); i.sentSelected = -1; i.inventoryAt = 0;
+    i.askedSubChunks = i.askedColumns = 0;
     g_recording.store(true, std::memory_order_release); return true;
 }
 void ReplayCapture::stop(bool save) { if (impl_->active) impl_->stop(save); }
@@ -537,7 +582,8 @@ void ReplayCapture::onPlayerViewUpdate()
 {
     try { impl_->pump(); impl_->view(); }
     catch (const std::exception& e) {
-        ModuleManager::instance().postNotice(std::string("Replay: could not capture: ") + e.what());
+        ModuleManager::instance().postNotice(modtext::Text{"tsukuyomi.chat.replay.couldNotCapture",
+            "Replay: could not capture: %s", {std::string(e.what())}});
         impl_->stop(true);
     }
 }
@@ -548,7 +594,8 @@ void ReplayCapture::poll()
     if ((i.launched && !i.worker.accepting()) || blockwrite::worldGeneration() != i.generation) { i.stop(true); return; }
     const auto& game = GameData::instance();
     const auto sinceSession = game.msSinceClientSession();
-    if (sinceSession != ~0ULL && sinceSession >= 3000 && game.msSinceView() >= 3000 && !blockwrite::renderRegion()) {
+    if (sinceSession != ~0ULL && game.clientSessionLost(GameData::kViewGoneFrames, 3000)
+        && game.viewLost(GameData::kViewGoneFrames, 3000) && !blockwrite::renderRegion()) {
         log().info(L"Replay: left the world (no client session tick for {} ms, no view for {} ms); saving the recording",
                    sinceSession, game.msSinceView());
         i.stop(true);

@@ -1,3 +1,5 @@
+#include <format>
+#include "core/Notice.h"
 #include "modules/Module.h"
 
 #include "game/UiSound.h"
@@ -22,11 +24,13 @@ void Module::setEnabled(bool value)
     }
 
     if (value && !available()) {
-        log().warn(L"{} is not available on this version", name());
+        notice::failOnce(toUtf8(name()) + ".unavailable", std::format(L"{} is unavailable; enabling stopped", name()),
+                         modtext::Text{"tsukuyomi.notice.moduleUnavailable", "%s: unavailable; enabling stopped.", {toUtf8(name())}});
         return;
     }
     if (value && m_writeBlocked) {
-        log().warn(L"{} needs a hook or patch that is turned off in hooks.json", name());
+        notice::failOnce(toUtf8(name()) + ".writeBlocked", std::format(L"{} stopped because a required hook or patch is disabled in hooks.json", name()),
+                         modtext::Text{"tsukuyomi.notice.moduleWriteBlocked", "%s: a required hook or patch is disabled in hooks.json.", {toUtf8(name())}});
         return;
     }
 
@@ -92,8 +96,8 @@ void Module::applyWriteBlock()
 {
     m_writeBlocked = writeBlocked();
     if (m_writeBlocked) {
-        log().warn(L"{} is hidden: a hook or patch it needs is turned off in hooks.json{}", name(),
-                   m_enabled ? L" (its ON setting is kept)" : L"");
+        notice::failOnce(toUtf8(name()) + ".writeBlocked", std::format(L"{} hidden because a required hook or patch is disabled in hooks.json", name()),
+                         modtext::Text{"tsukuyomi.notice.moduleHidden", "%s: hidden because a required hook or patch is disabled in hooks.json.", {toUtf8(name())}});
     }
 }
 
@@ -128,7 +132,28 @@ MenuItem Module::buildMenu()
     return item;
 }
 
-void Module::loadConfig(const nlohmann::json& section)
+void Module::rejectConfig(const char* key) const
+{
+    m_configUnreadable = true;
+    notice::failOnce(toUtf8(name()) + ".config." + key, std::format(L"{}: unreadable configuration field {}; the section will not be overwritten", name(), toUtf16(key)),
+                     modtext::Text{"tsukuyomi.notice.moduleConfigInvalid", "%s: invalid configuration; the section will not be overwritten.", {toUtf8(name())}});
+}
+
+std::vector<int> Module::readConfigKeys(const tsukuyomi::Json& section, const char* key, std::vector<int> fallback) const
+{
+    const auto at = section.find(key);
+    if (at == section.end()) return fallback;
+    std::vector<int> combo;
+    bool valid = at->is_array();
+    if (valid) for (const auto& value : *at) {
+        if (!value.is_number_integer() || value < 0 || value > 255) { valid = false; break; }
+        combo.push_back(value.get<int>());
+    }
+    if (!valid) { rejectConfig(key); combo.clear(); }
+    return combo;
+}
+
+void Module::loadConfig(const tsukuyomi::Json& section)
 {
     if (persistEnabled()) {
         const bool wanted = Config::getBool(section, "enabled", false);
@@ -140,18 +165,10 @@ void Module::loadConfig(const nlohmann::json& section)
     if (m_parent != nullptr) {
         return;
     }
-    std::vector<int> combo;
-    if (const auto it = section.find("keys"); it != section.end() && it->is_array()) {
-        for (const auto& value : *it) {
-            if (value.is_number_integer()) {
-                combo.push_back(value.get<int>());
-            }
-        }
-    }
-    m_toggleKey.set(std::move(combo));
+    m_toggleKey.set(readConfigKeys(section, "keys"));
 }
 
-void Module::saveConfig(nlohmann::json& section) const
+void Module::saveConfig(tsukuyomi::Json& section) const
 {
     if (persistEnabled()) {
         section["enabled"] = m_enabled.load();

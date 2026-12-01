@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/ModText.h"
 #include <mutex>
 #include <string>
 #include <vector>
@@ -25,7 +26,7 @@ public:
     std::vector<MenuItem> buildMenuItems();
 
     void postToggleNotice(const wchar_t* moduleName, bool enabled);
-    void postNotice(std::string text);
+    void postNotice(modtext::Text text, bool prefix = false);
     void pumpToggleNotices();
 
 private:
@@ -34,7 +35,14 @@ private:
     std::vector<Module*> m_modules;
 
     std::mutex m_noticeMutex;
-    std::vector<std::string> m_notices;
+    struct PendingNotice {
+        modtext::Text text;
+        bool prefix;
+        std::string module;
+    };
+    void enqueueNotice(PendingNotice notice);
+    std::vector<PendingNotice> m_notices;
+    std::size_t m_droppedNotices = 0;
 };
 
 }

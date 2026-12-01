@@ -1,4 +1,5 @@
 #include "core/Strings.h"
+#include <cstring>
 
 #include <Windows.h>
 
@@ -87,6 +88,23 @@ bool parseTypedInt(std::wstring_view typed, int& out)
     }
     out = static_cast<int>(value);
     return true;
+}
+
+std::size_t utf8PrefixSize(std::string_view text, std::size_t maxBytes)
+{
+    if (text.size() <= maxBytes) return text.size();
+    while (maxBytes != 0 && (static_cast<unsigned char>(text[maxBytes]) & 0xc0) == 0x80) {
+        --maxBytes;
+    }
+    return maxBytes;
+}
+
+void copyUtf8(char* dest, std::size_t capacity, std::string_view text)
+{
+    if (capacity == 0) return;
+    const auto length = utf8PrefixSize(text, capacity - 1);
+    if (length != 0) std::memcpy(dest, text.data(), length);
+    dest[length] = '\0';
 }
 
 }

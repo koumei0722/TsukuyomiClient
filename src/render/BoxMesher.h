@@ -88,9 +88,7 @@ bool ribbonCorners(const double p0[3], const double p1[3], const double* forward
 bool ribbonCornersAround(const double p0[3], const double p1[3], double scale, double out[4][3]);
 void ribbonPieces(const Edge& edge, const double eye[3], std::vector<std::int32_t>& out);
 
-void faceCell(const Quad& quad, std::int32_t out[3]);
 double manhattanKey(const std::int32_t low[3], std::int32_t size, const double eye[3]);
-void sortUnitFacesNearFirst(std::vector<Quad>& quads, const double eye[3]);
 
 inline constexpr std::int32_t kRegionSize = 16;
 
@@ -121,6 +119,8 @@ bool nearRegion(const Cell& cell, const std::int32_t origin[3]);
 struct RegionGeometry {
     std::vector<Quad> quads;
     std::vector<Edge> edges;
+    std::vector<Cell> cells;
+    std::uint64_t marginHash = 0;
 };
 inline constexpr std::uint8_t kEdgePriority[kMaxColor + 1] = {0, 4, 1, 2, 3};
 RegionGeometry buildRegion(const std::vector<Cell>& own, const std::vector<Cell>& margin,
@@ -133,7 +133,7 @@ struct RegionEntry {
     std::uint64_t generation = 0;
     std::shared_ptr<const RegionGeometry> geometry;
 };
-struct RegionChange { RegionKey key; std::vector<Cell> cells; };
+struct RegionChange { RegionKey key; std::vector<Cell> cells; bool refreshShape = false; };
 class RegionSet {
 public:
     std::size_t apply(const std::vector<RegionChange>& changes, bool reset, bool xray);

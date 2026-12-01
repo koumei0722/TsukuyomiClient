@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "PlayerInteract.h"
 #include "BotNet.h"
 #include "BotSignatures.h"
@@ -5,9 +6,11 @@
 #include "LocalPlayerIds.h"
 #include "core/Logger.h"
 #include "game/GameData.h"
+#include "input/GameInput.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 #include "memory/Signatures.h"
+#include "modules/FastUseItem.h"
 #include <Windows.h>
 #include <atomic>
 #include <cstring>
@@ -67,8 +70,11 @@ void __fastcall invoke(void* callable)
         if (canLog()) log().warn(L"Bot: right-clicked a player whose runtime id is unreadable; nothing is opened");
         return;
     }
-    { std::lock_guard lock(g_mutex); g_request = Request{actor, *runtime}; }
-    if (canLog()) log().info(L"Bot: right-clicked a player (runtime id {})", *runtime);
+    void* presser = nullptr;
+    memory::copyGuarded(static_cast<const std::byte*>(callable) + 0x10, &presser, sizeof presser);
+    const bool sneaking = FastUseItem::actorSneaking(presser) || input::sneakHeld();
+    { std::lock_guard lock(g_mutex); g_request = Request{actor, *runtime, sneaking}; }
+    if (canLog()) log().info(L"Bot: right-clicked a player (runtime id {}{})", *runtime, sneaking ? L", sneaking" : L"");
 }
 
 bool fillGuarded(std::byte* out, void* self, void* player)
@@ -114,7 +120,7 @@ bool initialize()
     auto* const site = net::site(Site::ActorInteractionSite);
     if (!function || !site) return false;
     if (functionStart(site) != function) {
-        log().warn(L"Bot: the open-container interaction is not inside the actor's interaction check; right-clicking players is unavailable");
+        (notice::failOnce("PlayerInteract.nbD129", L"Bot: the open-container interaction is not inside the actor's interaction check; right-clicking players is unavailable", "Bot: the open-container interaction is not inside the actor's interaction check; right-clicking players is unavailable"), log().warn(L"Bot: the open-container interaction is not inside the actor's interaction check; right-clicking players is unavailable"));
         return false;
     }
     const auto* text = site + 7 + disp32(site + 3);
@@ -125,7 +131,7 @@ bool initialize()
     void* entries[kTableSlots] = {};
     if (!memory::copyGuarded(table, entries, sizeof entries) || !inMainModule(entries[0]) || !inMainModule(entries[1]) || !inMainModule(entries[2])
         || (mark & kTextOwned) || (mark & 0xff00ffffffffffffull) != 0) {
-        log().warn(L"Bot: cannot read the open-container interaction; right-clicking players is unavailable");
+        (notice::failOnce("PlayerInteract.nbD141", L"Bot: cannot read the open-container interaction; right-clicking players is unavailable", "Bot: cannot read the open-container interaction; right-clicking players is unavailable"), log().warn(L"Bot: cannot read the open-container interaction; right-clicking players is unavailable"));
         return false;
     }
     g_table[0] = entries[0]; g_table[1] = entries[1]; g_table[kInvokeSlot] = reinterpret_cast<void*>(&invoke);
@@ -164,9 +170,8 @@ void readLayout()
         }
     }
     g_layoutRead.store(true, std::memory_order_release);
-    log().info(L"Bot: player inventory view: hook {}, category +{:#x}, inventory +{:#x}, items +{:#x} stride {:#x}, equipment stride {:#x} armor +{:#x}",
-        g_hooked ? L"ready" : L"missing", g_categoryField, g_inventoryField, g_itemsOffset, g_stackStride, g_equipStride, g_armorField);
-    if (!g_categoryField) log().warn(L"Bot: the actor category field is unreadable; right-clicking players is unavailable");
+    log().info(L"Bot: player inventory view: hook {}", g_hooked ? L"ready" : L"missing");
+    if (!g_categoryField) (notice::failOnce("PlayerInteract.nbD184", L"Bot: the actor category field is unreadable; right-clicking players is unavailable", "Bot: the actor category field is unreadable; right-clicking players is unavailable"), log().warn(L"Bot: the actor category field is unreadable; right-clicking players is unavailable"));
 }
 bool available() { return g_hooked && g_layoutRead.load(std::memory_order_acquire) && g_categoryField != 0; }
 bool layoutReady() { return g_layoutRead.load(std::memory_order_acquire) && g_inventoryField != 0 && g_stackStride != 0; }
@@ -184,52 +189,62 @@ bool stillValid(const Request& request)
 {
     return request.actor && isPlayerGuarded(request.actor) && readActorRuntimeId(request.actor) == request.runtimeId;
 }
-std::optional<BotSession::InventorySnapshot> snapshot(void* actor)
+bool visitStacks(void* actor, void (*visitor)(void*, int, const void*), void* context)
 {
-    BotSession::InventorySnapshot out{};
-    out.selected = 0; out.serial = 0;
+    if (!visitor) return false;
     const std::byte* inventory = g_inventoryField && g_stackStride ? pointerAt(actor, g_inventoryField) : nullptr;
     const std::byte* container = inventory ? pointerAt(inventory, kInvContainerOffset) : nullptr;
     if (!container) {
-        if (canLog()) log().warn(L"Bot: cannot read the player's inventory (inventory +{:#x}, stride {:#x})", g_inventoryField, g_stackStride);
-        return std::nullopt;
+        if (canLog()) (notice::failOnce("PlayerInteract.nbD209", L"Bot: the player's inventory could not be read", "Bot: the player's inventory could not be read"), log().warn(L"Bot: cannot read the player's inventory (inventory +{:#x}, stride {:#x})", g_inventoryField, g_stackStride));
+        return false;
     }
-    int filled = 0, unreadable = 0;
+    int unreadable = 0;
     for (std::size_t i = 0; i < kInventorySlots; ++i) {
         const void* stack = stackAt(container + kInvSlotsOffset, i, kInventorySlots);
         if (!stack) { ++unreadable; continue; }
-        out.slots[i] = gamecodec::itemFromStack(stack);
-        if (!out.slots[i].empty()) ++filled;
+        visitor(context, static_cast<int>(i), stack);
     }
-    if (unreadable == static_cast<int>(kInventorySlots)) {
-        if (canLog()) log().warn(L"Bot: the player's inventory items are unreadable");
-        return std::nullopt;
+    if (unreadable != 0) {
+        if (canLog()) (notice::failOnce("PlayerInteract.nbD219", L"Bot: the player's inventory items are unreadable", "Bot: the player's inventory items are unreadable"), log().warn(L"Bot: the player's inventory items are unreadable"));
+        return false;
     }
-    int armor = 0;
-    bool offhand = false;
     alignas(8) std::byte component[kMaxEquipStride] = {};
     if (g_equipStride && g_itemsOffset && GameData::copyComponent(actor, kEquipmentTypeId, g_equipStride, component)) {
         const std::byte* armorContainer = nullptr;
         const std::byte* handContainer = nullptr;
         std::memcpy(&armorContainer, component + g_armorField, sizeof armorContainer);
         std::memcpy(&handContainer, component + kHandField, sizeof handContainer);
+        const auto equipmentUnavailable = [] {
+            notice::failOnce("PlayerInteract.equipment", L"Bot: player equipment is unreadable; inventory display refused", "Player inventory display refused: equipment is unreadable");
+            return false;
+        };
+        if (!memory::plausiblePointer(armorContainer) || !memory::plausiblePointer(handContainer)) return equipmentUnavailable();
         if (memory::plausiblePointer(armorContainer))
             for (std::size_t i = 0; i < kArmorSlots; ++i)
                 if (const void* stack = stackAt(armorContainer + g_itemsOffset, i, kArmorSlots)) {
-                    out.armor[i] = gamecodec::itemFromStack(stack);
-                    if (!out.armor[i].empty()) ++armor;
-                }
+                    visitor(context, 36 + static_cast<int>(i), stack);
+                } else return equipmentUnavailable();
         if (memory::plausiblePointer(handContainer))
             if (const void* stack = stackAt(handContainer + g_itemsOffset, kOffhandSlot, kOffhandSlot + 1)) {
-                out.offhand = gamecodec::itemFromStack(stack);
-                offhand = !out.offhand.empty();
-            }
-    } else if (canLog()) log().warn(L"Bot: cannot read the player's equipment; armor and offhand are shown empty");
-    std::wstring hotbar;
-    for (std::size_t i = 0; i < 9; ++i) hotbar += out.slots[i].empty() ? L'.' : L'#';
-    if (canLog())
-        log().info(L"Bot: player inventory snapshot: {} of 36 slot(s) filled (hotbar {}), {} unreadable, armor {}, offhand {}",
-            filled, hotbar, unreadable, armor, offhand ? L"yes" : L"no");
+                visitor(context, 40, stack);
+            } else return equipmentUnavailable();
+    } else {
+        notice::failOnce("PlayerInteract.equipment", L"Bot: player equipment is unreadable; inventory display refused", "Player inventory display refused: equipment is unreadable");
+        return false;
+    }
+    return true;
+}
+std::optional<BotSession::InventorySnapshot> snapshot(void* actor)
+{
+    BotSession::InventorySnapshot out{};
+    const bool ok = visitStacks(actor, [](void* context, int slot, const void* stack) {
+        auto& snapshot = *static_cast<BotSession::InventorySnapshot*>(context);
+        auto item = gamecodec::itemFromStack(stack);
+        if (slot < 36) snapshot.slots[slot] = std::move(item);
+        else if (slot < 40) snapshot.armor[slot - 36] = std::move(item);
+        else snapshot.offhand = std::move(item);
+    }, &out);
+    if (!ok) return std::nullopt;
     return out;
 }
 

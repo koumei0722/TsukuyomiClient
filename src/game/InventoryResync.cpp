@@ -1,4 +1,6 @@
 #include "game/InventoryResync.h"
+#include <format>
+#include <atomic>
 
 #include <Windows.h>
 
@@ -94,13 +96,15 @@ void InventoryResync::onInventoryContent(int containerId, const void* packet)
     const std::lock_guard<std::mutex> lock(m_arrivedLock);
     if (m_sentAtMs.load(std::memory_order_acquire)!=sentAt) return;
     if (containerId == kOffhandWindow) {
-        m_arrivedOffhandAtMs = now;
+        m_arrivedOffhandMoment = GameData::instance().now();
         m_arrivedOffhandSeen = true;
         m_arrivedOffhand = slots[0];
         return;
     }
     m_arrived = true;
     m_arrivedAtMs = now;
+    m_arrivedMoment = GameData::instance().now();
+    m_arrivedMark = GameData::instance().replyMark();
     m_arrivedSlots = slots;
 }
 
@@ -108,10 +112,13 @@ void InventoryResync::onPlayerViewUpdate()
 {
     checkArrived();
     const unsigned long long sentAt = m_sentAtMs.load(std::memory_order_acquire);
-    if (sentAt != 0 && GetTickCount64() > sentAt + kAnswerWaitMs) {
+    if (sentAt != 0 && GameData::instance().replyOverdue({m_sentAlive.load(std::memory_order_acquire), sentAt}, kAnswerWaitMs)) {
         m_sentAtMs.store(0, std::memory_order_release);
         if (m_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
-            log().warn(L"InventoryResync: the server did not resend the inventory within {} ms", kAnswerWaitMs);
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("InventoryResync.theServerDidNotResendTheInventoryWithinMs", std::format(L"InventoryResync: the server did not resend the inventory within {} ms", kAnswerWaitMs), "Inventory resync: the server did not resend the inventory in time");
+            }
         }
     }
     if (m_wanted.exchange(false, std::memory_order_acq_rel)) send();
@@ -122,12 +129,23 @@ void InventoryResync::send()
     const int by = m_wantedBy.exchange(0, std::memory_order_relaxed);
     if (!stale() || m_sentAtMs.load(std::memory_order_acquire) != 0) return;
     HandRestock::ClientInventory inventory;
+    static std::atomic<int> unreachableRun{0};
+    constexpr int kUnreachableRun = 600;
     if (!HandRestock::instance().clientInventory(inventory)) {
+        if (unreachableRun.fetch_add(1, std::memory_order_relaxed) + 1 < kUnreachableRun) {
+            int expected = 0;
+            m_wantedBy.compare_exchange_strong(expected, by, std::memory_order_relaxed);
+            m_wanted.store(true, std::memory_order_release);
+            return;
+        }
+        unreachableRun.store(0, std::memory_order_relaxed);
         if (m_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
-            log().warn(L"InventoryResync: could not reach the local player, the resend is skipped");
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("InventoryResync.couldNotReachTheLocalPlayerTheResendIs", L"InventoryResync: could not reach the local player, the resend is skipped", "InventoryResync: could not reach the local player, the resend is skipped");
         }
         return;
     }
+    unreachableRun.store(0, std::memory_order_relaxed);
     for (int slot = 0; slot < kSlotCount; ++slot) {
         Entry one;
         const bool read = readClient(inventory.slots + kStackSize * slot, one);
@@ -144,11 +162,15 @@ void InventoryResync::send()
         m_arrivedOffhandSeen = false;
     }
     m_sentSerial = m_staleSerial.load(std::memory_order_acquire);
+    m_sentAlive.store(GameData::instance().serverAliveMs(), std::memory_order_release);
     m_sentAtMs.store(GetTickCount64(), std::memory_order_release);
     if (!LegacyTransaction::instance().requestResync(inventory.player)) {
         m_sentAtMs.store(0,std::memory_order_release);
         if (m_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
-            log().warn(L"InventoryResync: could not ask the server to resend the inventory");
+            {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) notice::failOnce("InventoryResync.couldNotAskTheServerToResendTheInventory", L"InventoryResync: could not ask the server to resend the inventory", "InventoryResync: could not ask the server to resend the inventory");
+            }
         }
         return;
     }
@@ -194,7 +216,7 @@ bool InventoryResync::lineUp(std::byte* stack, const Entry& arrived, const inven
 void InventoryResync::checkArrived()
 {
     const auto waiting=m_sentAtMs.load(std::memory_order_acquire);
-    if (waiting==0 || GetTickCount64()>waiting+kAnswerWaitMs) return;
+    if (waiting==0 || GameData::instance().replyOverdue({m_sentAlive.load(std::memory_order_acquire), waiting}, kAnswerWaitMs)) return;
     Window slots{};
     Entry offhand{};
     bool offhandSeen = false;
@@ -202,9 +224,10 @@ void InventoryResync::checkArrived()
     {
         const std::lock_guard<std::mutex> lock(m_arrivedLock);
         if (m_sentAtMs.load(std::memory_order_acquire) == 0 || !m_arrived) return;
-        const unsigned long long now = GetTickCount64();
-        if (now < m_arrivedAtMs + kSettleMs) return;
-        if (m_arrivedOffhandSeen ? now < m_arrivedOffhandAtMs + kSettleMs : now < m_arrivedAtMs + kOffhandGraceMs) return;
+        const GameData& game = GameData::instance();
+        if (!game.elapsed(m_arrivedMoment, kSettleFrames, kSettleMs)) return;
+        if (m_arrivedOffhandSeen ? !game.elapsed(m_arrivedOffhandMoment, kSettleFrames, kSettleMs)
+                                 : !game.replyOverdue(m_arrivedMark, kOffhandGraceMs)) return;
         m_arrived = false;
         slots = m_arrivedSlots;
         offhand = m_arrivedOffhand;
@@ -217,6 +240,7 @@ void InventoryResync::checkArrived()
     const bool movedSince = m_staleSerial.load(std::memory_order_acquire) != m_sentSerial;
     HandRestock::ClientInventory inventory;
     if (movedSince || !HandRestock::instance().clientInventory(inventory)) {
+        if (!movedSince) notice::failOnce("InventoryResync.clientInventory", L"InventoryResync: client inventory unreadable; resend application stopped", "Inventory resync stopped: the client inventory could not be read");
         if (m_logs.fetch_add(1, std::memory_order_relaxed) < kMaxLogs) {
             log().info(L"InventoryResync: the resend arrived {} ms after the request but {}; kept stale",
                        sentAt != 0 ? arrivedAt - sentAt : 0,

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <nlohmann/json.hpp>
+#include "core/Json.h"
 
 #include "game/SchematicCells.h"
 
@@ -33,12 +33,12 @@ struct PlacementFile {
     std::uint64_t selected = 0, nextId = 1;
     std::vector<PlacementSpec> placements;
 };
-nlohmann::json toJson(const PlacementSpec& spec);
-bool fromJson(const nlohmann::json& json, PlacementSpec& spec);
-nlohmann::json toJson(const PlacementFile& file);
-bool fromJson(const nlohmann::json& json, PlacementFile& file);
-bool migrateLegacy(const nlohmann::json& blueprints, PlacementFile& file,
-                   bool& placementsMigrated);
+tsukuyomi::Json toJson(const PlacementSpec& spec);
+bool fromJson(const tsukuyomi::Json& json, PlacementSpec& spec);
+tsukuyomi::Json toJson(const PlacementFile& file);
+bool fromJson(const tsukuyomi::Json& json, PlacementFile& file);
 Box placementBox(const PlacementSpec& spec, int sizeX, int sizeY, int sizeZ);
+bool placementSpan(const PlacementSpec& spec, int sizeX, int sizeY, int sizeZ, int axis, std::int64_t& lo, std::int64_t& hi);
+int stepWithin(int value, int delta, int bottom, int top);
 
 }

@@ -1,3 +1,7 @@
+#include "memory/Scanner.h"
+#include <format>
+#include <atomic>
+#include "core/Notice.h"
 #include "modules/ItemScroller.h"
 
 #include "config/Config.h"
@@ -106,7 +110,7 @@ private:
     bool m_has = false;
 };
 
-std::wstring readSortList(const nlohmann::json& section, const char* key, const std::wstring& current)
+std::wstring readSortList(const tsukuyomi::Json& section, const char* key, const std::wstring& current)
 {
     const auto it = section.find(key);
     if (it == section.end()) {
@@ -117,13 +121,14 @@ std::wstring readSortList(const nlohmann::json& section, const char* key, const 
         raw = toUtf16(it->get<std::string>());
     } else if (it->is_array()) {
         for (const auto& v : *it) {
+            if (!v.is_string()) return {};
             if (v.is_string()) {
                 raw += toUtf16(v.get<std::string>());
                 raw += L',';
             }
         }
     } else {
-        return current;
+        return {};
     }
     std::wstring out;
     for (const std::string& s : splitList(raw)) {
@@ -135,9 +140,9 @@ std::wstring readSortList(const nlohmann::json& section, const char* key, const 
     return out;
 }
 
-nlohmann::json sortListJson(const std::wstring& text)
+tsukuyomi::Json sortListJson(const std::wstring& text)
 {
-    nlohmann::json out = nlohmann::json::array();
+    tsukuyomi::Json out = tsukuyomi::Json::array();
     for (const std::string& s : splitList(text)) {
         out.push_back(s);
     }
@@ -219,11 +224,10 @@ MenuItem ItemScroller::buildMenu()
     std::vector<MenuItem> c;
     c.push_back(enabledItem());
 
-    auto tgl = [&c](const wchar_t* title, bool* value) {
-        c.push_back(menu::toggle(title, [value] { return *value; }, [value] { *value = !*value; }));
+    auto tgl = [&c](const wchar_t* title, std::atomic_bool* value) {
+        c.push_back(menu::toggle(title, [value] { return value->load(); }, [value] { *value = !*value; }));
     };
 
-    tgl(L"villagerTradeUnlockAllTiers", &m_villagerTradeUnlockAllTiers);
     tgl(L"villagerTradeFavoritesOnOpen", &m_villagerTradeFavoritesOnOpen);
     tgl(L"villagerTradeOnOpenThrowResults", &m_villagerTradeOnOpenThrowResults);
     c.push_back(toggleKeyItem());
@@ -234,11 +238,16 @@ MenuItem ItemScroller::buildMenu()
     return item;
 }
 
-void ItemScroller::loadConfig(const nlohmann::json& section)
+void ItemScroller::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
-    auto b = [&section](const char* key, bool& v) { v = Config::getBool(section, key, v); };
-    b("villagerTradeUnlockAllTiers", m_villagerTradeUnlockAllTiers);
+    for (const char* key : {"sortTopPriorityInventory", "sortCategoryOrder"}) {
+        const auto& source = section;
+        if (const auto at = source.find(key); at != source.end()) {
+            if (!at->is_string() && (!at->is_array() || std::any_of(at->begin(), at->end(), [](const auto& v) { return !v.is_string(); }))) rejectConfig(key);
+        }
+    }
+    auto b = [&section](const char* key, std::atomic_bool& v) { v = Config::getBool(section, key, v.load()); };
     b("villagerTradeFavoritesOnOpen", m_villagerTradeFavoritesOnOpen);
     b("villagerTradeOnOpenThrowResults", m_villagerTradeOnOpenThrowResults);
     {
@@ -263,24 +272,19 @@ void ItemScroller::loadConfig(const nlohmann::json& section)
     rebuildLists();
 }
 
-bool ItemScroller::readHotkeys(const nlohmann::json& section, std::array<std::vector<int>, kHotkeyCount>& out,
+bool ItemScroller::readHotkeys(const tsukuyomi::Json& section, std::array<std::vector<int>, kHotkeyCount>& out,
                                std::array<std::string, kHotkeyCount>& text) const
 {
     bool changed = false;
     const auto hk = section.find("hotkeys");
     for (size_t i = 0; i < m_keys.size(); ++i) {
         std::vector<int> combo = m_keys[i].defaults;
-        if (hk != section.end() && hk->is_object()) {
-            if (const auto k = hk->find(toUtf8(m_keys[i].name)); k != hk->end()) {
-                if (k->is_string()) {
-                    std::vector<int> parsed;
-                    if (keys::parseCombo(toUtf16(k->get<std::string>()), parsed)) {
-                        combo = std::move(parsed);
-                    } else {
-                        log().warn(L"ItemScroller: hotkeys.{}: cannot read \"{}\" (using {})", m_keys[i].name,
-                                   toUtf16(k->get<std::string>()), keys::comboName(combo));
-                    }
-                }
+        if (hk != section.end()) {
+            if (!hk->is_object()) { combo.clear(); rejectConfig("hotkeys"); }
+            else if (const auto k = hk->find(toUtf8(m_keys[i].name)); k != hk->end()) {
+                std::vector<int> parsed;
+                if (k->is_string() && keys::parseCombo(toUtf16(k->get<std::string>()), parsed)) combo = std::move(parsed);
+                else { combo.clear(); rejectConfig("hotkeys"); }
             }
         }
         changed = changed || combo != out[i];
@@ -307,14 +311,19 @@ void ItemScroller::watchConfigFile()
     if (ticks == m_cfgStamp) {
         return;
     }
-    nlohmann::json root;
+    tsukuyomi::Json root;
     try {
         std::ifstream in(path, std::ios::binary);
         in >> root;
     } catch (...) {
         if (!m_cfgWarned) {
             m_cfgWarned = true;
-            log().warn(L"ItemScroller: the config file could not be read; hotkeys were not reloaded");
+            do {
+                static std::atomic_bool nbTold{false};
+                if (!nbTold.exchange(true)) {
+                    notice::failOnce("ItemScroller.failure344", L"ItemScroller: the config file could not be read; hotkeys were not reloaded", "ItemScroller: the config file could not be read; hotkeys were not reloaded");
+                }
+            } while (false);
         }
         return;
     }
@@ -327,6 +336,12 @@ void ItemScroller::watchConfigFile()
     const auto sec = root.find("ItemScroller");
     if (sec == root.end() || !sec->is_object()) {
         return;
+    }
+    for (const char* key : {"sortTopPriorityInventory", "sortCategoryOrder"}) {
+        const auto& source = *sec;
+        if (const auto at = source.find(key); at != source.end()) {
+            if (!at->is_string() && (!at->is_array() || std::any_of(at->begin(), at->end(), [](const auto& v) { return !v.is_string(); }))) rejectConfig(key);
+        }
     }
     {
         std::lock_guard<std::mutex> lock(m_keysMutex);
@@ -350,7 +365,9 @@ void ItemScroller::watchConfigFile()
             }
         }
     }
-    if (!readHotkeys(*sec, combos, text)) {
+    const bool hotkeysChanged = readHotkeys(*sec, combos, text);
+    if (configUnreadable()) Config::instance().section("ItemScroller") = *sec;
+    if (!hotkeysChanged) {
         return;
     }
     std::lock_guard<std::mutex> lock(m_keysMutex);
@@ -384,7 +401,7 @@ void ItemScroller::applyPendingKeys()
 
 bool ItemScroller::autoTradeBypassed() const
 {
-    if (input::sneakHeldWithin(input::kSneakHoldGraceMs)) {
+    if (input::sneakHeld()) {
         return true;
     }
     const GameButtons& buttons = GameButtons::instance();
@@ -394,13 +411,12 @@ bool ItemScroller::autoTradeBypassed() const
                                         buttons.buttonLastReleaseMs(m_sneakButton), input::kSneakHoldGraceMs);
 }
 
-void ItemScroller::saveConfig(nlohmann::json& section) const
+void ItemScroller::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
-    section["villagerTradeUnlockAllTiers"] = m_villagerTradeUnlockAllTiers;
-    section["villagerTradeFavoritesOnOpen"] = m_villagerTradeFavoritesOnOpen;
-    section["villagerTradeOnOpenThrowResults"] = m_villagerTradeOnOpenThrowResults;
-    nlohmann::json hk = nlohmann::json::object();
+    section["villagerTradeFavoritesOnOpen"] = m_villagerTradeFavoritesOnOpen.load();
+    section["villagerTradeOnOpenThrowResults"] = m_villagerTradeOnOpenThrowResults.load();
+    tsukuyomi::Json hk = tsukuyomi::Json::object();
     {
         std::lock_guard<std::mutex> lock(m_keysMutex);
         for (size_t i = 0; i < m_keys.size(); ++i) {
@@ -467,19 +483,25 @@ void ItemScroller::onScansReady()
         return items;
     });
     if (!available() && enabled()) {
-        log().warn(L"ItemScroller: the container screen could not be located; the module cannot work");
+        do {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) {
+                notice::failOnce("ItemScroller.failure510", L"ItemScroller: the container screen could not be located; the module cannot work", "ItemScroller: the container screen could not be located; the module cannot work");
+            }
+        } while (false);
     }
 }
 
 void ItemScroller::shutdown()
 {
-    if (hooks::offstackScreenHeld()) {
+    if (m_autoTradeOffstack.load(std::memory_order_acquire)) {
         m_unloadRelease.store(1, std::memory_order_release);
         for (int waited = 0; waited < 1000 && m_unloadRelease.load(std::memory_order_acquire) != 2; ++waited) {
             Sleep(1);
         }
-        if (m_unloadRelease.load(std::memory_order_acquire) != 2 && hooks::offstackScreenHeld()) {
-            hooks::releaseOffstackScreen(L"unloading (the game thread did not come)");
+        if (m_unloadRelease.load(std::memory_order_acquire) != 2) {
+            notice::failOnce("ItemScroller.unload", L"ItemScroller: waiting for the trade screen to close", "Unload is waiting for the trade screen");
+            while (m_unloadRelease.load(std::memory_order_acquire) != 2) Sleep(1);
         }
     }
     cui::setListener(nullptr);
@@ -500,9 +522,7 @@ void ItemScroller::applyDisable()
     if (m_disableRequested.exchange(false, std::memory_order_acq_rel)) {
         stopDrag();
         m_jobs.clear();
-        tradeui::setUnlockTier(-1);
         tradeui::setFavoriteTier({}, {});
-        m_unlockSent = -2;
         m_favTierSet = false;
     }
 }
@@ -521,6 +541,9 @@ int mouseIndex(int vk)
 
 bool ItemScroller::keyHeld(int vk) const
 {
+    if (vk == kRmb) {
+        return m_rightPressId != 0;
+    }
     const int i = mouseIndex(vk);
     int named = i == 0 ? 3 : i == 1 ? 4 : i == 2 ? 5
         : vk == kShift ? 0 : vk == kCtrl ? 1 : vk == kAlt ? 2 : -1;
@@ -754,7 +777,14 @@ void ItemScroller::pushJob(std::function<bool()> step)
         if (step()) {
             return true;
         }
-        return ++*ticks > kMaxJobTicks;
+        if (++*ticks <= kMaxJobTicks) return false;
+        {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) {
+                notice::failOnce("ItemScroller.jobTimeout", L"ItemScroller: the inventory operation stopped because it did not finish within the tick limit.", "ItemScroller: the inventory operation stopped because it did not finish within the tick limit.");
+            }
+        }
+        return true;
     });
     if (!g_runningJobs) {
         runJobs();
@@ -1079,9 +1109,11 @@ void ItemScroller::dropLeaveOne(const Slot& slot)
     if (!cursorEmpty() || countIn(slot) <= 1) {
         return;
     }
-    leftClick(slot);
-    rightClick(slot);
-    dropCursorAll();
+    const int count = countIn(slot);
+    StackRef original(stackOf(slot));
+    if (!original.get() || !leftClick(slot) || !rightClick(slot)) return;
+    if (countIn(slot) == 1 && cui::countOf(cursor()) == count - 1
+        && cui::sameItem(stackOf(slot), original.get()) && cui::sameItem(cursor(), original.get())) dropCursorAll();
 }
 
 int ItemScroller::rowOf(const Slot& s) const
@@ -1250,7 +1282,14 @@ bool ItemScroller::tryMoveItemsByScroll(const Slot& slot, bool scrollingUp)
     if (isEmptySlot(slot)) {
         return false;
     }
-    if (cui::isStorageItem(stackOf(slot)) == 1) {
+    const int storage = cui::isStorageItem(stackOf(slot));
+    if (storage < 0) { do {
+        static std::atomic_bool nbFixedTold{false};
+        if (!nbFixedTold.exchange(true)) {
+            notice::failOnce("ItemScroller.storageItem", L"ItemScroller: this wheel slot was skipped because storage-item classification failed.", "ItemScroller: this wheel slot was skipped because storage-item classification failed.");
+        }
+    } while (false); return false; }
+    if (storage == 1) {
         return false;
     }
 
@@ -1371,14 +1410,16 @@ void ItemScroller::dragOver(const Slot& slot, bool isStart)
         return;
     }
     std::vector<Slot> path;
-    if (!isStart && m_dragLast.valid() && m_dragLast.coll == slot.coll && !(m_dragLast == slot)) {
-        const int x0 = m_dragLast.index % 9, y0 = m_dragLast.index / 9;
-        const int x1 = slot.index % 9, y1 = slot.index / 9;
+    const int gridSize = slot.coll == "crafting_input_items" ? cui::collectionSize(slot.coll.c_str()) : 0;
+    const int width = itemscrollerlogic::dragColumns(slot.coll, gridSize);
+    if (width > 0 && !isStart && m_dragLast.valid() && m_dragLast.coll == slot.coll && !(m_dragLast == slot)) {
+        const int x0 = m_dragLast.index % width, y0 = m_dragLast.index / width;
+        const int x1 = slot.index % width, y1 = slot.index / width;
         const int steps = std::max(std::abs(x1 - x0), std::abs(y1 - y0));
         for (int i = 1; i < steps; ++i) {
             const int x = x0 + (x1 - x0) * i / steps;
             const int y = y0 + (y1 - y0) * i / steps;
-            path.push_back(Slot{slot.coll, y * 9 + x});
+            path.push_back(Slot{slot.coll, y * width + x});
         }
     }
     path.push_back(slot);
@@ -1401,6 +1442,11 @@ void ItemScroller::dragOver(const Slot& slot, bool isStart)
         m_dragged.insert(s);
         m_dragLast = s;
     }
+}
+
+void ItemScroller::onSlotButtonReleased(std::uintptr_t)
+{
+    instance().m_rightPressId = 0;
 }
 
 void ItemScroller::stopDrag()
@@ -1474,6 +1520,9 @@ bool ItemScroller::onSlotButton(std::uint32_t id, int state, const std::string& 
         } else if (id != cui::button::kDropOne && id != cui::button::kDropAll) {
             const DragAction action = matchDrag(mouseVk);
             if (action != DragAction::None && cursorEmpty()) {
+                if (mouseVk == kRmb) {
+                    m_rightPressId = id;
+                }
                 m_drag = action;
                 m_dragMouseVk = mouseVk;
                 m_dragged.clear();
@@ -1494,11 +1543,11 @@ void ItemScroller::onScreenLost()
     applyDisable();
     m_wheelPrimed = false;
     stopDrag();
+    m_rightPressId = 0;
     m_swallowId = 0;
     m_jobs.clear();
     tradeui::setClientScreen(nullptr);
     tradeui::setFavoriteTier({}, {});
-    tradeui::setUnlockTier(-1);
     m_favTier.clear();
     m_favTierSet = false;
     m_autoTradeCtrl = nullptr;
@@ -1507,7 +1556,6 @@ void ItemScroller::onScreenLost()
     m_autoTradePhase = 0;
     m_autoTradeTicks = 0;
     m_autoTradeGains.clear();
-    m_unlockSent = -2;
     m_orderSig.clear();
     m_orderTicks = 0;
     m_recipeViewOpen = false;
@@ -1640,6 +1688,7 @@ void ItemScroller::onScreenTick()
         return;
     }
     if (!enabled() || !input::isGameForeground()) {
+        m_rightPressId = 0;
         resyncWheelSeqs();
         m_recipeViewOpen = false;
         updateRecipeView();
@@ -1800,6 +1849,22 @@ void ItemScroller::sortInventory(const Slot& focused)
     pushJob([this, st]() {
         Sort& s = *st;
         const size_t count = s.region.size();
+        for (const Slot& slot : s.region) {
+            const void* item = stackOf(slot);
+            if (cui::isEmpty(item)) continue;
+            if (cui::isStorageItem(item) < 0 || cui::creativeCategoryOf(item) < 0
+                || !Scanner::instance().found(Target::CompoundTagGet)
+                || !Scanner::instance().found(Target::ItemStorageInfo)) {
+                do {
+                    static std::atomic_bool nbFixedTold{false};
+                    if (!nbFixedTold.exchange(true)) {
+                        notice::failOnce("ItemScroller.sortMetadata", L"ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.", "ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.");
+                    }
+                } while (false);
+                return true;
+            }
+        }
+
         if (s.phase == 0) {
             if (!cursorEmpty()) {
                 for (const Slot& r : s.region) {

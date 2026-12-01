@@ -1,4 +1,6 @@
 #include "game/UiReload.h"
+#include <format>
+#include "core/Notice.h"
 
 #include "core/Logger.h"
 #include "hooks/Detours.h"
@@ -54,8 +56,11 @@ void pump()
     const auto fn = Scanner::instance().addressAs<ReloadFn>(Target::ReloadUiDefinitions);
     if (fn == nullptr || !memory::inGameModule(reinterpret_cast<const void*>(fn))) {
         g_state.store(2, std::memory_order_release);
-        log().warn(L"UiReload: the UI definition reload was not found; the parts added to the inventory screen "
-                   L"appear after F3+T or in the next world");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("UiReload.theUIDefinitionReloadWasNotFoundTheParts", L"UiReload: the UI definition reload was not found; the parts added to the inventory screen "
+                   L"appear after F3+T or in the next world", "Inventory UI additions unavailable: press F3+T or enter another world");
+        }
         return;
     }
     const Result result = reloadRaw(fn, ci);
@@ -66,8 +71,11 @@ void pump()
     if (result == Result::Reloaded) {
         log().info(L"UiReload: reloaded the UI definitions once (injected after the screens were built; same as F3+T)");
     } else {
-        log().warn(L"UiReload: reloading the UI definitions faulted; the parts added to the inventory screen "
-                   L"appear after F3+T or in the next world");
+        {
+            static std::atomic_bool nbTold{false};
+            if (!nbTold.exchange(true)) notice::failOnce("UiReload.reloadingTheUIDefinitionsFaultedThePartsAddedTo", L"UiReload: reloading the UI definitions faulted; the parts added to the inventory screen "
+                   L"appear after F3+T or in the next world", "Inventory UI additions unavailable: press F3+T or enter another world");
+        }
     }
 }
 

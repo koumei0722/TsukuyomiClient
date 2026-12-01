@@ -61,6 +61,9 @@ public:
 
 void setListener(Listener* listener);
 
+using SlotInterceptor = bool (*)(std::uint32_t id, int state, const std::string& coll, int index);
+void setSlotInterceptor(SlotInterceptor interceptor);
+
 void addObserver(Listener* observer);
 void removeObserver(Listener* observer);
 
@@ -82,6 +85,7 @@ void setHudCtorAddress(const void* ctor);
 using HudCreatedFn = void (*)(void* ctrl);
 void onHudConstructed(void* ctrl);
 void addHudObserver(HudCreatedFn fn);
+bool hudBuiltInCurrentWorld();
 void onHudResolving(void* ctrl);
 void armHudCatchUp();
 void setHudGetItemSite(const void* site, const void* getItem);
@@ -91,6 +95,18 @@ void onScreenDestroyed(void* ctrl);
 
 bool hasScreen();
 void* screenController();
+
+class ForeignScreen {
+public:
+    explicit ForeignScreen(void* ctrl);
+    ~ForeignScreen();
+    ForeignScreen(const ForeignScreen&) = delete;
+    ForeignScreen& operator=(const ForeignScreen&) = delete;
+    bool ok() const { return ok_; }
+private:
+    bool active_ = false;
+    bool ok_ = false;
+};
 
 int collectionSize(const std::string& coll);
 
@@ -113,7 +129,7 @@ int creativeCategoryOf(const void* stack);
 
 bool storageFill(const void* stack, int& current, int& capacity);
 int isStorageItem(const void* stack);
-bool nbtContents(const void* stack, int& usedSlots, int& totalItems);
+bool nbtContents(const void* stack, int& usedSlots, int& totalItems, bool* absent = nullptr);
 struct NbtItem {
     int slot = -1;
     std::string name;
@@ -126,8 +142,10 @@ bool nbtItemsOfTag(const void* root, std::vector<NbtItem>& out);
 const void* userDataOf(const void* stack);
 bool tagHashOf(const void* stack, std::uint64_t& out);
 std::string enchantKey(const void* stack);
+bool enchantLevel(const void* stack, int id, int& level);
 int nbtTagCount(const void* stack);
 bool nbtInt(const void* stack, std::string_view key, std::int32_t& out);
+bool beehiveContents(const void* stack, int& honey, int& bees);
 bool itemsListBounds(const void* root, const void*& first, const void*& last);
 
 inline constexpr int kGlintBit = 0x8000;
@@ -152,14 +170,14 @@ using LongTextGetter = void (*)(std::uintptr_t arg, std::string& out);
 bool bindLongText(void* ctrl, const char* name, LongTextGetter fn, std::uintptr_t arg);
 using FloatGetter = float (*)(std::uintptr_t arg);
 bool bindFloat(void* ctrl, const char* name, FloatGetter fn, std::uintptr_t arg);
-inline constexpr int kPersistentSlots = 512;
+inline constexpr int kPersistentSlots = 688;
 bool floatBindingsAvailable();
 volatile std::uint8_t* persistentBool(int slot);
 volatile float* persistentFloat(int slot);
 bool bindPersistentBool(void* ctrl, const char* name, int slot);
 bool bindPersistentFloat(void* ctrl, const char* name, int slot);
 
-inline constexpr int kPersistentTextSlots = 384;
+inline constexpr int kPersistentTextSlots = 458;
 inline constexpr int kPersistentTextBytes = 256;
 inline constexpr int kPersistentTextMax = kPersistentTextBytes - 17;
 bool writePersistentText(int slot, const char* text, std::size_t length);
@@ -167,6 +185,7 @@ bool bindPersistentText(void* ctrl, const char* name, int slot);
 void detachPersistentText();
 bool onButtonPressed(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
 bool onButtonHovered(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
+bool onButtonReleased(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
 void requestRefresh();
 
 using CollIntGetter = int (*)(void* ctrl, const std::string& coll, int index, std::uintptr_t arg);

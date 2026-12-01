@@ -12,8 +12,8 @@ inline constexpr int kAnchorCount = 9;
 inline constexpr int kDefaultAnchor = 8;
 inline constexpr int kDefaultOffsetX = 0;
 inline constexpr int kDefaultOffsetY = 0;
-inline constexpr int kOffsetMin = -400;
-inline constexpr int kOffsetMax = 400;
+inline constexpr int kOffsetMin = -4000;
+inline constexpr int kOffsetMax = 4000;
 inline constexpr int kOffhandSlotWidth = 20;
 inline constexpr int kOffhandWidth = 1 + kOffhandSlotWidth + 1;
 inline constexpr int kOffhandHeight = 22;
@@ -31,7 +31,6 @@ inline constexpr const char* kBindOffhand = "#tk_invhud_offhand";
 
 int clampAnchor(int anchor);
 int clampOffset(int value);
-const wchar_t* anchorLabel(int anchor);
 
 struct Placement {
     bool vMid;

@@ -1,12 +1,17 @@
 #pragma once
 #include "BotNet.h"
 #include "ExtraConnection.h"
+#include "GamePlayer.h"
 #include "BotCommandSyntax.h"
+#include "BotPageModel.h"
 #include "BotSession.h"
 #include "InventoryView.h"
+#include "ItemJob.h"
 #include "SkinPack.h"
 #include "XboxAuth.h"
 #include "game/ChatCommand.h"
+#include "game/ReplyWait.h"
+#include "replay/BotCapture.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -26,27 +31,39 @@ public:
     static BotManager& instance();
     void initialize();
     void shutdown();
-    chatcommand::Reply command(const std::vector<std::string>& args);
-    chatcommand::Reply skin(const std::vector<std::string>& args);
+    chatcommand::TextReply command(const std::vector<std::string>& args);
+    chatcommand::TextReply skin(const std::vector<std::string>& args);
     void onPlayerViewUpdate(bool enabled);
     void onGameUpdate(void* game);
+    page::State guiSnapshot();
+    chatcommand::Reply guiCommand(const std::vector<std::string>& args);
+    chatcommand::Reply guiSkin(const std::vector<std::string>& args);
+    chatcommand::Reply guiAssignSkin(page::AssignKind kind, const std::string& name, const std::string& spec);
+    void guiRefreshSkins();
+    void guiNote(modtext::Text line, bool error);
+    void guiNote(std::string line, bool error);
+    chatcommand::Reply guiSay(const std::string& host, int sub, const std::string& text);
+    void guiPreview(const std::string& spec, const std::string& player);
 private:
     BotManager() = default;
     ~BotManager();
-    enum class Work { Login, Accounts, Logout, JoinExtra, Foreign, Skin, SkinSave, LeaveSession };
+    enum class Work { Login, Accounts, Logout, JoinExtra, Foreign, Skin, SkinSave, LeaveSession, SkinList, SkinPreview };
     struct Job { Work work; std::string name; std::uint64_t generation = 0; std::string address; std::string key = {};
                  std::shared_ptr<const skin::Skin> skin = {}; std::uint64_t hostNetherNetId = 0; };
-    enum class Delivery { Notice, SeatReady, Failed, RelogReady, RelogFailed, PreparedExtra, ForeignReady, ForeignFailed, SkinReady, SkinFailed };
+    enum class Delivery { Notice, SeatReady, Failed, RelogReady, RelogFailed, PreparedExtra, ForeignReady, ForeignFailed, SkinReady, SkinFailed, SkinList, SkinPreview };
     static Delivery failureFor(Work);
     struct Result { Delivery delivery; std::string text, name; std::uint64_t generation = 0;
                     std::string token; std::shared_ptr<crypto::EcKey> key; std::shared_ptr<const skin::Skin> skin = {}; std::string nonce = {};
-                    guest::Login seat = {}; };
+                    guest::Login seat = {}; std::vector<page::Skin> skins = {};
+                    std::string image = {};
+                    modtext::Text message = {}; };
     void worker();
     void run(const Job&);
     struct Extra;
     std::optional<guest::Login> guestLogin(const std::string& name, const Extra* host, std::string& error);
     void prepareSeat(bool relog, const std::string& name, std::uint64_t generation, const Extra* host);
     void post(Result);
+    void postMessage(Delivery delivery, modtext::Text message, std::string name = {}, std::uint64_t generation = 0);
     void enqueue(Job);
     bool pauseUntil(std::chrono::steady_clock::time_point);
     std::mutex workMutex_;
@@ -55,16 +72,33 @@ private:
     std::vector<Result> results_;
     std::thread thread_;
     bool stopping_ = false, loginBusy_ = false;
+    bool guiSkinListPending_ = false;
     std::map<std::string, AuthCache> authCache_;
+    std::map<std::string, std::string> unsavedRefresh_;
     Cooldown httpCooldown_;
     std::chrono::steady_clock::time_point lastNetworkJob_{};
     struct Slot {
         std::string name;
         BotSession session;
+        std::shared_ptr<replay::BotCapture> capture;
         std::uint64_t generation = 0;
         std::uint64_t received = 0;
         std::uint64_t fedSerial = 0, fedAt = 0, askedAt = 0;
         std::uint64_t liquidCheckedAt = 0;
+        gameplayer::Handle gamePlayer;
+        std::optional<std::int32_t> gamePlayerMode;
+        bool gamePlayerModeFailed = false;
+        bool abilitiesNoted = false;
+        std::optional<std::uint8_t> pendingHotbar;
+        bool itemTerrainHeld = false, itemTerrainReady = false, itemTerrainWasReady = false;
+        std::pair<std::int32_t, std::int32_t> itemFedChunk{};
+        std::uint64_t itemFedAt = 0;
+        std::string itemTerrainError;
+        bool itemTerrainShared = false, itemHasWork = false;
+        std::uint64_t itemWantsAt = 0, itemTurnCheckedAt = 0;
+        std::optional<std::string> retryOpen;
+        int retryOpenTries = 0;
+        std::uint64_t retryOpenAt = 0, retryOpenCloses = 0;
     };
     static bool occupied(const Slot& slot) { return slot.session.state() != State::Idle; }
     static bool online(const Slot& slot)
@@ -97,24 +131,32 @@ private:
     void closeLingering(bool all);
     Extra* findExtra(const std::string& name);
     bool isActive(const std::string& name);
-    chatcommand::Reply joinExtra(std::string name);
-    chatcommand::Reply joinExtraSub(std::string name, Extra& host, std::uint8_t sub);
-    chatcommand::Reply joinSub(std::string name, std::uint8_t sub);
-    chatcommand::Reply joinSeat(const std::string& host, std::uint8_t sub);
-    chatcommand::Reply joinAccountCommand(const syntax::Command& command, bool busy);
-    chatcommand::Reply joinGuestCommand(const syntax::Command& command, bool busy);
-    std::optional<chatcommand::Reply> joinBlocked(bool busy);
-    chatcommand::Reply actionCommand(const syntax::Command& command);
-    chatcommand::Reply statusCommand();
-    chatcommand::Reply leaveAllCommand(bool busy);
+    chatcommand::TextReply joinExtra(std::string name);
+    chatcommand::TextReply joinExtraSub(std::string name, Extra& host, std::uint8_t sub);
+    chatcommand::TextReply joinSub(std::string name, std::uint8_t sub);
+    chatcommand::TextReply joinSeat(const std::string& host, std::uint8_t sub);
+    chatcommand::TextReply joinAccountCommand(const syntax::Command& command, bool busy);
+    chatcommand::TextReply joinGuestCommand(const syntax::Command& command, bool busy);
+    std::optional<chatcommand::TextReply> joinBlocked(bool busy);
+    chatcommand::TextReply actionCommand(const syntax::Command& command);
+    chatcommand::TextReply sayCommand(const syntax::Target& target, const std::string& text);
+    Slot* findActingBot(const std::string& name);
+    chatcommand::TextReply statusCommand();
+    chatcommand::TextReply leaveAllCommand(bool busy);
     struct ResolvedTarget {
         std::string name;
-        std::optional<chatcommand::Reply> error;
+        std::optional<chatcommand::TextReply> error;
     };
     ResolvedTarget resolveTarget(const syntax::Target& target);
     const std::string& userGamertag();
-    std::set<std::string> classic_;
-    bool classicFor(const std::string& name) const;
+    std::map<std::string, syntax::JoinMode> joinModes_;
+    syntax::JoinMode joinModeFor(const std::string& name) const;
+    void setJoinMode(const std::string& name, syntax::JoinMode mode);
+    void applyJoinMode(Slot& slot);
+    void pumpCaptures(std::uint64_t now);
+    void reapCaptures();
+    std::vector<std::shared_ptr<replay::BotCapture>> captures_;
+    const char* joinModeLabel(const std::string& name) const;
     std::optional<std::string> seatOccupant(const std::string& host, std::uint8_t sub);
     void leaveExtra(std::size_t index, bool send, bool keepSession = false);
     void leaveExtras(bool send);
@@ -123,6 +165,7 @@ private:
     void servePaths();
     std::vector<std::string> terrainExtra_;
     std::uint64_t terrainUsedAt_ = 0;
+    std::uint64_t itemTerrainSince_ = 0;
     std::set<std::pair<std::int32_t, std::int32_t>> terrainHanded_;
     const void* terrainHandedOwner_ = nullptr;
     std::int32_t terrainHandedDimension_ = -1;
@@ -160,10 +203,10 @@ private:
     };
     ExtraRelog extraRelog_;
     std::uint64_t extraRelogGeneration_ = 0;
-    chatcommand::Reply extraRelogSwitch(const std::string& target);
-    std::optional<chatcommand::Reply> extraRelogBlocked(std::string& key);
+    chatcommand::TextReply extraRelogSwitch(const std::string& target);
+    std::optional<chatcommand::TextReply> extraRelogBlocked(std::string& key, bool returning = false);
     void rememberUserUuid(const Extra* to);
-    chatcommand::Reply combinedSwitch(const std::string& name, Extra& host, std::uint8_t sub);
+    chatcommand::TextReply combinedSwitch(const std::string& name, Extra& host, std::uint8_t sub);
     void startCombined();
     void onForeignPrepared(Result, bool enabled);
     void startExtraRelog();
@@ -183,14 +226,46 @@ private:
     void riderTick(std::uint64_t nowMs);
     struct PendingPossess { std::string name; std::uint64_t since = 0, uuidSince = 0; };
     PendingPossess pendingPossess_;
-    chatcommand::Reply moveThenPossess(const std::string& name);
+    chatcommand::TextReply moveThenPossess(const std::string& name);
     void possessTick(std::uint64_t nowMs);
     void endGameAccount();
-    std::optional<std::pair<std::uint64_t, std::int64_t>> mainIds();
+    std::optional<std::pair<std::uint64_t, std::int64_t>> mainIds() const;
     std::mutex sessionMutex_;
     InventoryView inventoryView_;
-    BotSession* inventorySession();
+    static constexpr std::uint64_t kScreenOpenWaitMs = 3000;
+    replywait::Mark screenAsked_;
+    bool screenPopAsked_ = false;
+    Slot* slotOfPlayer(void* player);
+    void pumpBotScreen();
+    struct EnderOpen { std::string bot; std::vector<std::array<std::int32_t, 3>> chests; std::size_t next = 0; replywait::Mark tried; };
+    std::optional<EnderOpen> enderOpen_;
+    static constexpr std::uint64_t kEnderTryMs = 1500;
+    std::optional<std::string> clickNextEnderChest(Slot& slot);
+    struct ItemTask {
+        std::string bot;
+        ItemJob::Request request;
+        std::uint64_t nextCheck = 0;
+        std::uint64_t seenSerial = ~0ull;
+        std::string lastError;
+        int roundsSeen = 0;
+    };
+    std::vector<ItemTask> itemTasks_;
+    std::size_t itemTaskCursor_ = 0;
+    std::vector<ItemJob> itemJobs_;
+    ItemJob* findItemJob(const std::string& bot);
+    ItemTask* findItemTask(const std::string& bot);
+    bool itemTaskHasWork(Slot& slot, const ItemTask& task);
+    ItemJob::BotWorld itemWorld(const Slot& slot) const;
+    bool terrainFeedable(const Slot& slot) const;
+    void giveWorld(Slot& slot, bool screen);
+    chatcommand::TextReply itemJobCommand(const syntax::Command& c, Slot& slot, const syntax::Origin& origin);
+    void pumpItemJob();
+    void abortItemJob(const std::string& why);
     void pumpInventoryView(std::uint64_t now);
+    void pumpGamePlayers();
+    void pumpGamePlayer(Slot& slot);
+    void tickSession(Slot& slot, std::uint64_t now);
+    bool gameContext_ = false;
     void pumpPlayerView(std::uint64_t now);
     std::array<Slot, net::kSubCount> slots_;
     std::string possessed_;
@@ -202,7 +277,7 @@ private:
     std::atomic<bool> leaveRequested_{false}, leaveDone_{false};
     bool possessing_ = false;
     std::uint8_t possessedSub_ = 1;
-    chatcommand::Reply relogSwitch(const std::string& target);
+    chatcommand::TextReply relogSwitch(const std::string& target);
     void onRelogPrepared(Result, bool enabled);
     void startRelog();
     std::optional<std::pair<possess::Uuid, possess::Uuid>> relogUuids(const std::string& target) const;
@@ -210,6 +285,7 @@ private:
     void relogTick(std::uint64_t nowMs);
     void pump();
     static void pumpFromReceive();
+    const gameplayer::Handle* gameScope(const Slot& slot) const;
     struct Relog {
         enum class Phase { None, Preparing, Rejoining } phase = Phase::None;
         std::string target;
@@ -225,18 +301,37 @@ private:
     };
     Relog relog_;
     std::uint64_t relogGeneration_ = 0;
-    std::vector<std::string> pendingChat_;
-    chatcommand::Reply skinCommand(const std::vector<std::string>& args);
-    chatcommand::Reply stealSkin(const std::vector<std::string>& args);
+    std::vector<modtext::Text> pendingChat_;
+    struct CommandResult { std::string bot; chat::Output output; };
+    std::vector<CommandResult> commandResults_;
+    void collectCommandOutputs(Slot& slot);
+    void flushCommandOutputs();
+    void guiRecord(modtext::Text line, bool error, std::optional<chat::OutputLine> output = {});
+    void guiPrint(const modtext::Text& line);
+    struct GuiMessage {
+        std::uint64_t id;
+        modtext::Text line;
+        bool error;
+        std::optional<chat::OutputLine> output;
+    };
+    std::vector<GuiMessage> guiLog_;
+    std::uint64_t guiLogSerial_ = 0, guiAccountsAt_ = 0;
+    bool guiAccountsRead_ = false;
+    std::vector<std::string> guiAccounts_;
+    std::vector<page::Skin> guiSkins_;
+    page::Preview guiPreview_;
+    std::atomic<std::uint64_t> previewSerial_{0};
+    chatcommand::TextReply skinCommand(const std::vector<std::string>& args);
+    chatcommand::TextReply stealSkin(const std::vector<std::string>& args);
     void saveStolenSkin(const Job&);
-    bool loadSkinSettings(std::string& message);
+    bool loadSkinSettings(modtext::Text& message);
     std::string currentAccount() const;
     std::string resolveSkin(const std::string& key, std::uint8_t sub) const;
     void requestSkin(const std::string& spec);
     void onSkinResult(Result);
     void applySkins(std::uint64_t nowMs);
     skin::SkinConfig skinSettings_;
-    std::string userGamertag_;
+    std::string userGamertag_, userGamertagShown_;
     std::uint64_t userGamertagLogin_ = ~0ull;
     struct SkinBuild { bool ready = false, failed = false; std::shared_ptr<const skin::Skin> skin; std::string label, error; };
     std::map<std::string, SkinBuild> skinBuilds_;

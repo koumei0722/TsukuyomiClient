@@ -1,4 +1,5 @@
 #pragma once
+#include "core/ShutdownGate.h"
 
 #include <atomic>
 #include <chrono>
@@ -18,13 +19,14 @@ public:
     bool available() const override;
 
     MenuItem buildMenu() override;
-    void loadConfig(const nlohmann::json& section) override;
-    void saveConfig(nlohmann::json& section) const override;
+    void loadConfig(const tsukuyomi::Json& section) override;
+    void saveConfig(tsukuyomi::Json& section) const override;
 
     void onScansReady() override;
     void shutdown() override;
 
     bool attackSwitch() const { return m_attackSwitch.load(std::memory_order_relaxed); }
+    bool preferSilkTouch() const { return m_preferSilkTouch.load(std::memory_order_relaxed); }
 
     float onGetDestroySpeed(void* rcx, void* rdx, void* r8, void* r9);
     void onSetSelectedSlot(void* rcx, void* rdx, void* r8, void* r9);
@@ -63,15 +65,11 @@ private:
     static void* playerOfHolder(void* holder);
     bool canTellLive() const;
     bool holderIsLive(void* holder, int* side = nullptr) const;
-    bool speedQueryIsForeign(void* context) const;
+    bool speedQueryIsForeign(void* context);
     std::byte* contextPlayer(void* context, int* side = nullptr) const;
     static bool readServerNetIds(const std::byte* slots, std::int32_t* out);
 
     bool findOwner(void* item, Owner& out);
-
-    void* findTwin(const Owner& owner);
-
-    static bool sameHotbar(const std::byte* a, const std::byte* b);
 
     static bool looksLikeSlotArray(const std::byte* slotZero, bool* faulted = nullptr);
 
@@ -111,6 +109,7 @@ private:
 
     std::atomic<bool> m_restoreWanted{false};
 
+    ShutdownGate m_switchGate;
     std::atomic<int> m_unloadStage{0};
 
     struct Switch {
@@ -145,6 +144,7 @@ private:
         void* player = nullptr;
         int slot = -1;
         unsigned long long atMs = 0;
+        std::uint64_t atInput = 0;
     };
     static constexpr std::size_t kMaxHeld = 8;
     Held m_held[kMaxHeld];
@@ -157,9 +157,13 @@ private:
     static constexpr unsigned long long kAttackRestoreMs = kIdleRestoreMs;
     bool attackedRecently() const;
     static constexpr unsigned long long kHeldTimeoutMs = 500;
+    static constexpr std::uint64_t kHeldTimeoutInputs = 10;
+    static constexpr unsigned long long kHeldCapMs = 3000;
     std::atomic<int> m_attackLogs{0};
     static constexpr bool kDefaultAttackSwitch = true;
     std::atomic<bool> m_attackSwitch{kDefaultAttackSwitch};
+    static constexpr bool kDefaultPreferSilkTouch = false;
+    std::atomic<bool> m_preferSilkTouch{kDefaultPreferSilkTouch};
 };
 
 }

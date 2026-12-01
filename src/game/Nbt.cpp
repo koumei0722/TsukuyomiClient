@@ -72,6 +72,15 @@ public:
         m_at += bytes;
     }
 
+    void raw(std::int32_t count, std::vector<char>& out)
+    {
+        if (!canHold(count, 1)) return;
+        out.assign(m_bytes + m_at, m_bytes + m_at + count);
+        m_at += static_cast<std::size_t>(count);
+    }
+
+    std::size_t at() const { return m_at; }
+
     std::string text()
     {
         const auto length = static_cast<std::uint16_t>(fixed<std::uint16_t>());
@@ -135,18 +144,15 @@ std::size_t leastSizeOf(Tag tag)
     }
 }
 
-void readNumbers(Reader& reader, Value& out, std::size_t itemSize)
+void readLongs(Reader& reader, Value& out)
 {
     const std::int32_t count = reader.fixed<std::int32_t>();
-    if (!reader.canHold(count, itemSize)) {
+    if (!reader.canHold(count, sizeof(std::int64_t))) {
         return;
     }
     out.numbers.reserve(static_cast<std::size_t>(count));
     for (std::int32_t i = 0; i < count && reader.ok(); ++i) {
-        switch (itemSize) {
-        case 1: out.numbers.push_back(reader.fixed<std::int8_t>()); break;
-        default: out.numbers.push_back(reader.fixed<std::int64_t>()); break;
-        }
+        out.numbers.push_back(reader.fixed<std::int64_t>());
     }
 }
 
@@ -171,9 +177,9 @@ ValuePtr readPayload(Reader& reader, Tag tag, int depth)
     case Tag::Float: value->real = reader.fixed<float>(); break;
     case Tag::Double: value->real = reader.fixed<double>(); break;
     case Tag::String: value->text = reader.text(); break;
-    case Tag::ByteArray: readNumbers(reader, *value, 1); break;
+    case Tag::ByteArray: reader.raw(reader.fixed<std::int32_t>(), value->bytes); break;
     case Tag::IntArray: reader.ints(reader.fixed<std::int32_t>(), value->ints); break;
-    case Tag::LongArray: readNumbers(reader, *value, 8); break;
+    case Tag::LongArray: readLongs(reader, *value); break;
 
     case Tag::List: {
         const auto itemTag = static_cast<Tag>(reader.fixed<std::uint8_t>());
@@ -274,6 +280,7 @@ Result read(const char* bytes, std::size_t size, Endian endian)
     if (!result.root) {
         result.why = reader.why() != nullptr ? reader.why() : "malformed";
     }
+    result.consumed = reader.at();
     return result;
 }
 

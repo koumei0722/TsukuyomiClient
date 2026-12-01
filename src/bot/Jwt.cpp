@@ -3,7 +3,7 @@
 
 namespace tsukuyomi::bot::jwt {
 namespace {
-std::optional<nlohmann::json> readPart(std::string_view token, bool payload)
+std::optional<tsukuyomi::Json> readPart(std::string_view token, bool payload)
 {
     const auto first = token.find('.');
     const auto second = first == std::string_view::npos ? first : token.find('.', first + 1);
@@ -11,12 +11,12 @@ std::optional<nlohmann::json> readPart(std::string_view token, bool payload)
         || token.find('.', second + 1) != std::string_view::npos) return std::nullopt;
     const auto bytes = base64::decodeUrl(payload ? token.substr(first + 1, second - first - 1) : token.substr(0, first));
     if (!bytes) return std::nullopt;
-    auto parsed = nlohmann::json::parse(bytes->begin(), bytes->end(), nullptr, false);
+    auto parsed = tsukuyomi::Json::parse(bytes->begin(), bytes->end(), nullptr, false);
     if (!parsed.is_object()) return std::nullopt;
     return parsed;
 }
 }
-std::string signEs384(const crypto::EcKey& key, const nlohmann::json& header, const nlohmann::json& payload)
+std::string signEs384(const crypto::EcKey& key, const tsukuyomi::Json& header, const tsukuyomi::Json& payload)
 {
     try {
         if (key.spkiDer().empty()) return {};
@@ -25,8 +25,8 @@ std::string signEs384(const crypto::EcKey& key, const nlohmann::json& header, co
         const auto signature = key.signDigest(digest);
         if (signature.size() != 96) return {};
         return content + '.' + base64::encodeUrl(signature);
-    } catch (const nlohmann::json::exception&) { return {}; }
+    } catch (const tsukuyomi::Json::exception&) { return {}; }
 }
-std::optional<nlohmann::json> readHeader(std::string_view token) { return readPart(token, false); }
-std::optional<nlohmann::json> readPayload(std::string_view token) { return readPart(token, true); }
+std::optional<tsukuyomi::Json> readHeader(std::string_view token) { return readPart(token, false); }
+std::optional<tsukuyomi::Json> readPayload(std::string_view token) { return readPart(token, true); }
 }

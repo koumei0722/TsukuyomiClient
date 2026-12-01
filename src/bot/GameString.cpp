@@ -57,10 +57,10 @@ void initialize(void* string)
     std::memcpy(static_cast<std::uint8_t*>(string) + 0x18, &capacity, sizeof capacity);
 }
 
-std::optional<std::string> read(const void* string)
+std::optional<std::string> read(const void* string, std::size_t maxLength)
 {
     std::size_t length = 0;
-    if (!memory::copyGuarded(static_cast<const std::uint8_t*>(string) + 0x10, &length, sizeof length) || length > (1u << 20)) return std::nullopt;
+    if (!memory::copyGuarded(static_cast<const std::uint8_t*>(string) + 0x10, &length, sizeof length) || length > maxLength) return std::nullopt;
     std::string out(length, '\0');
     if (!readGuarded(string, out.data(), out.size(), &length)) return std::nullopt;
     out.resize(length);

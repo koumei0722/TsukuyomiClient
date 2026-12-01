@@ -32,6 +32,7 @@ bool initialize();
 bool available();
 Packet create(std::uint16_t id);
 std::optional<std::string> write(const Packet& packet);
+std::optional<std::string> writeObject(std::uint16_t id, void* object);
 bool read(Packet& packet, protocol::Bytes body, std::size_t* consumed = nullptr);
 
 }

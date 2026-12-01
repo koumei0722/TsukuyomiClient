@@ -1,4 +1,5 @@
 #include "game/CustomGuiScale.h"
+#include "core/Notice.h"
 
 #include "config/Config.h"
 #include "config/WriteSwitches.h"
@@ -82,13 +83,22 @@ bool prepareHooks()
     Config::keepOnly(section, {"enabled", "custom", "percent"});
     const bool enabled = Config::ensureBool(section, "enabled", true);
     g_custom.store(Config::ensureBool(section, "custom", false));
+    if (section.contains("percent") && !section["percent"].is_number()) {
+        notice::failOnce("CustomGuiScale.percentType", L"CustomGuiScale: invalid percent type; custom scale disabled without rewriting the value", "Custom GUI scale stopped: percent must be a number");
+        return false;
+    }
     const float saved = Config::getFloat(section, "percent", 100);
+    if (!std::isfinite(saved) || static_cast<double>(saved) < (std::numeric_limits<int>::min)()
+        || static_cast<double>(saved) > (std::numeric_limits<int>::max)()) {
+        notice::failOnce("CustomGuiScale.percentValue", L"CustomGuiScale: invalid percent value; custom scale disabled without rewriting the value", "Custom GUI scale stopped: percent is invalid");
+        return false;
+    }
     const int percent = std::isfinite(saved)
         && static_cast<double>(saved) >= (std::numeric_limits<int>::min)()
         && static_cast<double>(saved) <= (std::numeric_limits<int>::max)()
         ? static_cast<int>(saved) : 100;
     g_percent.store(percent);
-    if (!section.contains("percent") || !section["percent"].is_number() || !std::isfinite(saved))
+    if (!section.contains("percent"))
         section["percent"] = percent;
     if (!enabled || writes::blocked("CustomGuiScale")) return false;
 
@@ -124,7 +134,11 @@ float __fastcall detourCompute(void* self, const float* a2, const float* a3, con
     float base = 0, maximum = 0, minimum = 0;
     if (!readScaleBounds(self, a2, a3, a4, base, maximum, minimum)
         || !std::isfinite(base) || base <= 0 || !std::isfinite(maximum)
-        || !std::isfinite(minimum) || minimum <= 0 || maximum < minimum) return vanilla;
+        || !std::isfinite(minimum) || minimum <= 0 || maximum < minimum) {
+        g_ready.store(false);
+        notice::failOnce("CustomGuiScale.bounds", L"CustomGuiScale: scale bounds unreadable; Custom option disabled", "Custom GUI scale stopped: the scale bounds could not be read");
+        return vanilla;
+    }
     const bool changed = g_base.exchange(base) != base || g_max.load() != maximum || g_min.load() != minimum;
     g_max.store(maximum);
     g_min.store(minimum);

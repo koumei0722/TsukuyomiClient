@@ -1,4 +1,5 @@
 #include "input/Keys.h"
+#include "input/GameButtons.h"
 
 #include <Windows.h>
 
@@ -257,6 +258,7 @@ bool parseCombo(const std::wstring& text, std::vector<int>& out)
             return false;
         }
         if (std::find(combo.begin(), combo.end(), vk) == combo.end()) {
+            if (combo.size() == gamebuttonlogic::kMaxComboKeys) return false;
             combo.push_back(vk);
         }
         if (plus == std::wstring::npos) {

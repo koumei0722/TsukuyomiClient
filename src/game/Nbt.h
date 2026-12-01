@@ -37,6 +37,7 @@ struct Value {
     std::string text;
     std::vector<std::int32_t> ints;
     std::vector<std::int64_t> numbers;
+    std::vector<char> bytes;
     std::vector<ValuePtr> list;
     std::map<std::string, ValuePtr> compound;
 
@@ -48,6 +49,7 @@ struct Value {
 struct Result {
     ValuePtr root;
     const char* why = nullptr;
+    std::size_t consumed = 0;
 };
 
 enum class Endian { Little, Big };

@@ -1,3 +1,4 @@
+#include "core/Notice.h"
 #include "FriendWorld.h"
 #include "BotNet.h"
 #include "BotSignatures.h"
@@ -115,7 +116,7 @@ bool initialize()
     const auto fields = inMainModule(lookup) && memory::copyGuarded(lookup, code, sizeof code)
         ? networklayout::readFriendLookup(code) : std::nullopt;
     if (!add || !fields) {
-        log().warn(L"Bot: cannot read the game's friend world list; switching in a friend's world is unavailable");
+        (notice::failOnce("FriendWorld.nbD130", L"Bot: cannot read the game's friend world list; switching in a friend's world is unavailable", "Bot: cannot read the game's friend world list; switching in a friend's world is unavailable"), log().warn(L"Bot: cannot read the game's friend world list; switching in a friend's world is unavailable"));
         return false;
     }
     g_finderField = static_cast<std::uint32_t>(disp32(add + 3));
@@ -123,9 +124,7 @@ bool initialize()
     g_keyField = fields->key;
     const bool sane = g_iface && g_iface < 0x100 && g_leaveJoinSlot == 0x28 && g_holderGetter && g_holderGetter < 0x2000 && g_holderField < 0x400
         && g_finderField < 0x1000 && g_listField < 0x400 && g_headField < 0x400 && g_keyField < 0x40;
-    log().info(L"Bot: friend world joiner +{:#x} slot {:#x}; list = [[game vt+{:#x}]+{:#x}]+{:#x}+{:#x}, head +{:#x}, key +{:#x}",
-        g_iface, g_leaveJoinSlot, g_holderGetter, g_holderField, g_finderField, g_listField, g_headField, g_keyField);
-    if (!sane) { log().warn(L"Bot: the friend world joiner's fields look wrong; switching in a friend's world is unavailable"); return false; }
+    if (!sane) { (notice::failOnce("FriendWorld.nbD140", L"Bot: the friend world joiner's fields look wrong; switching in a friend's world is unavailable", "Bot: the friend world joiner's fields look wrong; switching in a friend's world is unavailable"), log().warn(L"Bot: the friend world joiner's fields look wrong; switching in a friend's world is unavailable")); return false; }
     g_ready = true;
     return true;
 }

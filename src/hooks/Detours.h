@@ -61,8 +61,6 @@ int callUseItem(void* gameMode, void* itemStack, int extra);
 
 int callUseItemTransaction(void* gameMode, void* itemStack, int extra);
 
-void callNotifyInventoryOpen(void* client);
-
 void* callUiDefLookup(void* self, const void* space, const void* name);
 
 void* uiBagSetFunction();
@@ -77,14 +75,25 @@ bool callClientRefreshScreenSize(void* client);
 bool callOpenHowToPlayScreen();
 
 bool popTopScreen();
+int sceneStackCount();
 
 bool offstackScreenHeld();
+void closeOffstackScreen();
+void serviceOffstackRelease();
 bool tickOffstackScreen();
 void releaseOffstackScreen(const wchar_t* why);
+
+bool botScreenHeld(void* player);
+void releaseBotScreen(void* player, const wchar_t* why);
+void releaseAllBotScreens(const wchar_t* why);
+void forgetBotScreen(void* player);
 
 void* callGameAllocate(size_t size);
 bool callGameFree(void* data);
 
+bool modPlacementAvailable();
+bool streamerModeAvailable();
+bool legacyParticlesAvailable();
 bool translate(void* out, const char* key);
 bool translateWith(void* out, const void* key, const void* params);
 
@@ -96,14 +105,23 @@ enum class InventoryOpenResult {
     Faulted,
 };
 
-InventoryOpenResult callOpenInventoryScreen(void* client);
-
-bool hasNotifyInventoryOpen();
+bool canOpenInventoryScreen();
+InventoryOpenResult openInventoryScreen(void* client, int which);
 
 inline constexpr std::size_t kHitResultBytes = 0x85;
 bool readHitResult(unsigned char out[kHitResultBytes]);
 void* hitResultAddress();
 bool readLiquidHitResult(unsigned char out[kHitResultBytes]);
 bool repickHitResult();
+namespace pickpass {
+struct Hit {
+    bool block = false;
+    std::int32_t pos[3]{};
+    float point[3]{};
+    float start[3]{};
+    float range = 0.0F;
+};
+}
+bool readThroughHit(pickpass::Hit& out);
 
 }

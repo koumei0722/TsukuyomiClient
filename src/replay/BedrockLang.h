@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -15,4 +16,5 @@ private:
     std::optional<std::string> translateAt(std::string_view key, std::span<const std::string> params, unsigned depth) const;
     std::map<std::string, std::string, std::less<>> values_;
 };
+std::shared_ptr<const BedrockLang> loadLang();
 }
