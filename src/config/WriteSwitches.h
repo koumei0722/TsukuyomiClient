@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,7 +31,8 @@ const std::vector<Entry>& table();
 std::string render(const std::vector<std::pair<std::string, bool>>& values);
 
 bool parse(std::string_view text, std::vector<std::pair<std::string, bool>>& hooks,
-           std::vector<std::pair<std::string, bool>>& patches, std::vector<std::string>* invalid = nullptr);
+           std::vector<std::pair<std::string, bool>>& patches, std::vector<std::string>* invalid = nullptr,
+           std::size_t* misplaced = nullptr);
 
 bool blockedBy(std::string_view feature, const std::vector<std::string>& off);
 

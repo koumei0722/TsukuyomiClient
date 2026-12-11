@@ -228,11 +228,6 @@ std::vector<PackInfo> scanPacks(const std::vector<Path>& roots)
     }
     return result;
 }
-bool skinDimensions(std::uint32_t width, std::uint32_t height)
-{
-    return (width == 64 && (height == 32 || height == 64))
-        || (width == 128 && height == 128) || (width == 256 && height == 256);
-}
 Path texturePath(Path path)
 {
     if (regular(path)) return path;
@@ -271,8 +266,10 @@ struct ComApartment {
 };
 bool dimensionsAllowed(std::uint32_t width, std::uint32_t height, bool body, std::string& error)
 {
-    if (body && !skinDimensions(width, height)) error = "Unsupported skin dimensions";
-    else if (!width || !height || std::uint64_t{width} * height > 4 * 1024 * 1024) error = "Image exceeds the supported dimensions";
+    constexpr std::uint32_t kMaxSkinSide = 4096;
+    const auto size = " (" + std::to_string(width) + "x" + std::to_string(height) + ")";
+    if (body && (width < 64 || height < 32 || width > kMaxSkinSide || height > kMaxSkinSide)) error = "Unsupported skin dimensions" + size;
+    else if (!width || !height || std::uint64_t{width} * height > 4 * 1024 * 1024) error = "Image exceeds the supported dimensions" + size;
     else return true;
     return false;
 }
@@ -477,11 +474,7 @@ Loaded load(const std::string& spec, const std::vector<Path>& roots, const std::
             if (!data) return {{}, {}, "cannot read " + full};
             protocol::Reader reader(protocol::bytes(*data));
             auto skin = read(reader);
-            if (!skin || reader.remaining()) {
-                protocol::Reader legacy(protocol::bytes(*data));
-                skin = readLegacy(legacy);
-                if (!skin || legacy.remaining()) return {{}, {}, "invalid " + full};
-            }
+            if (!skin || reader.remaining()) return {{}, {}, "invalid " + full};
             return {std::make_shared<const Skin>(std::move(*skin)), match.label, {}};
         }
         Skin skin;

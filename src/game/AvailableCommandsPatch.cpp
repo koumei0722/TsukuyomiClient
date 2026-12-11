@@ -11,6 +11,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -62,14 +63,18 @@ std::atomic_bool g_serverTkLogged{false};
 std::atomic_bool g_remoteLogged{false};
 void* g_remoteRegistry = nullptr;
 std::uint64_t g_remoteWorld = 0;
-std::array<std::atomic_bool, 9> g_typeMissingLogged{};
-std::array<std::atomic_bool, 9> g_typeFoundLogged{};
+std::array<std::atomic_bool, 10> g_typeMissingLogged{};
+std::array<std::atomic_bool, 10> g_typeFoundLogged{};
 std::array<std::atomic_bool, 2> g_booleanLogged{};
-std::atomic<void*> g_patchedRegistry{nullptr};
-std::atomic<void*> g_lateTriedRegistry{nullptr};
+struct ClientRegistry {
+    std::uint64_t world = 0;
+    void* patched = nullptr;
+    void* tried = nullptr;
+    bool serverTk = false;
+};
+std::mutex g_clientMutex;
+ClientRegistry g_client;
 thread_local bool t_sawServerTk = false;
-std::atomic<void*> g_serverTkRegistry{nullptr};
-std::atomic<std::uint64_t> g_serverTkWorld{0};
 
 template<class T> T readAt(const std::byte* base, std::size_t offset)
 {
@@ -258,7 +263,7 @@ bool makePacket(const void* source, OwnedBytes& owned, std::byte* packet, bool r
         worldedit::addTkCompletion(spec, static_cast<std::uint32_t>(enumCount), blockIndex);
     }
     using chatcommand::ParamType;
-    std::array<std::uint32_t, 9> paramTypes{};
+    std::array<std::uint32_t, 10> paramTypes{};
     static_assert(std::tuple_size_v<decltype(paramTypes)> == std::tuple_size_v<decltype(g_typeFoundLogged)>);
     struct TypeSite { ParamType type; Target target; const char* label; };
     const TypeSite sites[] = {
@@ -268,6 +273,7 @@ bool makePacket(const void* source, OwnedBytes& owned, std::byte* packet, bool r
         {ParamType::Player, Target::PlayerCommandParamSite, "player"},
         {ParamType::Position, Target::PositionCommandParamSite, "position"},
         {ParamType::BlockPosition, Target::BlockPositionCommandParamSite, "block position"},
+        {ParamType::BlockStates, Target::BlockStatesCommandParamSite, "block states"},
         {ParamType::String, Target::StringCommandParamSite, "string"}
     };
     for (const auto& site : sites) {
@@ -390,6 +396,11 @@ bool callOriginal(LoadPacketFn original, void* registry, const void* packet)
 void loadWithTk(LoadPacketFn original, void* registry, const void* packet)
 {
     if (original == nullptr) return;
+    const auto world = DebugScreen::worldEntry();
+    {
+        const std::lock_guard lock(g_clientMutex);
+        g_client = {world};
+    }
     if (g_disablePatch.load()) { callOriginal(original, registry, packet); return; }
     alignas(16) std::array<std::byte, 0x100> copy{};
     OwnedBytes owned;
@@ -410,9 +421,9 @@ void loadWithTk(LoadPacketFn original, void* registry, const void* packet)
         callOriginal(original, registry, packet);
         return;
     }
-    g_patchedRegistry.store(registry);
-    g_serverTkRegistry.store(t_sawServerTk ? registry : nullptr);
-    g_serverTkWorld.store(t_sawServerTk ? DebugScreen::worldEntry() : 0);
+    const std::lock_guard lock(g_clientMutex);
+    if (world == DebugScreen::worldEntry())
+        g_client = {world, registry, nullptr, t_sawServerTk};
 }
 
 namespace {
@@ -563,7 +574,7 @@ bool registerRemoteOverload(const RemoteParts& parts, void* registry, const chat
 
 void addRemoteTk(LoadPacketFn original, void* registry, std::uint64_t world)
 {
-    if (original == nullptr || registry == nullptr || g_disablePatch.load() || registry == g_patchedRegistry.load()) return;
+    if (original == nullptr || registry == nullptr || g_disablePatch.load() || registry == clientRegistry()) return;
     if (g_remoteRegistry == registry && g_remoteWorld == world) return;
     g_remoteRegistry = registry;
     g_remoteWorld = world;
@@ -609,20 +620,27 @@ void addRemoteTk(LoadPacketFn original, void* registry, std::uint64_t world)
 
 void* clientRegistry()
 {
-    return g_patchedRegistry.load();
+    const std::lock_guard lock(g_clientMutex);
+    return !g_disablePatch.load() && g_client.world == DebugScreen::worldEntry() ? g_client.patched : nullptr;
 }
 
 bool serverOffersTk()
 {
-    const void* const registry = g_serverTkRegistry.load();
-    return registry != nullptr && registry == g_patchedRegistry.load()
-        && g_serverTkWorld.load() == DebugScreen::worldEntry();
+    const std::lock_guard lock(g_clientMutex);
+    return !g_disablePatch.load() && g_client.patched != nullptr && g_client.serverTk
+        && g_client.world == DebugScreen::worldEntry();
 }
 
 void ensureTk(LoadPacketFn original, void* registry)
 {
     if (original == nullptr || registry == nullptr || g_disablePatch.load()) return;
-    if (g_patchedRegistry.load() == registry || g_lateTriedRegistry.exchange(registry) == registry) return;
+    const auto world = DebugScreen::worldEntry();
+    {
+        const std::lock_guard lock(g_clientMutex);
+        if (g_client.world != world) g_client = {world};
+        if (g_client.patched == registry || g_client.tried == registry) return;
+        g_client.tried = registry;
+    }
     alignas(16) std::array<std::byte, 0x100> empty{};
     alignas(16) std::array<std::byte, 0x100> copy{};
     OwnedBytes owned;
@@ -638,7 +656,10 @@ void ensureTk(LoadPacketFn original, void* registry)
         notice::failOnce("ChatCommand.lateFault", L"ChatCommand: the late tk packet faulted; tk is off until the next injection", "/tk completion is unavailable");
         return;
     }
-    g_patchedRegistry.store(registry);
+    {
+        const std::lock_guard lock(g_clientMutex);
+        if (world == DebugScreen::worldEntry()) g_client = {world, registry, registry, false};
+    }
     if (!g_lateLogged.exchange(true))
         log().info(L"ChatCommand: the command list had been read before the hook was ready; added tk to it now");
 }

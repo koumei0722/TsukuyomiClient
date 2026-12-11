@@ -211,7 +211,7 @@ bool preciseRefreshRate(const wchar_t* gdiName, double& hz)
         if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) {
             continue;
         }
-        if (gdiName != nullptr && std::wcscmp(source.viewGdiDeviceName, gdiName) != 0) {
+        if (std::wcscmp(source.viewGdiDeviceName, gdiName) != 0) {
             continue;
         }
         const DISPLAYCONFIG_RATIONAL& rate = paths[i].targetInfo.refreshRate;
@@ -242,21 +242,17 @@ bool displayInfo(void* hwnd, Display& out)
     if (result.width <= 0 || result.height <= 0) return false;
     MONITORINFOEXW monitor{};
     monitor.cbSize = sizeof(monitor);
-    const wchar_t* displayName = nullptr;
-    if (hwnd) {
-        const HMONITOR handle = MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTONEAREST);
-        if (!handle || !GetMonitorInfoW(handle, &monitor)) return false;
-        displayName = monitor.szDevice;
-    }
+    const HMONITOR handle = MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTONEAREST);
+    if (!handle || !GetMonitorInfoW(handle, &monitor)) return false;
     {
         std::lock_guard lock(g_refreshMutex);
-        const std::wstring device = displayName != nullptr ? displayName : L"";
+        const std::wstring device = monitor.szDevice;
         const unsigned long long now = GetTickCount64();
         if (device != g_refreshDevice || g_refreshTick == 0 || now - g_refreshTick >= 5000) {
             g_refreshDevice = device;
             g_refreshTick = now;
             double hz = 0.0;
-            g_refreshRate = preciseRefreshRate(displayName, hz) ? hz : 0.0;
+            g_refreshRate = preciseRefreshRate(monitor.szDevice, hz) ? hz : 0.0;
         }
         result.refreshRate = g_refreshRate;
     }

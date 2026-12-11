@@ -115,7 +115,11 @@ bool HookManager::applyQueued()
 
     const hookengine::HookError status = hookengine::applyQueued();
     if (status != hookengine::HookError::Ok) {
-        log().error(L"Failed to enable hooks: {}", hookengine::errorText(status));
+        static unsigned logged = 0;
+        if (logged < 8) {
+            ++logged;
+            log().error(L"Failed to enable hooks: {}", hookengine::errorText(status));
+        }
         notice::failOnce("HookManager.applyQueued", L"Hook engine could not apply hooks", "Hook update failed");
         return false;
     }

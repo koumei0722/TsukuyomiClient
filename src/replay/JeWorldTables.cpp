@@ -1,8 +1,6 @@
 #include "replay/JeWorldTables.h"
 #include <algorithm>
 #include <cstring>
-#include <map>
-#include <mutex>
 
 namespace tsukuyomi::replay::jeworld {
 namespace {
@@ -20,15 +18,6 @@ struct Dictionary {
         return i < N && it != keys.end() && *it == key ? values[i] : -1;
     }
 };
-struct ItemNames {
-    std::mutex mutex;
-    std::map<int, std::string> names;
-    ItemNames() {
-        const Dictionary d(kBedrockItemNames);
-        for (std::size_t i = 0; i < std::size(kBedrockItemIds); ++i) names.emplace(kBedrockItemIds[i], d.keys[i]);
-    }
-};
-ItemNames& items() { static ItemNames table; return table; }
 template<std::size_t N> int pair(const int (&table)[N], int key) {
     std::size_t lo = 0, hi = N / 2;
     while (lo < hi) { const auto mid = (lo + hi) / 2; if (table[mid * 2] < key) lo = mid + 1; else hi = mid; }
@@ -44,14 +33,10 @@ int blockOfState(int state) {
     return static_cast<int>(std::upper_bound(std::begin(kBlockFirstState), std::end(kBlockFirstState), state) - std::begin(kBlockFirstState)) - 1;
 }
 std::string_view bedrockItemName(int id) {
-    auto& t = items(); std::lock_guard lock(t.mutex);
-    thread_local std::string result;
-    const auto it = t.names.find(id); result = it == t.names.end() ? std::string{} : it->second; return result;
-}
-void setBedrockItemNames(std::vector<std::pair<int, std::string>> table) {
-    std::map<int, std::string> replacement;
-    for (auto& [id, name] : table) replacement[id] = std::move(name);
-    auto& t = items(); std::lock_guard lock(t.mutex); t.names = std::move(replacement);
+    static const Dictionary defaults(kBedrockItemNames);
+    const auto it = std::lower_bound(std::begin(kBedrockItemIds), std::end(kBedrockItemIds), id);
+    if (it == std::end(kBedrockItemIds) || *it != id) return {};
+    return defaults.keys[it - std::begin(kBedrockItemIds)];
 }
 int javaItem(std::string_view name, std::uint32_t meta) {
     static const Dictionary d(kItemKeys);

@@ -1,5 +1,3 @@
-#include <chrono>
-#include <condition_variable>
 #include <mutex>
 #include "hooks/Detours.h"
 #include "core/Logger.h"
@@ -52,6 +50,7 @@ CraftFromOutputFn g_craftFromOutput = nullptr;
 ContainerTransferFn g_containerTransfer = nullptr;
 InventoryHoveredSlotFn g_inventoryHoveredSlot = nullptr;
 containerui::SmHandleFn g_containerSm = nullptr;
+containerui::ScreenViewDispatchFn g_screenViewDispatch = nullptr;
 ContainerScreenDtorFn g_containerScreenDtor = nullptr;
 ContainerScreenTickFn g_containerScreenTick = nullptr;
 ContainerScreenCtorFn g_containerScreenCtor = nullptr;
@@ -59,7 +58,6 @@ HudScreenCtorFn g_hudScreenCtor = nullptr;
 ContainerGetItemFn g_containerGetItem = nullptr;
 HudCollResolveFn g_hudCollResolve = nullptr;
 HudCollResolveFn g_hudCollBase = nullptr;
-TradeInvokeFn g_tradeHoverInvoke = nullptr;
 TradeInvokeFn g_tradeSecondaryInvoke = nullptr;
 TradeCurrentTierFn g_tradeCurrentTier = nullptr;
 TradeSelParseFn g_tradeSelParse = nullptr;
@@ -96,19 +94,19 @@ std::uintptr_t __fastcall detourContainerTransfer(void* ctrl, std::uintptr_t dir
     return g_containerTransfer(ctrl, direction, from, to, amount, flagA, flagB);
 }
 
-void __fastcall detourNotifyInventoryOpen(void* client, int which)
+void __fastcall detourNotifyInventoryOpen(void* client)
 {
     ItemStackRequest& requests = ItemStackRequest::instance();
     InventoryResync::instance().onInventoryOpening();
 
     const unsigned sendsBefore = requests.inventoryOpenSends();
     if (g_notifyInventoryOpen != nullptr) {
-        g_notifyInventoryOpen(client, which);
+        g_notifyInventoryOpen(client);
     }
     const bool sent = requests.inventoryOpenSends() != sendsBefore;
 
     if (sent) {
-        FastInventory::instance().onInventoryOpenSent(client, which);
+        FastInventory::instance().onInventoryOpenSent(client, 0);
     }
 }
 
@@ -264,7 +262,7 @@ void resolveCtlBag(void* publish)
     }
     const auto* at = reinterpret_cast<const unsigned char*>(publish) + kCallAt;
     if (!memory::isReadable(at, 5) || at[0] != 0xE8) {
-        (notice::failOnce("Detours.nbD1952", L"Schematica: the backup getter was not found (+0x31 is not E8)", "Schematica: the backup getter was not found (+0x31 is not E8)"), log().warn(L"Schematica: the backup getter was not found (+0x31 is not E8)"));
+        (notice::failOnce("Detours.nbD1952", L"UiProbe: the backup getter was not found (+0x31 is not E8)", "UiProbe: the backup getter was not found (+0x31 is not E8)"), log().warn(L"UiProbe: the backup getter was not found (+0x31 is not E8)"));
         return;
     }
     std::int32_t rel = 0;
@@ -272,7 +270,7 @@ void resolveCtlBag(void* publish)
     const auto target = reinterpret_cast<std::uintptr_t>(at + 5) + static_cast<std::intptr_t>(rel);
     if (!memory::inGameModule(reinterpret_cast<const void*>(target))
         || !memory::isExecutable(reinterpret_cast<const void*>(target), 1)) {
-        (notice::failOnce("Detours.nbD1960", L"Schematica: the backup getter jumps outside the game", "Schematica: the backup getter jumps outside the game"), log().warn(L"Schematica: the backup getter jumps outside the module ({:#x})", target));
+        (notice::failOnce("Detours.nbD1960", L"UiProbe: the backup getter jumps outside the game", "UiProbe: the backup getter jumps outside the game"), log().warn(L"UiProbe: the backup getter jumps outside the module ({:#x})", target));
         return;
     }
     g_uiCtlBag = reinterpret_cast<UiCtlBagFn>(target);
@@ -280,7 +278,7 @@ void resolveCtlBag(void* publish)
     constexpr std::ptrdiff_t kSetAt = 0x58;
     const auto* const setAt = reinterpret_cast<const unsigned char*>(publish) + kSetAt;
     if (!memory::isReadable(setAt, 5) || setAt[0] != 0xE8) {
-        (notice::failOnce("Detours.nbD1969", L"Schematica: the backup setter was not found (+0x58 is not E8)", "Schematica: the backup setter was not found (+0x58 is not E8)"), log().warn(L"Schematica: the backup setter was not found (+0x58 is not E8)"));
+        (notice::failOnce("Detours.nbD1969", L"UiProbe: the backup setter was not found (+0x58 is not E8)", "UiProbe: the backup setter was not found (+0x58 is not E8)"), log().warn(L"UiProbe: the backup setter was not found (+0x58 is not E8)"));
         return;
     }
     std::int32_t setRel = 0;
@@ -289,7 +287,7 @@ void resolveCtlBag(void* publish)
         reinterpret_cast<std::uintptr_t>(setAt + 5) + static_cast<std::intptr_t>(setRel);
     if (!memory::inGameModule(reinterpret_cast<const void*>(setTarget))
         || !memory::isExecutable(reinterpret_cast<const void*>(setTarget), 1)) {
-        (notice::failOnce("Detours.nbD1978", L"Schematica: the backup setter jumps outside the game", "Schematica: the backup setter jumps outside the game"), log().warn(L"Schematica: the backup setter jumps outside the module ({:#x})", setTarget));
+        (notice::failOnce("Detours.nbD1978", L"UiProbe: the backup setter jumps outside the game", "UiProbe: the backup setter jumps outside the game"), log().warn(L"UiProbe: the backup setter jumps outside the module ({:#x})", setTarget));
         return;
     }
     g_uiBagSet = reinterpret_cast<UiBagSetFn>(setTarget);
@@ -324,8 +322,7 @@ struct OffstackScreen {
 };
 OffstackScreen g_offstack;
 std::recursive_mutex g_screenLock;
-std::condition_variable_any g_screenReleased;
-bool g_screenClosing = false;
+std::atomic<bool> g_screenClosing{false};
 std::atomic<bool> g_releaseRequested{false};
 bool g_tickingScreen = false;
 
@@ -477,14 +474,6 @@ std::uint32_t __fastcall detourContainerScreenTick(void* self)
 {
     const std::uint32_t dirty = (g_containerScreenTick != nullptr) ? g_containerScreenTick(self) : 0;
     return dirty | containerui::onScreenTickHook(self);
-}
-
-int __fastcall detourTradeHoverInvoke(void* self, void* const* bag)
-{
-    if (bag != nullptr) {
-        tradeui::onHoverInvoke(*bag);
-    }
-    return (g_tradeHoverInvoke != nullptr) ? g_tradeHoverInvoke(self, bag) : 0;
 }
 
 int __fastcall detourTradeSecondaryInvoke(void* self, void* const* bag)
@@ -655,6 +644,12 @@ int __fastcall detourContainerSm(void* sm, std::uint32_t id, int state, const vo
     return (g_containerSm != nullptr) ? g_containerSm(sm, id, state, coll, index) : 0;
 }
 
+std::uint64_t __fastcall detourScreenViewDispatch(void* view, void* events)
+{
+    const containerui::ViewDispatchScope scope(view);
+    return (g_screenViewDispatch != nullptr) ? g_screenViewDispatch(view, events) : 0;
+}
+
 int __fastcall detourUiEventDispatch(void* self, const void* event, void* r8, void* r9)
 {
     uiprobe::onUiEvent(self, event);
@@ -748,35 +743,25 @@ struct alignas(8) SceneStackRef {
 
 using GetSceneStackFn = SceneStackRef*(__fastcall*)(void* client, SceneStackRef* out);
 using PopScreenFn = void(__fastcall*)(void* stack, int count);
-using CountsReleaseFn = void(__fastcall*)(void* counts);
 
 bool popTopScreenGuarded(void* client)
 {
+    SceneStackRef ref;
+    bool ok = false;
     __try {
         void* const* vt = *static_cast<void* const* const*>(client);
         const auto get = reinterpret_cast<GetSceneStackFn>(vt[g_getSceneStackSlot / 8]);
-        SceneStackRef ref;
         get(client, &ref);
-        bool ok = false;
         if (ref.alive != nullptr && *static_cast<const volatile std::uint8_t*>(ref.alive) != 0 && ref.stack != nullptr) {
             void* const* svt = *static_cast<void* const* const*>(ref.stack);
             reinterpret_cast<PopScreenFn>(svt[g_popScreenSlot / 8])(ref.stack, 1);
             ok = true;
         }
-        if (ref.counts != nullptr) {
-            auto* const c = static_cast<std::uint8_t*>(ref.counts);
-            void* const* cvt = *reinterpret_cast<void* const* const*>(c);
-            if (_InterlockedDecrement(reinterpret_cast<volatile long*>(c + 8)) == 0) {
-                reinterpret_cast<CountsReleaseFn>(cvt[0])(c);
-                if (_InterlockedDecrement(reinterpret_cast<volatile long*>(c + 0xc)) == 0) {
-                    reinterpret_cast<CountsReleaseFn>(cvt[1])(c);
-                }
-            }
-        }
-        return ok;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        ok = false;
     }
+    releaseCountsGuarded(ref.counts);
+    return ok;
 }
 }
 
@@ -797,12 +782,7 @@ bool popTopScreen()
 }
 namespace {
 
-constexpr std::string_view kClientOpenShape =
-    "48 8B 06 48 8B 80 ? ? ? ? 48 8D 55 ? 48 89 F1 FF 15 ? ? ? ? 48 8B 45 ? 48 85 C0 75 ? "
-    "C7 04 25 00 00 00 00 DE C0 AD DE 80 38 00 75 ? C7 04 25 00 00 00 00 DE C0 AD DE "
-    "48 8B 5D ? 48 8B 06 48 8B 80 ? ? ? ? 48 89 F1 FF 15 ? ? ? ? 90 48 8D 55 ? 48 89 C1 41 89 F8 "
-    "E8 ? ? ? ? 90 48 8B 03 48 8B 80 ? ? ? ? 48 8D 55 ? 48 89 D9 45 31 C0 FF 15";
-constexpr std::size_t kNotifyBodyBytes = 0x500;
+constexpr std::size_t kClientOpenBytes = 112;
 
 using CreateInventoryScreenFn = void(__fastcall*)(void* context, void* screenOut, int which);
 using PushScreenFn = void(__fastcall*)(void* stack, void* screen, int flags);
@@ -821,98 +801,98 @@ bool validSlot(std::int32_t slot, std::int32_t limit)
     return slot > 0 && slot < limit && (slot % 8) == 0;
 }
 
-bool resolveInventoryOpener()
+bool initInventoryOpener()
 {
-    if (const int state = g_inventoryOpenerState.load(std::memory_order_acquire); state != 0) {
-        return state > 0;
-    }
-    auto* const notify = Scanner::instance().address(Target::NotifyInventoryOpen);
-    int state = -1;
-    std::size_t hits = 0;
-    if (notify != nullptr && memory::isReadable(notify, kNotifyBodyBytes)) {
-        const ScanHit hit = scanRange(std::span(notify, kNotifyBodyBytes), kClientOpenShape);
-        hits = hit.count;
-        if (hit.count == 1) {
-            const auto* const at = reinterpret_cast<const std::uint8_t*>(hit.address);
-            std::int32_t stack = 0, context = 0, push = 0, rel = 0;
-            std::memcpy(&stack, at + 6, 4);
-            std::memcpy(&context, at + 69, 4);
-            std::memcpy(&push, at + 105, 4);
-            std::memcpy(&rel, at + 94, 4);
-            const auto refAt = static_cast<std::int8_t>(at[13]);
-            const auto stackAt = static_cast<std::int8_t>(at[62]);
-            std::byte* const create = hit.address + 98 + rel;
-            if (validSlot(stack, 0x2000) && validSlot(context, 0x2000) && validSlot(push, 0x400)
-                && stackAt - refAt == static_cast<int>(offsetof(SceneStackRef, stack))
-                && memory::isExecutable(create, 1)) {
-                g_inventoryOpener = {stack, context, push, reinterpret_cast<CreateInventoryScreenFn>(create)};
-                state = 1;
-            }
+    std::byte* const site = Scanner::instance().address(Target::InventoryOpenClientSite);
+    if (site != nullptr && memory::isReadable(site, kClientOpenBytes)) {
+        const auto* const at = reinterpret_cast<const std::uint8_t*>(site);
+        std::int32_t stack = 0, context = 0, push = 0, rel = 0;
+        std::memcpy(&stack, at + 13, 4);
+        std::memcpy(&context, at + 75, 4);
+        std::memcpy(&push, at + 108, 4);
+        std::memcpy(&rel, at + 97, 4);
+        const auto refAt = static_cast<std::int8_t>(at[20]);
+        const auto stackAt = static_cast<std::int8_t>(at[61]);
+        std::byte* const create = site + 101 + rel;
+        if (validSlot(stack, 0x2000) && validSlot(context, 0x2000) && validSlot(push, 0x400)
+            && stackAt - refAt == static_cast<int>(offsetof(SceneStackRef, stack))
+            && memory::isExecutable(create, 1)) {
+            g_inventoryOpener = {stack, context, push, reinterpret_cast<CreateInventoryScreenFn>(create)};
+            return true;
         }
     }
-    if (state < 0) {
-        log().warn(L"Hooks: the client-side inventory branch of notifyInventoryOpen has another shape ({} hit(s)); "
-                   L"FastInventory is unavailable", hits);
-    }
-    g_inventoryOpenerState.store(state, std::memory_order_release);
-    return state > 0;
+    log().warn(L"Hooks: the client-side inventory block has another shape (site found: {}); "
+               L"FastInventory is unavailable", site != nullptr);
+    return false;
+}
+
+bool resolveInventoryOpener()
+{
+    static const bool ready = initInventoryOpener();
+    return ready;
 }
 
 InventoryOpenResult openInventoryScreenGuarded(void* client, int which)
 {
+    SceneStackRef ref;
+    void* screen[2]{};
+    bool transferred = false;
+    InventoryOpenResult result = InventoryOpenResult::NotReady;
     __try {
         void* const* vt = *static_cast<void* const* const*>(client);
-        SceneStackRef ref;
         reinterpret_cast<GetSceneStackFn>(vt[g_inventoryOpener.stackSlot / 8])(client, &ref);
-        InventoryOpenResult result = InventoryOpenResult::NotReady;
         if (ref.alive != nullptr && *static_cast<const volatile std::uint8_t*>(ref.alive) != 0 && ref.stack != nullptr) {
             void* const context = reinterpret_cast<void*(__fastcall*)(void*)>(vt[g_inventoryOpener.contextSlot / 8])(client);
-            void* screen[2]{};
             if (context != nullptr) {
                 g_inventoryOpener.create(context, screen, which);
             }
             if (screen[0] != nullptr) {
                 void* const* svt = *static_cast<void* const* const*>(ref.stack);
-                reinterpret_cast<PushScreenFn>(svt[g_inventoryOpener.pushSlot / 8])(ref.stack, screen, 0);
-                result = InventoryOpenResult::Opened;
-            } else {
-                releaseCountsGuarded(screen[1]);
+                void* const target = svt[g_inventoryOpener.pushSlot / 8];
+                if (memory::isExecutable(target, 1)) {
+                    transferred = true;
+                    reinterpret_cast<PushScreenFn>(target)(ref.stack, screen, 0);
+                    result = InventoryOpenResult::Opened;
+                } else {
+                    result = InventoryOpenResult::Faulted;
+                }
             }
         }
-        releaseCountsGuarded(ref.counts);
-        return result;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return InventoryOpenResult::Faulted;
+        result = InventoryOpenResult::Faulted;
     }
+    if (!transferred) releaseCountsGuarded(screen[1]);
+    releaseCountsGuarded(ref.counts);
+    return result;
 }
 }
 
 bool canOpenInventoryScreen()
 {
-    return resolveInventoryOpener();
+    return inventoryHooksEnabled() && resolveInventoryOpener();
 }
 
 InventoryOpenResult openInventoryScreen(void* client, int which)
 {
-    if (client == nullptr || !resolveInventoryOpener()) {
+    if (client == nullptr || !canOpenInventoryScreen()) {
         return InventoryOpenResult::NotReady;
     }
     return openInventoryScreenGuarded(client, which);
 }
 namespace {
 
-constexpr std::ptrdiff_t kSceneStackBegin = 0x18;
-constexpr std::ptrdiff_t kSceneStackEnd = 0x20;
+constexpr std::ptrdiff_t kSceneStackBegin = 0x20;
+constexpr std::ptrdiff_t kSceneStackEnd = 0x28;
 constexpr std::ptrdiff_t kSceneStackStride = 0x20;
 constexpr std::ptrdiff_t kSceneStackMaxCount = 64;
 
 int sceneStackCountGuarded(void* client)
 {
+    SceneStackRef ref;
+    int count = -1;
     __try {
         void* const* vt = *static_cast<void* const* const*>(client);
-        SceneStackRef ref;
         reinterpret_cast<GetSceneStackFn>(vt[g_getSceneStackSlot / 8])(client, &ref);
-        int count = -1;
         if (ref.alive != nullptr && *static_cast<const volatile std::uint8_t*>(ref.alive) != 0 && ref.stack != nullptr) {
             const auto* const bytes = static_cast<const std::byte*>(ref.stack);
             const std::ptrdiff_t size = *reinterpret_cast<const char* const*>(bytes + kSceneStackEnd)
@@ -921,20 +901,11 @@ int sceneStackCountGuarded(void* client)
                 count = static_cast<int>(size / kSceneStackStride);
             }
         }
-        if (ref.counts != nullptr) {
-            auto* const c = static_cast<std::uint8_t*>(ref.counts);
-            void* const* cvt = *reinterpret_cast<void* const* const*>(c);
-            if (_InterlockedDecrement(reinterpret_cast<volatile long*>(c + 8)) == 0) {
-                reinterpret_cast<CountsReleaseFn>(cvt[0])(c);
-                if (_InterlockedDecrement(reinterpret_cast<volatile long*>(c + 0xc)) == 0) {
-                    reinterpret_cast<CountsReleaseFn>(cvt[1])(c);
-                }
-            }
-        }
-        return count;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return -1;
+        count = -1;
     }
+    releaseCountsGuarded(ref.counts);
+    return count;
 }
 }
 
@@ -977,17 +948,26 @@ void serviceOffstackRelease()
         releaseOffstackScreen(L"owner thread release");
 }
 
-void closeOffstackScreen()
+bool closeOffstackScreen()
 {
-    std::unique_lock lock(g_screenLock);
-    g_screenClosing = true;
-    if (!g_offstack.scene) return;
-    g_releaseRequested = true;
-    if (!g_screenReleased.wait_for(lock, std::chrono::seconds(3), [] { return !g_offstack.scene; })) {
-        log().warn(L"Hooks: the kept trade screen was not released on its thread within 3 s; leaving it to the game");
-        g_offstack = OffstackScreen{};
-        g_releaseRequested = false;
-    }
+    g_screenClosing.store(true, std::memory_order_release);
+    g_releaseRequested.store(true, std::memory_order_release);
+    const auto deadline = GetTickCount64() + 3000;
+    do {
+        {
+            const std::unique_lock lock(g_screenLock, std::try_to_lock);
+            if (lock.owns_lock()) {
+                if (!g_offstack.scene) {
+                    g_releaseRequested.store(false, std::memory_order_release);
+                    return true;
+                }
+            }
+        }
+        Sleep(10);
+    } while (GetTickCount64() < deadline);
+    notice::failOnce("Hooks.offstackUnload", L"The trade screen did not finish releasing within 3 s; the DLL stays loaded",
+                     "Unload stopped while waiting for the trade screen to close");
+    return false;
 }
 
 void releaseOffstackScreen(const wchar_t* why)
@@ -1003,7 +983,6 @@ void releaseOffstackScreen(const wchar_t* why)
     g_offstack = OffstackScreen{};
     ItemScroller::instance().onOffstackTradeReleased();
     releaseCountsGuarded(held.counts);
-    g_screenReleased.notify_all();
     static int said = 0;
     if (said < 8) {
         ++said;

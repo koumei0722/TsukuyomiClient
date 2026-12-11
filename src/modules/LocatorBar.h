@@ -79,10 +79,7 @@ private:
     std::vector<Slot> m_slots;
     std::vector<std::size_t> m_placed;
     bool m_inRender = false;
-    bool m_loggedListGuard = false;
-    bool m_loggedFaceFail = false;
     bool m_loggedDraw = false;
-    bool m_loggedBusy = false;
     std::atomic<bool> m_drawBroken{false};
 
     std::mutex m_peopleMutex;
@@ -94,8 +91,6 @@ private:
     std::filesystem::path m_faceDirectory;
     std::set<std::string> m_writtenFaces;
     std::map<const void*, std::string> m_faceCache;
-    bool m_faceWriteLogged = false;
-    bool m_levelLogged = false;
 };
 
 }

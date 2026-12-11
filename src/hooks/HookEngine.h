@@ -2,7 +2,7 @@
 
 namespace tsukuyomi::hookengine {
 enum class HookError {
-    Ok, NotInitialized, AlreadyCreated, NotCreated, AlreadyEnabled, AlreadyDisabled,
+    Ok, NotInitialized, AlreadyCreated, NotCreated,
     NotExecutable, UnsupportedInstruction, FunctionTooShort, RelocationOutOfRange,
     MemoryAlloc, MemoryProtect, ThreadEnumeration
 };

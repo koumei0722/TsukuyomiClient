@@ -1,9 +1,13 @@
 #include "game/SpectatorView.h"
 
+#include "core/Client.h"
+#include "core/Notice.h"
 #include "core/Logger.h"
 #include "memory/Memory.h"
 #include "memory/Patch.h"
 #include "memory/Scanner.h"
+
+#include <Windows.h>
 
 #include <atomic>
 #include <cstdint>
@@ -26,9 +30,16 @@ bool g_prepared = false;
 bool g_ready = false;
 unsigned g_users = 0;
 Patch g_patch;
+std::atomic<unsigned> g_renderInside{0};
+
+struct RenderCall {
+    RenderCall() { g_renderInside.fetch_add(1, std::memory_order_relaxed); }
+    ~RenderCall() { g_renderInside.fetch_sub(1, std::memory_order_release); }
+};
 
 bool __fastcall renderStatusFlag(const void* ctx, int flag)
 {
+    const RenderCall call;
     const bool real = g_statusFlag(ctx, flag);
     if (flag != kHasCollisionFlag || !real) {
         return real;
@@ -88,7 +99,7 @@ bool acquire(User user, Wants wants)
         return false;
     }
     std::lock_guard guard(g_lock);
-    if (!g_ready) {
+    if (!g_ready || Client::instance().unloadRequested()) {
         return false;
     }
     const unsigned bit = 1u << index;
@@ -110,13 +121,23 @@ void release(User user)
     }
     std::lock_guard guard(g_lock);
     const unsigned bit = 1u << index;
-    if ((g_users & bit) == 0) {
-        return;
-    }
     g_wants[index].store(nullptr, std::memory_order_release);
     g_users &= ~bit;
-    if (g_users == 0) {
-        g_patch.restore();
+    if (g_users != 0) return;
+    if (g_patch.applied() && !g_patch.restore()) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("SpectatorView.restore", L"SpectatorView: the render call could not be restored",
+                         "The DLL stays loaded because the spectator render call could not be restored");
+        return;
+    }
+    if (Client::instance().unloadRequested()) {
+        const auto deadline = GetTickCount64() + 500;
+        while (g_renderInside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(1);
+        if (g_renderInside.load(std::memory_order_acquire) != 0) {
+            Client::instance().markUnsafeToUnload();
+            notice::failOnce("SpectatorView.drain", L"SpectatorView: the render call is still active",
+                             "The DLL stays loaded because the spectator render call is still active");
+        }
     }
 }
 

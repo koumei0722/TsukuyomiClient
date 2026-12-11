@@ -57,10 +57,7 @@ void NoBlockAnimation::onScansReady()
     std::byte* const function = Scanner::instance().address(Target::TickingTextureRender);
     if (function == nullptr) {
         {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("NoBlockAnimation.signature", L"NoBlockAnimation: unavailable because its required signature was not found.", "NoBlockAnimation: unavailable because its required signature was not found.");
-            }
+            notice::failOnce("NoBlockAnimation.signature", L"NoBlockAnimation: unavailable because its required signature was not found.", "NoBlockAnimation: unavailable because its required signature was not found.");
         }
         return;
     }

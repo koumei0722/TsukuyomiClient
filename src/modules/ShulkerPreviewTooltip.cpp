@@ -181,11 +181,13 @@ void ShulkerPreview::resolveTooltip()
     std::byte* const contents = scanner.address(Target::ShulkerContentsText);
     std::byte* const append = scanner.address(Target::ShulkerHoverAppend);
 
-    if (std::byte* at = findInFunction(contents, "48 8D 4D C0 E8 ? ? ? ? 90 48 89 5D C0 C7 45 40 00 00 00 00 C6 45 50 00 48 8D 4D C0 4C 89 FA E8 ? ? ? ?")) {
+    if (std::byte* at = findInFunction(contents, "48 8D 4D C0 E8 ? ? ? ? 90 48 8D 4D C0 4C 89 ? E8 ? ? ? ?")) {
         api.ctor = reinterpret_cast<CtorFn>(callTarget(at + 4));
-        api.load = reinterpret_cast<LoadFn>(callTarget(at + 32));
+        api.load = reinterpret_cast<LoadFn>(callTarget(at + 17));
     }
-    if (std::byte* at = findInFunction(contents, "48 8D 1D ? ? ? ? 0F 57 F6 4C 8D B5 C0 00 00 00")) {
+
+    if (std::byte* at = findInFunction(reinterpret_cast<std::byte*>(api.ctor),
+                                       "48 8D 05 ? ? ? ? 48 89 06 C7 86 80 00 00 00 00 00 00 00 C6 86 90 00 00 00 00")) {
         api.stackVtable = memory::ripTarget(at, 3);
     }
     if (std::byte* at = findInFunction(contents, "48 8B 01 48 8B 80 ? ? ? ? 48 8D 55")) {
@@ -402,7 +404,9 @@ std::uint32_t ShulkerPreview::setForStackLocked(const void* stack)
 int ShulkerPreview::currentSlot(void* ctrl, const std::string& coll, int index, std::uintptr_t)
 {
     ShulkerPreview& self = instance();
-    if (!self.tooltipAvailable()) {
+    if (!self.wantPreview() || !self.tooltipAvailable()) {
+        const std::lock_guard lock(self.m_stacksLock);
+        self.m_currentSet = 0;
         return 0;
     }
     const void* const stack = cui::screenStackOf(ctrl, coll, index);
@@ -456,7 +460,8 @@ namespace {
 std::string displayNameOf(const void* stack)
 {
     std::string name;
-    if (g_api.hoverName == nullptr || stack == nullptr) {
+
+    if (g_api.hoverName == nullptr || stack == nullptr || cui::itemKey(stack) == 0) {
         return name;
     }
     alignas(8) std::byte str[32]{};

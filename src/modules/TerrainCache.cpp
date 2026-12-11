@@ -33,6 +33,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace tsukuyomi {
 namespace {
@@ -62,10 +63,16 @@ public:
         std::lock_guard lock(mutex_);
         if (!thread_.joinable()) { stopping_ = false; thread_ = std::thread([this] { run(); }); }
         token_ = token; dimension_ = dimension;
+        openResult_.reset();
         mapJobs_.clear();
         mapResults_.clear();
         Job job; job.kind = Kind::Open; job.root = std::move(root); job.token = token; job.air = air;
         jobs_.push_back(std::move(job)); wake_.notify_one();
+    }
+    std::optional<bool> takeOpen(std::uint64_t token) {
+        std::lock_guard lock(mutex_);
+        if (token != token_) return std::nullopt;
+        return std::exchange(openResult_, std::nullopt);
     }
     void capture(const Key& key, tc::CapturedColumn column) {
         std::lock_guard lock(mutex_);
@@ -113,12 +120,19 @@ public:
     void mapList(int dimension) {
         std::lock_guard lock(mutex_);
         Job job; job.kind = Kind::MapList; job.key = Key{dimension,0,0}; job.token = token_;
+        listDimension_ = dimension; listToken_ = token_;
+        listStatus_ = TerrainCache::MapListStatus::Pending;
         mapJobs_.push_front(std::move(job)); wake_.notify_one();
     }
-    bool takeList(int dimension, std::vector<std::pair<int, int>>& out) {
+    TerrainCache::MapListStatus takeList(int dimension, std::vector<std::pair<int, int>>& out) {
         std::lock_guard lock(mutex_);
-        if (!listReady_ || listDimension_ != dimension || listToken_ != token_) return false;
-        listReady_ = false; out.swap(list_); list_.clear(); return true;
+        if (listDimension_ != dimension || listToken_ != token_) return TerrainCache::MapListStatus::Failed;
+        const auto status = listStatus_;
+        if (status == TerrainCache::MapListStatus::Ready) {
+            out = std::move(list_);
+            listStatus_ = TerrainCache::MapListStatus::Failed;
+        }
+        return status;
     }
     std::size_t pending() { std::lock_guard lock(mutex_); return jobs_.size(); }
     std::deque<Result> take() {
@@ -160,7 +174,8 @@ private:
     std::deque<Job> mapJobs_;
     std::vector<TerrainCache::MapColumn> mapResults_;
     std::vector<std::pair<int, int>> list_;
-    bool listReady_ = false;
+    TerrainCache::MapListStatus listStatus_ = TerrainCache::MapListStatus::Failed;
+    std::optional<bool> openResult_;
     int listDimension_ = 0;
     std::uint64_t listToken_ = 0;
     tc::TerrainStore store_;
@@ -168,6 +183,16 @@ private:
     std::uint32_t air_ = 0;
     unsigned failures_ = 0;
     void result(Result r) { std::lock_guard lock(mutex_); results_.push_back(std::move(r)); }
+    void completeOpen(std::uint64_t token, bool success) {
+        std::lock_guard lock(mutex_);
+        if (token == token_) openResult_ = success;
+    }
+    void completeList(const Job& job, std::optional<std::vector<std::pair<int, int>>> found) {
+        std::lock_guard lock(mutex_);
+        if (job.token != token_ || job.token != listToken_ || std::get<0>(job.key) != listDimension_) return;
+        if (found) list_ = std::move(*found);
+        listStatus_ = found ? TerrainCache::MapListStatus::Ready : TerrainCache::MapListStatus::Failed;
+    }
     void failure() {
         if (failures_++ < 8) do {
             static std::atomic_bool nbTold{false};
@@ -238,20 +263,27 @@ private:
             }
             try {
                 const auto [dim,x,z] = job.key;
-                if (job.kind == Kind::Open) { flushActors(); actors_.clear(); air_ = job.air; opened.reset(); if (store_.open(job.root)) opened = job.token; else failure(); }
+                if (job.kind == Kind::Open) {
+                    opened.reset();
+                    flushActors();
+                    air_ = job.air;
+                    const bool success = store_.open(job.root);
+                    if (success) opened = job.token;
+                    else failure();
+                    completeOpen(job.token, success);
+                }
                 else if (opened != job.token) {
                     if (job.kind == Kind::Load || job.kind == Kind::Sections) {
                         Result missing{job.token, job.key, false, std::nullopt};
                         missing.split = job.kind == Kind::Sections;
                         result(std::move(missing));
                     }
+                    if (job.kind == Kind::MapList) completeList(job, std::nullopt);
                     continue;
                 }
                 else if (job.kind == Kind::Tap) tapJob(job);
                 else if (job.kind == Kind::MapList) {
-                    auto found = store_.list(dim);
-                    std::lock_guard lock(mutex_);
-                    list_ = std::move(found); listReady_ = true; listDimension_ = dim; listToken_ = job.token;
+                    completeList(job, store_.list(dim));
                 }
                 else if (job.kind == Kind::MapRead) {
                     if (const auto column = store_.load(dim,x,z)) {
@@ -295,6 +327,8 @@ private:
                 }
             } catch (const std::exception&) {
                 failure();
+                if (job.kind == Kind::Open) completeOpen(job.token, false);
+                if (job.kind == Kind::MapList) completeList(job, std::nullopt);
                 if (job.kind == Kind::Load) result({job.token,job.key,false,std::nullopt});
                 if (job.kind == Kind::Sections) { Result out{job.token,job.key,false,std::nullopt}; out.split = true; result(std::move(out)); }
             }
@@ -314,7 +348,8 @@ private:
 struct TerrainCache::State {
     std::mutex mutex;
     Worker worker;
-    bool active = false, stopped = false, checked = false, toldAddress = false, toldFailure = false;
+    bool active = false, opening = false, stopped = false, checked = false, toldFailure = false;
+    Clock nextOpen = 0;
     bool integrated = false;
     std::uint64_t generation = ~std::uint64_t{0}, generationAt = 0, token = 0;
     int dimension = -1, radius = 0;
@@ -369,7 +404,8 @@ struct TerrainCache::State {
             static std::atomic<int> logs{0};
             if (logs.fetch_add(1, std::memory_order_relaxed) < 32) log().info(L"TerrainCache: read {} chunks, handed {} saved chunks to the game, filled {} waiting sub chunks, asked again for {} chunks", captured, handed, filled, recovered);
         }
-        active = false; radius = 0; captured = handed = recovered = filled = 0;
+        active = false; opening = false; nextOpen = 0;
+        radius = 0; captured = handed = recovered = filled = 0;
     }
     const BlockInfo* info(const void* block) {
         if (!block) return nullptr;
@@ -609,7 +645,7 @@ struct TerrainCache::State {
             std::array<std::uint16_t,64> previousBiome; previousBiome.fill(1);
             bool retry = false;
             for (int i = 0; i < sectionCount(dim); ++i) {
-                auto& captured = column.sections[i];
+                auto& section = column.sections[i];
                 const void* biomes[64]{};
                 if (i < shape.subCount) {
                     if (!chunkmem::readBiomes(chunk,i,biomes)) { retry = true; break; }
@@ -622,31 +658,31 @@ struct TerrainCache::State {
                     if (!biomeOk) { retry = true; break; }
                 }
                 column.biomes[i] = previousBiome;
-                if (i >= shape.subCount) { captured.state = tc::SectionState::Air; continue; }
+                if (i >= shape.subCount) { section.state = tc::SectionState::Air; continue; }
                 chunkmem::SubView sub{};
                 if (!chunkmem::viewSub(shape.table + i * chunkmem::kSubChunkBytes,sub)) { retry = true; continue; }
                 if (sub.status >= 2 && sub.status <= 6) continue;
-                captured.state = tc::SectionState::Air; captured.base.fill(airId);
+                section.state = tc::SectionState::Air; section.base.fill(airId);
                 if (!sub.storage[0]) continue;
                 const void* values[4096]{};
-                if (!chunkmem::readStorage(sub.storage[0],values)) { captured.state = tc::SectionState::Keep; retry = true; continue; }
+                if (!chunkmem::readStorage(sub.storage[0],values)) { section.state = tc::SectionState::Keep; retry = true; continue; }
                 bool allAir = true, ok = true;
                 for (int b = 0; b < 4096; ++b) {
                     const auto* block = info(values[b]); if (!block) { ok = false; break; }
-                    captured.base[b] = block->id; allAir = allAir && block->air;
+                    section.base[b] = block->id; allAir = allAir && block->air;
                 }
                 if (ok && sub.storage[1]) {
                     if (!chunkmem::readStorage(sub.storage[1],values)) ok = false;
                     else {
-                        captured.extra.resize(4096); bool extraAir = true;
+                        section.extra.resize(4096); bool extraAir = true;
                         for (int b = 0; b < 4096; ++b) {
                             const auto* block = info(values[b]); if (!block) { ok = false; break; }
-                            captured.extra[b] = block->id; extraAir = extraAir && block->air;
+                            section.extra[b] = block->id; extraAir = extraAir && block->air;
                         }
-                        if (extraAir) captured.extra.clear(); else allAir = false;
+                        if (extraAir) section.extra.clear(); else allAir = false;
                     }
                 }
-                captured.state = !ok ? tc::SectionState::Keep : allAir ? tc::SectionState::Air : tc::SectionState::Blocks;
+                section.state = !ok ? tc::SectionState::Keep : allAir ? tc::SectionState::Air : tc::SectionState::Blocks;
                 retry = retry || !ok;
             }
             if (retry) { tracked.retryAt = now + 1000; continue; }
@@ -764,8 +800,17 @@ void TerrainCache::requestMapColumn(int dimension, int x, int z, int maxY, std::
 }
 std::vector<TerrainCache::MapColumn> TerrainCache::takeMapColumns() { return state_->worker.takeMap(); }
 std::size_t TerrainCache::mapPending() const { return state_->worker.mapPending(); }
-void TerrainCache::requestMapList(int dimension) { state_->worker.mapList(dimension); }
-bool TerrainCache::takeMapList(int dimension, std::vector<std::pair<int, int>>& out) { return state_->worker.takeList(dimension, out); }
+bool TerrainCache::requestMapList(int dimension)
+{
+    std::lock_guard lock(state_->mutex);
+    if (!state_->active || state_->stopped || state_->dimension != dimension) return false;
+    state_->worker.mapList(dimension);
+    return true;
+}
+TerrainCache::MapListStatus TerrainCache::takeMapList(int dimension, std::vector<std::pair<int, int>>& out)
+{
+    return state_->worker.takeList(dimension, out);
+}
 void TerrainCache::shutdown()
 {
     std::lock_guard lock(state_->mutex); state_->stopped = true; bot::net::trackLevelChunks(false); state_->deactivate(); state_->worker.stop(); state_->clear();
@@ -794,7 +839,7 @@ void TerrainCache::onPlayerViewUpdate()
                 }
             } while (false);
         }
-        if (s.active) { s.deactivate(); s.clear(); } return;
+        if (s.active || s.opening) { s.deactivate(); s.clear(); } return;
     }
     auto address = bot::net::serverAddress(); const auto start = bot::net::mainStartGame();
     if (!address && bot::nethernet::available())
@@ -808,11 +853,28 @@ void TerrainCache::onPlayerViewUpdate()
                 notice::failOnce("TerrainCache.worldIdentity", std::format(L"TerrainCache: cache stopped because {} unavailable; rejoin the server to use it.", !address ? L"the server address (host:port or NetherNet ID) is" : !start ? L"the StartGame (world seed) is" : L"the StartGame dimension is"), "TerrainCache: cache stopped because server address or world seed is unavailable; rejoin the server to use it.");
             }
         } while (false); }
-        if (s.active) s.deactivate(); return;
+        if (s.active || s.opening) { s.deactivate(); s.clear(); } return;
     }
     const auto dimension = bot::gamepath::playerDimension(); if (!dimension || *dimension < 0 || *dimension > 2) return;
     void* region = blockwrite::renderRegion(); if (!region || !blockwrite::regionIsAlive(region)) return;
+    if (s.dimension != *dimension) {
+        if (s.active || s.opening) { s.deactivate(); s.clear(); }
+        s.dimension = *dimension;
+        s.nextOpen = 0;
+    }
+    if (s.opening) {
+        const auto opened = s.worker.takeOpen(s.token);
+        if (!opened) return;
+        s.opening = false;
+        if (!*opened) {
+            s.nextOpen = now + 1000;
+            return;
+        }
+        s.active = true;
+        bot::net::setTerrainTap(&TerrainCache::tap);
+    }
     if (!s.active) {
+        if (now < s.nextOpen) return;
         if (!bot::gamecodec::blockNetworkIdAvailable()) {
             if (!s.toldFailure) { s.toldFailure = true; do {
                 static std::atomic_bool nbTold{false};
@@ -845,18 +907,20 @@ void TerrainCache::onPlayerViewUpdate()
             s.checked = true;
         }
     }
-    if (!s.active || s.dimension != *dimension) {
-        bot::net::setTerrainTap(nullptr); s.clear(); s.dimension = *dimension; ++s.token;
+    if (!s.active) {
         auto host = address->host;
         for (auto& c : host) if (static_cast<unsigned char>(c) < 32 || std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos) c = '_';
-        const auto dir = paths::terrainDir(); if (dir.empty()) return;
-        const auto root = dir / "26.60" / std::format("{}_{}_{:016x}",host,address->port,start->seed);
-        if (!s.active) {
-            static std::atomic<int> logs{0};
-            if (logs.fetch_add(1, std::memory_order_relaxed) < 32) log().info(L"TerrainCache: using {}", root.wstring());
+        const auto dir = paths::terrainDir();
+        if (dir.empty()) {
+            s.nextOpen = now + 1000;
+            return;
         }
-        s.worker.open(root,s.token,s.dimension,s.airId);
-        s.active = true; bot::net::setTerrainTap(&TerrainCache::tap);
+        const auto root = dir / std::format("{}_{}_{:016x}", host, address->port, start->seed);
+        static std::atomic<int> logs{0};
+        if (logs.fetch_add(1, std::memory_order_relaxed) < 32) log().info(L"TerrainCache: opening {}", root.wstring());
+        s.worker.open(root, ++s.token, s.dimension, s.airId);
+        s.opening = true;
+        return;
     }
     if (!s.lastRadius || now - s.lastRadius >= 1000) {
         s.lastRadius = now; int radius = bot::net::requestedRadius();

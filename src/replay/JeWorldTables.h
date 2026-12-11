@@ -9,7 +9,6 @@ namespace tsukuyomi::replay::jeworld {
 int blockStateOfHash(std::uint32_t hash);
 int blockOfState(int javaState);
 std::string_view bedrockItemName(int networkId);
-void setBedrockItemNames(std::vector<std::pair<int, std::string>> table);
 int javaItem(std::string_view bedrockName, std::uint32_t meta);
 int javaEntityType(std::string_view bedrockIdentifier);
 const JavaEntityInfo* javaEntityInfo(int javaType);

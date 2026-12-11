@@ -56,7 +56,8 @@ private:
     void handle(const Click& click);
     void stepPending();
     void finishPending(modtext::Text message);
-    bool sendCommands(const std::vector<std::string>& commands);
+    bool sendCommand(const std::string& command);
+    void deleteTemporaryStructure();
 
     mutable std::mutex m_settingsLock;
     std::string m_item = "minecraft:stick";
@@ -76,6 +77,9 @@ private:
     bool m_knownSet = false;
     std::unordered_map<std::string, std::string> m_selected;
     std::optional<Pending> m_pending;
+    std::string m_structureDelete;
+    World m_structureWorld{};
+    std::uint64_t m_cleanupAt = 0;
     std::uint64_t m_session = 0;
     std::uint64_t m_nextStructure = 0;
 };

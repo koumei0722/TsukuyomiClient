@@ -419,7 +419,13 @@ bool resolve()
     if (site != nullptr && memory::isReadable(site, 0x70)) {
         g_airA1 = memory::ripTarget(site, 3); g_airA2 = memory::ripTarget(site, 10);
         air = memory::ripTarget(site, 0x16);
-        std::memcpy(&g_airDefaultBlock, site + 0x6c, sizeof(g_airDefaultBlock));
+        for (std::size_t i = 0x40; i < 0x90 && memory::isReadable(site + i, 8); ++i) {
+            if (site[i] == std::byte{0xF3} && site[i + 1] == std::byte{0x0F} && site[i + 2] == std::byte{0x7E}
+                && site[i + 3] == std::byte{0x80}) {
+                std::memcpy(&g_airDefaultBlock, site + i + 4, sizeof(g_airDefaultBlock));
+                break;
+            }
+        }
     }
     for (const void* fn : {getTess, tessellate, layer, air}) {
         if (fn == nullptr || !memory::inGameModule(fn) || !memory::isExecutable(fn, 1)) {

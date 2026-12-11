@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,7 @@ private:
     static constexpr int kLookHolding = 1;
     static constexpr int kLookReleasing = 2;
     std::atomic<int> m_look{kLookIdle};
+    std::mutex m_lookSnapshotMutex;
     std::atomic<bool> m_lookSnapWanted{false};
     std::atomic<bool> m_lookSnapped{false};
     bool m_lookPerspective = false;
@@ -101,11 +103,11 @@ private:
     LookSnapshot m_lookSnap;
     bool m_lookSnapValid = false;
 
-    static constexpr ptrdiff_t kCameraX = 0x40;
-    static constexpr ptrdiff_t kCameraY = 0x44;
-    static constexpr ptrdiff_t kCameraZ = 0x48;
+    static constexpr ptrdiff_t kCameraX = 0x48;
+    static constexpr ptrdiff_t kCameraY = 0x4c;
+    static constexpr ptrdiff_t kCameraZ = 0x50;
 
-    static constexpr ptrdiff_t kCameraQuat = 0x30;
+    static constexpr ptrdiff_t kCameraQuat = 0x38;
 
     static constexpr ptrdiff_t kWriteX = 0x11;
     static constexpr ptrdiff_t kWriteY = 0x1B;
@@ -210,6 +212,8 @@ private:
     std::atomic<bool> m_scrollSpeed{true};
     int m_wheelLeftButton = -1;
     int m_wheelRightButton = -1;
+    int m_spectatorWheelLeftButton = -1;
+    int m_spectatorWheelRightButton = -1;
     std::uint64_t m_wheelLeftSeen = 0;
     std::uint64_t m_wheelRightSeen = 0;
     void updateWheel();

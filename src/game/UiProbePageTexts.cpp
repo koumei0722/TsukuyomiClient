@@ -75,6 +75,7 @@ std::atomic<int> g_listPages[kScreenCount]{};
 int g_pgRowAct[kMaxPageRows]{};
 
 int g_pgRowArg[kMaxPageRows]{};
+std::size_t g_pgWaypointRow[kMaxPageRows]{};
 
 bool g_pgRowChild[kMaxPageRows]{};
 
@@ -171,16 +172,6 @@ void notePageHit(bool inside, bool duplicate)
     if (inside) g_pageClickHit.store(true);
 }
 
-constexpr size_t kLeftTabCount = 1;
-
-constexpr int kLeftFile = 1;
-
-int g_ptKind[kMaxLeftRows]{};
-
-int g_ptIndex[kMaxLeftRows]{};
-
-size_t g_ptCount = 0;
-
 TreeNode g_ptListHead{};
 
 TreeNode g_ptListNodes[kMaxOwnKeys]{};
@@ -191,21 +182,13 @@ std::uintptr_t g_ptListValue[kListWords]{};
 
 bool g_ptListReady = false;
 
-std::atomic<int> g_pgTab{0};
+alignas(8) unsigned char g_ptSizeRecs[2][16]{};
 
-std::atomic<int> g_ptPressed{-1};
+std::uintptr_t g_ptSizeElems[2][4]{};
 
-char g_ptTexts[kMaxLeftRows][kPageTextBytes]{};
+std::uintptr_t g_ptSizeElemPtrs[2]{};
 
-char g_ptBindNames[kMaxLeftRows][32]{};
-
-alignas(8) unsigned char g_ptSizeRecs[kMaxLeftRows][2][16]{};
-
-std::uintptr_t g_ptSizeElems[kMaxLeftRows][2][4]{};
-
-std::uintptr_t g_ptSizeElemPtrs[kMaxLeftRows][2]{};
-
-std::uintptr_t g_ptSizeVec[kMaxLeftRows][4]{};
+std::uintptr_t g_ptSizeVec[4]{};
 
 UiDeadline g_pgReopenAt;
 
@@ -256,7 +239,6 @@ void sendEscapeToGame()
 
 void cancelPageReopen()
 {
-    g_ptPressed.store(-1);
     g_pgPressed.store(-1);
     g_pgReopenAt.clear();
     g_pgCloseDeadline.clear();
@@ -304,6 +286,7 @@ size_t buildPageTexts()
         g_pgHints[at][0] = 0;
         g_pgRowAct[at] = kActNone;
         g_pgRowArg[at] = 0;
+        g_pgWaypointRow[at] = 0;
         g_pgRowMenuTab[at] = -1;
         g_pgRowMenuIdx[at] = -1;
         g_pgRowPlacement[at] = 0;
@@ -607,8 +590,13 @@ size_t buildPageTexts()
             const auto& row = list[shown];
             beginRow(nullptr);
             addPlain(kRowLabel, row.label, "60%");
-            addPick(row.visible ? wp("shown", "Shown") : wp("hidden", "Hidden"), kActWaypoint, shown < 1000 ? 1000 + static_cast<int>(shown) : -1, row.visible, "20%");
-            addPick("§c" + wp("remove", "Remove"), kActWaypoint, 2000 + static_cast<int>(shown), false, "20%");
+            auto addWaypointAction = [&](std::string_view label, int action, bool selected) {
+                const auto before = rows;
+                addPick(label, action, 0, selected, "20%");
+                if (rows > before) g_pgWaypointRow[before] = shown;
+            };
+            addWaypointAction(row.visible ? wp("shown", "Shown") : wp("hidden", "Hidden"), kActWaypointToggle, row.visible);
+            addWaypointAction("§c" + wp("remove", "Remove"), kActWaypointRemove, false);
             endRow();
         }
         break;
@@ -1069,29 +1057,6 @@ size_t buildPageTexts()
     return rows;
 }
 
-bool pageLeftRowSelected(size_t row)
-{
-    if (row >= g_ptCount) {
-        return false;
-    }
-    if (g_ptKind[row] == kLeftTab) {
-        return g_ptIndex[row] == g_pgTab.load(std::memory_order_relaxed);
-    }
-    return g_ptIndex[row] == selectedIndex(Schematica::instance());
-}
-
-const char* pageLeftLabel(size_t row)
-{
-    if (row >= kMaxLeftRows) return "";
-    if (g_ptKind[row] != kLeftTab) return g_ptTexts[row];
-
-    thread_local char shown[kPageTextBytes]{};
-    const auto tab = static_cast<std::size_t>(g_ptIndex[row]);
-    if (tab >= kMaxPageTabs) return g_ptTexts[row];
-    copyUtf8(shown, sizeof(shown), modtext::text(kPageTabTexts[tab].key, g_ptTexts[row]));
-    return shown;
-}
-
 const char* pageTabLabel(std::size_t row)
 {
     if (row >= kMaxPageRows) return "";
@@ -1099,20 +1064,6 @@ const char* pageTabLabel(std::size_t row)
     thread_local char shown[kPageTextBytes]{};
     copyUtf8(shown, sizeof(shown), modtext::text(g_pgTabTextKeys[row], g_pgTexts[row]));
     return shown;
-}
-
-int pageLeftRowFromKey(const char* key)
-{
-    constexpr char kPrefix[] = "howtoplay.tk_pt";
-    constexpr size_t kLen = sizeof(kPrefix) - 1;
-    if (key == nullptr || std::strncmp(key, kPrefix, kLen) != 0) {
-        return -1;
-    }
-    int row = -1;
-    for (size_t d = kLen; key[d] >= '0' && key[d] <= '9'; ++d) {
-        row = (row < 0 ? 0 : row) * 10 + (key[d] - '0');
-    }
-    return (row >= 0 && static_cast<size_t>(row) < kMaxLeftRows) ? row : -1;
 }
 
 int pageTabRowFromKey(const char* key)
@@ -1132,42 +1083,14 @@ int pageTabRowFromKey(const char* key)
     return (g_pgRowKind[row] == kRowTab) ? row : -1;
 }
 
-void buildPageTabTexts()
+void refreshSchematicaPageFiles()
 {
-    {
-        static unsigned long long lastScanAt = 0;
-        const unsigned long long now = GetTickCount64();
-        if (now - lastScanAt > 400) {
-            lastScanAt = now;
-            Schematica::instance().refreshFiles();
-        }
+    static unsigned long long lastScanAt = 0;
+    const unsigned long long now = GetTickCount64();
+    if (now - lastScanAt > 400) {
+        lastScanAt = now;
+        Schematica::instance().refreshFiles();
     }
-    size_t rows = 0;
-    for (size_t i = 0; i < kLeftTabCount && rows < kMaxLeftRows; ++i) {
-        std::snprintf(g_ptTexts[rows], kPageTextBytes, "%s", kPageTabTexts[i].english);
-        g_ptKind[rows] = kLeftTab;
-        g_ptIndex[rows] = static_cast<int>(i);
-        ++rows;
-    }
-
-    Schematica& mod = Schematica::instance();
-    const size_t count = mod.placementCount();
-    for (size_t i = 0; i < count && rows < kMaxLeftRows; ++i) {
-        const bool shown = placementEnabled(mod, i);
-        copyUtf8(g_ptTexts[rows], kPageTextBytes, (shown ? "* " : " ") + toUtf8(placementName(mod, i)));
-        g_ptKind[rows] = kLeftFile;
-        g_ptIndex[rows] = static_cast<int>(i);
-        ++rows;
-    }
-    if (count > kMaxPageFiles) {
-        {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("UiProbe.leftRowsLimit", std::format(L"UiProbe: {} schematics found - only {} of them can be listed on the left",
-                   count,
-                   kMaxPageFiles), "Some settings page rows were omitted: the row limit was reached");
-        }
-    }
-    g_ptCount = rows;
 }
 
 }

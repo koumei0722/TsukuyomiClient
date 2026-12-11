@@ -27,7 +27,6 @@
 #include "NetherNetLink.h"
 #include "PlayerInteract.h"
 #include "modules/ItemScroller.h"
-#include "RakNetLink.h"
 #include "Relog.h"
 #include "Jwt.h"
 #include "SkinPack.h"
@@ -41,6 +40,7 @@
 #include "game/ClientChat.h"
 #include "game/GameCommand.h"
 #include "game/GameData.h"
+#include "game/GameOptions.h"
 #include "game/LevelPlayers.h"
 #include "hooks/Detours.h"
 #include "modules/ItemScrollerLogic.h"
@@ -58,6 +58,14 @@
 
 namespace tsukuyomi::bot {
 namespace {
+std::string readGameLanguage()
+{
+    std::string language;
+    if (gameoptions::getString("game_language", language) && !language.empty()) return language;
+    notice::failOnce("BotManager.language", L"Bot: login stopped because game_language could not be read.", "Bot: login stopped because game_language could not be read.");
+    return {};
+}
+
 constexpr std::uint64_t kRelogTimeoutMs = 120000;
 constexpr std::uint64_t kRelogRejoinBotDelayMs = 2000;
 constexpr std::uint64_t kLeavingWaitMs = 5000;
@@ -147,19 +155,17 @@ std::vector<std::filesystem::path> skinGeometryRoots()
 }
 std::atomic<void*> g_completionConnection{nullptr};
 std::atomic<int> g_announceLogs{0};
-void announceAccounts(const std::vector<StoredAccount>& accounts)
+}
+void BotManager::announceAccounts(const std::vector<StoredAccount>& accounts)
 {
+    const auto login = net::loginCount();
     void* const connection = net::mainConnection();
     if (connection == nullptr || connection != g_completionConnection.load(std::memory_order_acquire)) return;
     std::vector<std::string> names;
     for (const auto& account : accounts) names.push_back(account.name);
     if (auto gamertag = readUserGamertag(); !gamertag.empty()) names.push_back(std::move(gamertag));
-    const auto values = accountEnumValues(names);
-    auto packet = gamecodec::updateSoftEnumToGame(kAccountSoftEnum, values, 2);
-    if (packet.empty()) return;
-    net::schedule(std::move(packet), 0);
-    if (g_announceLogs.fetch_add(1) < 16) log().info(L"Bot: account name candidates updated ({} name(s))", values.size());
-}
+    std::lock_guard lock(workMutex_);
+    if (!stopping_) accountAnnouncement_ = AccountAnnouncement{connection, login, accountEnumValues(names)};
 }
 std::vector<std::string> savedAccountNames() { return accountStore::names(accountsPath()); }
 std::string readUserGamertag()
@@ -198,7 +204,7 @@ void BotManager::shutdown()
     bool active = false;
     {
         std::lock_guard lock(sessionMutex_);
-        active = std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return online(slot); }) || !extras_.empty();
+        active = std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return occupied(slot); }) || !extras_.empty() || gameterrain::active() || botscreen::anyWrappedAlive();
     }
     if (active && running_.load(std::memory_order_acquire)) {
         leaveDone_.store(false, std::memory_order_release);
@@ -208,10 +214,6 @@ void BotManager::shutdown()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (!leaveDone_.load(std::memory_order_acquire)) {
             (notice::failOnce("BotManager.nbD255", L"Bot: the game thread did not send Disconnect before unloading", "Bot: the game thread did not send Disconnect before unloading"), log().warn(L"Bot: the game thread did not send Disconnect before unloading"));
-            if (botscreen::anyHiddenAlive() || botscreen::visiblePlayer()) {
-                log().warn(L"Bot: bot screens were not released by the game thread; the DLL stays loaded");
-                Client::instance().markUnsafeToUnload();
-            }
         }
         while (net::timedPending() && std::chrono::steady_clock::now() < deadline + std::chrono::seconds(1))
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -221,6 +223,12 @@ void BotManager::shutdown()
     {
         std::lock_guard lock(sessionMutex_);
         inventoryView_.abandon();
+        if (botscreen::anyWrappedAlive() || gameterrain::active()) {
+            notice::failOnce("BotManager.unloadHeld", L"Bot: a wrapped screen or terrain session is still live; the DLL stays loaded",
+                             "Bot: a wrapped screen or terrain session is still live; the DLL stays loaded");
+            Client::instance().markUnsafeToUnload();
+        }
+        net::setTerrainRoute(-1, false);
         leaveExtras(false);
         closeLingering(true);
     }
@@ -243,7 +251,7 @@ void BotManager::shutdown()
     gameidentity::release();
     gamekey::release();
     std::lock_guard lock(workMutex_);
-    results_.clear(); loginBusy_ = false; guiSkinListPending_ = false;
+    results_.clear(); accountAnnouncement_.reset(); loginBusy_ = false; guiSkinListPending_ = false;
 }
 void BotManager::post(Result result)
 {
@@ -364,14 +372,33 @@ void BotManager::run(const Job& job)
         return;
     }
     if (job.work == Work::Logout) {
+        std::lock_guard sessionLock(sessionMutex_);
+        if (isActive(job.name) || std::any_of(relog_.members.begin(), relog_.members.end(),
+            [&](const auto& member) { return sameName(member.name, job.name); })) {
+            postMessage(Delivery::Notice, modtext::Text{"tsukuyomi.chat.bot.logoutAccountInUse",
+                "Bot: leave with %s before removing the account", {std::string(job.name)}});
+            return;
+        }
+        {
+            std::lock_guard workLock(workMutex_);
+            if (std::any_of(jobs_.begin(), jobs_.end(), [&](const Job& queued) {
+                return queued.work == Work::LeaveSession && sameName(queued.name, job.name);
+            })) {
+                if (!stopping_) jobs_.push_back(job);
+                return;
+            }
+        }
         const auto found = std::find_if(stored.accounts.begin(), stored.accounts.end(), [&](const auto& a) { return sameName(a.name, job.name); });
         if (found == stored.accounts.end()) { postMessage(Delivery::Notice, modtext::Text{"tsukuyomi.chat.bot.accountNotFound",
             "Bot: account not found"}, {}, 0); return; }
         const auto name = found->name;
-        authCache_.erase(found->xuid);
+        const auto xuid = found->xuid;
         accountStore::remove(stored.accounts, name);
         const bool saved = accountStore::save(path, stored.accounts);
-        if (saved) announceAccounts(stored.accounts);
+        if (saved) {
+            authCache_.erase(xuid);
+            announceAccounts(stored.accounts);
+        }
         postMessage(Delivery::Notice, saved ? modtext::Text{"tsukuyomi.chat.bot.removed",
             "Bot: removed %s", {std::string(name)}} : modtext::Text{"tsukuyomi.chat.bot.cannotSaveAccounts",
             "Bot: cannot save accounts"}, {}, 0);
@@ -455,7 +482,13 @@ void BotManager::run(const Job& job)
             "Bot: the game's login key is unreadable"}, job.name, job.generation); return; }
         foreignSpki = *decoded;
     }
-    auto material = prepareLogin(http, *account, foreignSpki, job.hostNetherNetId != 0, &authCache_[account->xuid]);
+    const auto language = readGameLanguage();
+    if (language.empty()) {
+        postMessage(failed, modtext::Text{"tsukuyomi.chat.bot.cannotBuildLoginRequest",
+            "Bot: cannot build login request"}, job.name, job.generation);
+        return;
+    }
+    auto material = prepareLogin(http, *account, language, foreignSpki, job.hostNetherNetId != 0, &authCache_[account->xuid]);
     if (account->refreshToken != previousRefresh && !accountStore::save(path, stored.accounts)) {
         postMessage(failed, modtext::Text{"tsukuyomi.chat.bot.cannotSaveRefreshedAccount",
             "Bot: cannot save refreshed account"}, job.name, job.generation); return;
@@ -467,15 +500,14 @@ void BotManager::run(const Job& job)
         const auto asked = std::chrono::steady_clock::now();
         Rta rta;
         std::string rtaError;
-        std::optional<mpsd::ActiveMember> active;
-        if (auto connection = rta.connectionId(material.value->xboxLiveAuthorization, rtaError); !connection.empty())
-            active = mpsd::ActiveMember{std::move(connection), crypto::newUuid()};
-        else {
+        auto connection = rta.connectionId(material.value->xboxLiveAuthorization, rtaError);
+        if (connection.empty()) {
             notice::failOnce("BotManager.activeJoin", L"Bot: Xbox RTA is unavailable; inactive join refused", "Bot join cancelled: Xbox RTA is unavailable");
             postMessage(failed, modtext::Text{"tsukuyomi.chat.bot.joinCannotJoinAsActive",
                 "Bot join: cannot join as an active Xbox member: %s", {std::string(rtaError)}}, job.name, job.generation);
             return;
         }
+        const mpsd::ActiveMember active{std::move(connection), crypto::newUuid()};
         bool told = false;
         auto got = mpsd::joinAndGetNonce(http, material.value->xboxLiveAuthorization, account->xuid, job.hostNetherNetId,
             [&](std::chrono::milliseconds delay) {
@@ -485,16 +517,14 @@ void BotManager::run(const Job& job)
                         "Bot %s: waiting for the host to hand out a join nonce (this can take about a minute)", {std::string(account->name)}}, {}, 0);
                 }
                 return pauseUntil(std::chrono::steady_clock::now() + delay);
-            }, active ? &*active : nullptr);
+            }, active);
         rta.close();
         const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked).count();
         if (!got.value) {
-            log().warn(L"Bot: {} got no join nonce from the host's Xbox session after {} ms{}", std::wstring(account->name.begin(), account->name.end()), took,
-                active ? L" (as an active member)" : L"");
+            log().warn(L"Bot: {} got no join nonce from the host's Xbox session after {} ms (as an active member)", std::wstring(account->name.begin(), account->name.end()), took);
             postMessage(failed, modtext::Text{"tsukuyomi.chat.bot.join", "Bot join: %s", {std::string(got.error)}}, job.name, job.generation); return;
         }
-        log().info(L"Bot: {} joined the host's Xbox session{} and got a join nonce ({} ms)", std::wstring(account->name.begin(), account->name.end()),
-            active ? L" as an active member" : L"", took);
+        log().info(L"Bot: {} joined the host's Xbox session as an active member and got a join nonce ({} ms)", std::wstring(account->name.begin(), account->name.end()), took);
         nonce = std::move(*got.value);
     }
     if (job.work == Work::Foreign) {
@@ -503,11 +533,11 @@ void BotManager::run(const Job& job)
         post({Delivery::ForeignReady, {}, account->name, job.generation, std::move(material.value->foreignToken), {}, {}, std::move(nonce)});
         return;
     }
-    auto data = defaultClientData(material.value->gamertag, material.value->playFabId, job.address,
+    auto data = defaultClientData(material.value->gamertag, material.value->playFabId, job.address, language,
         account->mcDeviceId, stableUuid("SelfSignedId:" + account->xuid + ":" + account->mcDeviceId));
-    if (!nonce.empty()) data["Nonce"] = nonce;
-    const auto jwt = clientDataJwt(material.value->loginKey, data);
-    const auto request = connectionRequest(loginJson(material.value->token), jwt);
+    if (!data.empty() && !nonce.empty()) data["Nonce"] = nonce;
+    const auto jwt = data.empty() ? std::string{} : clientDataJwt(material.value->loginKey, data);
+    const auto request = jwt.empty() ? std::vector<std::uint8_t>{} : connectionRequest(loginJson(material.value->token), jwt);
     if (data.empty() || jwt.empty() || request.empty()) {
         postMessage(failed, modtext::Text{"tsukuyomi.chat.bot.cannotBuildLoginRequest",
             "Bot: cannot build login request"}, job.name, job.generation); return;
@@ -525,7 +555,7 @@ std::optional<guest::Login> BotManager::guestLogin(const std::string& name, cons
 {
     if (host && !host->user) {
         if (!host->guestHost.known()) { error = host->name() + "'s login is unknown"; return std::nullopt; }
-        auto login = guest::fromHost(host->guestHost, name);
+        auto login = guest::fromHost(host->guestHost, name, readGameLanguage());
         if (!login) error = "cannot build the login request";
         return login;
     }
@@ -713,26 +743,14 @@ chatcommand::TextReply BotManager::joinExtra(std::string name)
         "Bot: bots on their own connections need a server, not a local world (up to 3 bots share your connection)"}}, true};
     void* const mainPeer = net::mainPeer();
     if (!mainPeer) return {{modtext::Text{"tsukuyomi.cmd.bot.joinWorldWithMainPlayer", "Bot: join a world with the main player first"}}, true};
-    ExtraConnection::Target target;
-    target.mainPeer = mainPeer;
+    if (!nethernet::available() || !nethernet::isNetherNet(mainPeer))
+        return {{modtext::Text{"tsukuyomi.cmd.bot.yourConnectionNotNethernet", "Bot: your connection is not NetherNet"}}, true};
     std::string address;
     if (const auto server = net::serverAddress()) address = server->host + ":" + std::to_string(server->port);
     std::uint64_t hostNetherNetId = 0;
-    if (nethernet::available() && nethernet::isNetherNet(mainPeer)) {
-        target.kind = ExtraConnection::Kind::NetherNet;
-        if (address.empty())
-            if (const auto host = nethernet::serverId(mainPeer); host && host->type == 1) hostNetherNetId = host->id;
-    } else if (raknet::available() && raknet::isRakNet(mainPeer)) {
-        const auto remote = raknet::remoteAddress(mainPeer);
-        if (!remote) return {{modtext::Text{"tsukuyomi.cmd.bot.cannotReadServerAddressFrom",
-            "Bot: cannot read the server's address from your connection"}}, true};
-        target.kind = ExtraConnection::Kind::RakNet;
-        target.address = *remote;
-        if (address.empty()) address = (remote->host.find(':') != std::string::npos ? "[" + remote->host + "]" : remote->host) + ":" + std::to_string(remote->port);
-    } else return {{modtext::Text{"tsukuyomi.cmd.bot.yourConnectionNeitherNethernetNorNethernet",
-        "Bot: your connection is neither NetherNet nor RakNet; bots on their own connections are unavailable here"}}, true};
+    if (address.empty())
+        if (const auto host = nethernet::serverId(mainPeer); host && host->type == 1) hostNetherNetId = host->id;
     auto extra = std::make_unique<Extra>();
-    extra->target = target;
     extra->hostNetherNetId = hostNetherNetId;
     extra->address = address;
     auto& primary = extra->slots[0];
@@ -742,7 +760,7 @@ chatcommand::TextReply BotManager::joinExtra(std::string name)
     enqueue({Work::JoinExtra, primary.name, primary.generation, address, {}, {}, hostNetherNetId});
     const auto reply = modtext::Text{"tsukuyomi.cmd.bot.preparingOwnConnection",
         "Bot: preparing login for %s (own connection, %s)",
-            {std::string(primary.name), std::string((target.kind == ExtraConnection::Kind::RakNet ? "RakNet" : "NetherNet"))}};
+            {std::string(primary.name), "NetherNet"}};
     extras_.push_back(std::move(extra));
     return {{reply}, false};
 }
@@ -807,12 +825,14 @@ void BotManager::leaveExtraSub(Extra& extra, std::uint8_t sub, bool send)
         if (auto packet = codec().disconnect(sub); !packet.empty()) { extra.connection.send({packet}); extra.connection.flush(); }
         else notice::failOnce("BotManager.disconnectSub", L"Bot: sub-client Disconnect could not be built; graceful leave stopped", "Bot: could not send Disconnect for an extra sub-client");
     }
+    if (gameterrain::owner() == &slot.session) terrainReleasePending_ = true;
     slot = {};
 }
 void BotManager::leaveExtra(std::size_t index, bool send, bool keepSession)
 {
     if (index >= extras_.size()) return;
     auto& extra = *extras_[index];
+    if (gameterrain::owner() == &extra.slots[0].session) terrainReleasePending_ = true;
     for (std::uint8_t sub = net::kSubCount - 1; sub > 0; --sub) leaveExtraSub(extra, sub, send);
     bool linger = false;
     if (send && online(extra.slots[0])) {
@@ -855,10 +875,7 @@ void BotManager::pumpExtras()
                 if (header->id == 0x0b) {
                     if (const auto start = possess::readStartGameHead(body)) {
                         extra.keeper.setSelf(start->runtimeId);
-                        extra.dimension = start->dimension;
                     }
-                } else if (header->id == 0x3d) {
-                    if (const auto change = codec().readChangeDimension(body)) extra.dimension = change->dimension;
                 }
                 if (possess::StateKeeper::wants(header->id)) {
                     extra.keeper.observe(header->id, body);
@@ -901,7 +918,10 @@ void BotManager::pumpExtras()
             for (const auto& note : slot.session.takeNotes())
                 log().info(L"Bot: {}: {}", std::wstring(label.begin(), label.end()), std::wstring(note.begin(), note.end()));
             collectCommandOutputs(slot);
-            if (sub != 0 && slot.session.state() == State::Disconnected) slot = {};
+            if (sub != 0 && slot.session.state() == State::Disconnected) {
+                if (gameterrain::owner() == &slot.session) terrainReleasePending_ = true;
+                slot = {};
+            }
         }
         if (closed || primary.session.state() == State::Disconnected) {
             for (std::uint8_t sub = 1; sub < net::kSubCount; ++sub)
@@ -929,6 +949,7 @@ void BotManager::leaveSlot(std::uint8_t sub, bool send)
     if (send && online(slot) && !sendBotDisconnect(sub))
         clientchat::printLocal(clientchat::kChatPrefix + modtext::Text{"tsukuyomi.chat.bot.disconnectCouldNotSent",
             "Bot: disconnect could not be sent"}.resolve());
+    if (gameterrain::owner() == &slot.session) terrainReleasePending_ = true;
     slot = {};
     net::deactivate(sub);
 }
@@ -942,6 +963,7 @@ void BotManager::leaveAll(bool send)
     if (unsent) clientchat::printLocal(clientchat::kChatPrefix + modtext::Text{"tsukuyomi.chat.bot.disconnectCouldNotSent",
         "Bot: disconnect could not be sent"}.resolve());
     gameterrain::end(true);
+    terrainReleasePending_ = false;
     net::setTerrainRoute(-1, false);
     terrainExtra_.clear();
     for (auto& slot : slots_) slot = {};
@@ -976,6 +998,7 @@ void BotManager::releaseDisconnected()
 {
     for (std::uint8_t sub = 0; sub < net::kSubCount; ++sub) {
         if (slots_[sub].session.state() != State::Disconnected) continue;
+        if (gameterrain::owner() == &slots_[sub].session) terrainReleasePending_ = true;
         slots_[sub] = {};
         if (sub != 0) net::deactivate(sub);
     }
@@ -1008,7 +1031,10 @@ chatcommand::TextReply BotManager::command(const std::vector<std::string>& args)
         return {{modtext::Text{"tsukuyomi.cmd.bot.requestingDeviceCode", "Bot: requesting device code"}}, false};
     }
     case Verb::Accounts: enqueue({Work::Accounts, {}, 0}); return {};
-    case Verb::Logout: enqueue({Work::Logout, c.account, 0}); return {};
+    case Verb::Logout:
+        if (isActive(c.account)) return {{modtext::Text{"tsukuyomi.chat.bot.logoutAccountInUse",
+            "Bot: leave with %s before removing the account", {std::string(c.account)}}}, true};
+        enqueue({Work::Logout, c.account, 0}); return {};
     case Verb::JoinAccount: return joinAccountCommand(c, busy);
     case Verb::JoinGuest: return joinGuestCommand(c, busy);
     case Verb::LeaveAll: return leaveAllCommand(busy);
@@ -1118,14 +1144,13 @@ chatcommand::TextReply BotManager::statusCommand()
     for (const auto& extra : extras_) {
         const auto& primary = extra->slots[0];
         if (!extra->user) {
-            const auto* transport = extra->target.kind == ExtraConnection::Kind::RakNet ? "RakNet" : "NetherNet";
             const auto* mode = joinModeLabel(primary.name);
             if (*mode) {
                 lines.push_back({"tsukuyomi.cmd.bot.ownConnectionWithMode", "Bot %s (own connection, %s, %s): %s, received %s",
-                                 {primary.name, transport, mode, displayState(primary.session.state()), std::to_string(primary.received)}});
+                                 {primary.name, "NetherNet", mode, displayState(primary.session.state()), std::to_string(primary.received)}});
             } else {
                 lines.push_back({"tsukuyomi.cmd.bot.ownConnection", "Bot %s (own connection, %s): %s, received %s",
-                                 {primary.name, transport, displayState(primary.session.state()), std::to_string(primary.received)}});
+                                 {primary.name, "NetherNet", displayState(primary.session.state()), std::to_string(primary.received)}});
             }
         }
         for (std::uint8_t sub = 1; sub < net::kSubCount; ++sub) {
@@ -1731,7 +1756,7 @@ void BotManager::onPlayerViewUpdate(bool enabled)
     }
     if (possessing_) markMainPlayer();
     const bool any = possessing_ || std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return occupied(slot); });
-    if (!enabled) { if (any || !extras_.empty()) { abortItemJob("Bot was switched off"); pumpBotScreen(); leaveAll(true); } }
+    if (!enabled) { if (any || !extras_.empty() || gameterrain::active()) { abortItemJob("Bot was switched off"); pumpBotScreen(); leaveAll(true); } }
     else if (const bool connected = net::connected(); any && (!connected || mainPlayerReplaced())) {
         const bool sameLogin = connected && mainLogin_ == net::loginCount();
         log().info(L"Bot: leaving with the main player (connected {}, same login {}, serial {} -> {})",
@@ -1739,7 +1764,20 @@ void BotManager::onPlayerViewUpdate(bool enabled)
         leaveAll(sameLogin); guiPrint(modtext::Text{"tsukuyomi.chat.bot.leftWithMainPlayer", "Bot: left with the main player"});
     }
     std::vector<Result> results;
-    { std::lock_guard workLock(workMutex_); results.swap(results_); }
+    std::optional<AccountAnnouncement> announcement;
+    {
+        std::lock_guard workLock(workMutex_);
+        results.swap(results_);
+        announcement = std::exchange(accountAnnouncement_, std::nullopt);
+    }
+    if (announcement && announcement->login == net::loginCount() && announcement->connection == net::mainConnection()
+        && announcement->connection == g_completionConnection.load(std::memory_order_acquire)) {
+        if (auto packet = gamecodec::updateSoftEnumToGame(kAccountSoftEnum, announcement->values, 2); !packet.empty()) {
+            net::schedule(std::move(packet), 0);
+            if (g_announceLogs.fetch_add(1) < 16)
+                log().info(L"Bot: account name candidates updated ({} name(s))", announcement->values.size());
+        }
+    }
     for (auto& result : results) {
         if (result.delivery == Delivery::Notice) { guiPrint(result.message); continue; }
         if (result.delivery == Delivery::SkinList) { guiSkins_ = std::move(result.skins); continue; }
@@ -1764,22 +1802,22 @@ void BotManager::onPlayerViewUpdate(bool enabled)
                             toUtf16(result.message.english()));
                         clientchat::printLocal(clientchat::kChatPrefix + chatcommand::resolveLine(result.message));
                     }
-                    extras_.erase(it);
+                    if (result.delivery == Delivery::PreparedExtra) leaveExtra(static_cast<std::size_t>(it - extras_.begin()), false);
+                    else extras_.erase(it);
                     continue;
                 }
                 primary.name = std::move(result.name);
                 std::string error;
                 bool started = false;
                 try {
-                    extra.target.mainPeer = net::mainPeer();
                     extra.guestHost = guest::Host(result.token, result.key, extra.address);
-                    started = extra.connection.start(extra.target, gameconn::protocolVersion(), std::move(result.text), std::move(result.token),
+                    started = extra.connection.start(net::mainPeer(), gameconn::protocolVersion(), std::move(result.text), std::move(result.token),
                                                      std::move(result.key), steadyMs(), error);
                 } catch (const std::exception& e) { error = std::string("exception: ") + e.what(); }
                 if (!started) {
                     clientchat::printLocal(clientchat::kChatPrefix + modtext::Text{"tsukuyomi.chat.bot.cannotOpenItsOwnConnection",
                         "Bot %s: cannot open its own connection (%s)", {std::string(primary.name), std::string(error)}}.resolve());
-                    extras_.erase(it);
+                    leaveExtra(static_cast<std::size_t>(it - extras_.begin()), false);
                     continue;
                 }
                 applyJoinMode(primary);
@@ -2389,15 +2427,14 @@ std::optional<chatcommand::TextReply> BotManager::extraRelogBlocked(std::string&
     if (!peer || !net::connected()) return chatcommand::TextReply{{modtext::Text{"tsukuyomi.cmd.bot.joinWorldWithMainPlayer",
         "Bot: join a world with the main player first"}}, true};
     if (returning) return std::nullopt;
-    const bool nether = nethernet::available() && nethernet::isNetherNet(peer);
-    if (!nether && !(raknet::available() && raknet::isRakNet(peer)))
-        return chatcommand::TextReply{{modtext::Text{"tsukuyomi.cmd.bot.yourConnectionNeitherNethernetNor",
-            "Bot: your connection is neither NetherNet nor RakNet; switching to a bot on its own connection is unavailable here"}}, true};
-    if (nether ? !gameidentity::ctorTarget() : !gamekey::secretTarget())
+    if (!nethernet::available() || !nethernet::isNetherNet(peer))
+        return chatcommand::TextReply{{modtext::Text{"tsukuyomi.cmd.bot.yourConnectionNotNethernet",
+            "Bot: your connection is not NetherNet"}}, true};
+    if (!gameidentity::ctorTarget())
         return chatcommand::TextReply{{modtext::Text{"tsukuyomi.cmd.bot.switchingBotItsOwnConnection",
             "Bot: switching to a bot on its own connection is unavailable in this game version"}}, true};
     key = net::gameLoginKey();
-    if (std::string error; !rejoinRoute(error, game_, viewThread_) || key.empty() || net::userRequest().empty() || !(nether ? gameidentity::held() : gamekey::held()))
+    if (std::string error; !rejoinRoute(error, game_, viewThread_) || key.empty() || net::userRequest().empty() || !gameidentity::held())
         return chatcommand::TextReply{{modtext::Text{"tsukuyomi.cmd.bot.gameLoginUnknownInjectTsukuyomi",
             "Bot: the game's login is unknown (inject Tsukuyomi before joining the server)"}}, true};
     return std::nullopt;
@@ -2589,31 +2626,20 @@ bool BotManager::startUserExtra(std::string& error)
     void* const peer = net::mainPeer();
     if (request.empty()) { error = "the game's login is unknown"; return false; }
     if (!peer) { error = "not connected"; return false; }
+    if (!nethernet::available() || !nethernet::isNetherNet(peer)) { error = "the connection is not NetherNet"; return false; }
+    if (!gameidentity::held()) { error = "the game's identity is unknown"; return false; }
     auto extra = std::make_unique<Extra>();
     extra->user = true;
-    if (nethernet::available() && nethernet::isNetherNet(peer)) {
-        if (!gameidentity::held()) { error = "the game's identity is unknown"; return false; }
-        extra->target.kind = ExtraConnection::Kind::NetherNet;
-        extra->target.mainPeer = peer;
-    } else if (raknet::available() && raknet::isRakNet(peer)) {
-        if (!gamekey::held()) { error = "the game's login key is unknown"; return false; }
-        const auto remote = raknet::remoteAddress(peer);
-        if (!remote) { error = "cannot read the server's address"; return false; }
-        extra->target.kind = ExtraConnection::Kind::RakNet;
-        extra->target.address = *remote;
-    } else { error = "the connection is neither NetherNet nor RakNet"; return false; }
     auto& primary = extra->slots[0];
     primary.name = kUserLabel; primary.generation = ++generation_; primary.session.prepare();
     bool started = false;
     try {
-        started = extra->connection.start(extra->target, gameconn::protocolVersion(), std::move(request), {}, nullptr, steadyMs(), error);
+        started = extra->connection.start(peer, gameconn::protocolVersion(), std::move(request), {}, nullptr, steadyMs(), error);
     } catch (const std::exception& e) { error = std::string("exception: ") + e.what(); }
     if (!started) return false;
     primary.session.beginPrimary();
-    const bool rak = extra->target.kind == ExtraConnection::Kind::RakNet;
     extras_.push_back(std::move(extra));
-    log().info(L"Bot: your account is joining on its own connection ({}; the game's login and {})",
-        rak ? L"RakNet" : L"NetherNet", rak ? L"key exchange" : L"identity");
+    log().info(L"Bot: your account is joining on its own connection (NetherNet; the game's login and identity)");
     return true;
 }
 void BotManager::extraRelogTick(std::uint64_t nowMs)
@@ -3063,7 +3089,6 @@ void BotManager::applySkins(std::uint64_t nowMs)
             notice::failOnce("BotManager.sendSkin", L"Bot: PlayerSkin send failed; no retry until the skin or connection changes", "Bot skin could not be sent");
             continue;
         }
-        sent.stamp = live.stamp; sent.spec = spec; sent.generation = skinGeneration_;
     }
 }
 chatcommand::Reply BotManager::guiCommand(const std::vector<std::string>& args)
@@ -3095,27 +3120,37 @@ void BotManager::collectCommandOutputs(Slot& slot)
 }
 void BotManager::flushCommandOutputs()
 {
+    if (commandResults_.empty()) return;
+    refreshCommandOutputLanguage();
     for (const auto& result : std::exchange(commandResults_, {})) {
         for (const auto& out : result.output.lines) {
             auto text = translateOutput(out.key, out.params);
-            if (!text) {
+            if (!text)
                 notice::failOnce("BotManager.commandTranslation", L"Bot: command output translation is unavailable", "Bot command output could not be translated");
-                text = out.key;
-                for (const auto& param : out.params) *text += " " + param;
-            }
             modtext::Text line{"tsukuyomi.chat.bot.commandOutput", "Bot %s: %s", {result.bot, out.key}};
             for (const auto& param : out.params) line.params.back() += " " + param;
             auto display = line;
-            display.params.back() = *text;
+            if (text) display.params.back() = *text;
             clientchat::printLocal(clientchat::kChatPrefix + display.resolve());
-            guiRecord(std::move(line), !out.success, out);
+            guiRecord(std::move(line), !out.success, out, std::move(text));
         }
     }
 }
-void BotManager::guiRecord(modtext::Text line, bool error, std::optional<chat::OutputLine> output)
+void BotManager::refreshCommandOutputLanguage()
+{
+    std::string language;
+    if (!gameoptions::getString("game_language", language) || language == guiLogLanguage_) return;
+    const bool knewLanguage = !guiLogLanguage_.empty();
+    guiLogLanguage_ = std::move(language);
+    if (!knewLanguage) return;
+    for (auto& entry : guiLog_)
+        if (entry.output) entry.translated = translateOutput(entry.output->key, entry.output->params);
+}
+void BotManager::guiRecord(modtext::Text line, bool error, std::optional<chat::OutputLine> output,
+                           std::optional<std::string> translated)
 {
     if (line.pattern.empty()) return;
-    guiLog_.push_back({++guiLogSerial_, std::move(line), error, std::move(output)});
+    guiLog_.push_back({++guiLogSerial_, std::move(line), error, std::move(output), std::move(translated)});
     if (guiLog_.size() > 30) guiLog_.erase(guiLog_.begin());
 }
 void BotManager::guiPrint(const modtext::Text& line)
@@ -3264,14 +3299,13 @@ page::State BotManager::guiSnapshot()
     host(gameAccount_, false);
     out.currentSkin = skinSettings_.current; out.mainSkin = skinSettings_.main; out.subSkin = skinSettings_.sub; out.namedSkins = skinSettings_.names;
     out.skins = guiSkins_; out.players = net::listedSkinNames(); out.preview = guiPreview_;
+    if (!guiLog_.empty()) refreshCommandOutputLanguage();
     auto messages = guiLog_;
     lock.unlock();
     out.messages.reserve(messages.size());
     for (auto& entry : messages) {
         auto& line = entry.line;
-        if (entry.output) {
-            if (const auto translated = translateOutput(entry.output->key, entry.output->params)) line.params.back() = *translated;
-        }
+        if (entry.translated) line.params.back() = *entry.translated;
         out.messages.push_back({entry.id, chatcommand::resolveLine(line), entry.error});
     }
     return out;

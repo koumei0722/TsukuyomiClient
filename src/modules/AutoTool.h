@@ -25,6 +25,8 @@ public:
     void onScansReady() override;
     void shutdown() override;
 
+    static void* playerOfHolder(void* holder);
+
     bool attackSwitch() const { return m_attackSwitch.load(std::memory_order_relaxed); }
     bool preferSilkTouch() const { return m_preferSilkTouch.load(std::memory_order_relaxed); }
 
@@ -62,7 +64,6 @@ private:
     std::size_t snapshotHolders(void** out, std::size_t capacity);
 
     static bool resolveSlots(void* holder, std::byte*& slots, bool* faulted = nullptr);
-    static void* playerOfHolder(void* holder);
     bool canTellLive() const;
     bool holderIsLive(void* holder, int* side = nullptr) const;
     bool speedQueryIsForeign(void* context);

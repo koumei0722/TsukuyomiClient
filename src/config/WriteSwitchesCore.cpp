@@ -12,7 +12,7 @@ namespace {
 
 constexpr const char* kPlayerViewNeeds =
     "AntiEffect,AutoTool,CreativeNoClip,FastBlockPlacement,FreeCamera,Fullbright,HandRestock,"
-    "OffhandSwap,Scaffold,Schematica,FlexiblePlacement,LightOverlay,RedstoneSignal,LiquidView,BlockHighlight,NoRender:fog,DebugScreen,ChatCommands,AppleSkin,ArmorHUD,IgnoreBlock,LocatorBar,NameTags:showPlatform,FullBlockHitbox,WorldEdit,DebugStick";
+    "OffhandSwap,Scaffold,Schematica,FlexiblePlacement,LightOverlay,RedstoneSignal,LiquidView,BlockHighlight,NoRender:fog,DebugScreen,ChatCommands,AppleSkin,ArmorHUD,IgnoreBlock,LocatorBar,NameTags:showPlatform,FullBlockHitbox,WorldEdit,DebugStick,LookInfo";
 
 const std::vector<Entry> kTable = {
     {"AbilitiesAccess", Kind::Hook, "CreativeNoClip", "", ""},
@@ -23,8 +23,8 @@ const std::vector<Entry> kTable = {
     {"BlockEntityOptimizer.MeshRender", Kind::Hook, "", "BlockEntityOptimizer", ""},
     {"BlockEntityOptimizer.RenderImmediately", Kind::Hook, "", "BlockEntityOptimizer", ""},
     {"BlockEntityOptimizer.ChunkTick", Kind::Hook, "", "BlockEntityOptimizer", ""},
-    {"BlockActorMeshSubmit", Kind::Hook, "", "BlockSelection", ""},
-    {"BlockOutlineEdge", Kind::Hook, "", "BlockSelection:width", ""},
+    {"BlockActorMeshSubmit", Kind::Hook, "", "BlockOverlay", ""},
+    {"BlockOutlineEdge", Kind::Hook, "", "BlockOverlay:width", ""},
     {"BlockSourceGetBlock", Kind::Hook, "Schematica", "", ""},
     {"BlockSourceGetExtra", Kind::Hook, "", "Schematica", ""},
     {"CameraDirectLookTurn", Kind::Hook, "AngleSnap", "Zoom:sensitivity", ""},
@@ -34,7 +34,7 @@ const std::vector<Entry> kTable = {
     {"CommandAutoCompleteFilter", Kind::Hook, "", "ChatCommand:complete", ""},
     {"CommandRegistryLoadPacket", Kind::Hook, "", "ChatCommand:complete", ""},
     {"ContainerGetItem", Kind::Hook, "ArmorHUD,OffhandSlot,ShulkerPreview:tooltip", "", ""},
-    {"ContainerOpenHandle", Kind::Hook, "HandRestock,OffhandSwap", "", ""},
+    {"ContainerOpenHandle", Kind::Hook, "HandRestock,OffhandSwap,FastInventory", "", ""},
     {"ContainerScreenCtor", Kind::Hook, "ArmorHUD,EffectTimer,InventoryEffects,InventoryHUD,ItemScroller,Schematica:collect,ContainerRestock,ShulkerPreview,TradeUnlock", "", ""},
     {"ContainerScreenDtor", Kind::Hook, "InventoryEffects,ItemScroller,Schematica:collect,ContainerRestock,ShulkerPreview,TradeUnlock", "", ""},
     {"ContainerScreenTick", Kind::Hook, "InventoryEffects,ItemScroller,Schematica:collect,ContainerRestock,ShulkerPreview,TradeUnlock", "", ""},
@@ -50,6 +50,7 @@ const std::vector<Entry> kTable = {
     {"EmoteWheelFileSystem", Kind::Hook, "DebugScreen:gameModeWheel", "", ""},
     {"EmoteWheelEmoteValid", Kind::Hook, "DebugScreen:gameModeWheel", "", ""},
     {"EmoteWheelName", Kind::Hook, "DebugScreen:gameModeWheel", "", ""},
+    {"GameButtonApplyMapping", Kind::Hook, "", "Zoom,FreeCamera", ""},
     {"GameButtonBindAction", Kind::Hook, "Hotkeys", "", ""},
     {"GameButtonFindKeymap", Kind::Hook, "Hotkeys", "", ""},
     {"GameButtonInputUpdate", Kind::Hook, "Hotkeys", "", ""},
@@ -68,7 +69,7 @@ const std::vector<Entry> kTable = {
     {"HitResultMoveAssign", Kind::Hook, "", "DebugScreen", ""},
     {"HitResultPick", Kind::Hook, "AirPlace,FastBlockPlacement,FullBlockHitbox", "", ""},
     {"BlockAabbClip", Kind::Hook, "FullBlockHitbox", "", ""},
-    {"HitSelectDraw", Kind::Hook, "BlockSelection", "", ""},
+    {"HitSelectDraw", Kind::Hook, "BlockOverlay", "", ""},
     {"HotbarScrollButton", Kind::Hook, "", "FreeCamera,AirPlace", ""},
     {"HoverRendererRender", Kind::Hook, "AppleSkin", "", ""},
     {"HudHotbarScrollNext", Kind::Hook, "", "FreeCamera,AirPlace", ""},
@@ -114,18 +115,20 @@ const std::vector<Entry> kTable = {
     {"OreUiDispatch", Kind::Hook, "ClickGUI", "StreamerMode", ""},
     {"OreUiRunScript", Kind::Hook, "ClickGUI", "", ""},
     {"OreUiViewAdvance", Kind::Hook, "", "Menu:keys,StreamerMode", ""},
-    {"PacketSend", Kind::Hook, "FreeCamera,HandRestock,OffhandSwap,FlexiblePlacement,Schematica,Bot", "", ""},
+    {"PacketSend", Kind::Hook, "FreeCamera,HandRestock,OffhandSwap,FlexiblePlacement,Schematica,Bot,FastInventory", "", ""},
     {"PoseDecision", Kind::Hook, "", "CreativeNoClip:pose", ""},
+    {"InsideBlockCollect", Kind::Hook, "", "CreativeNoClip:honey", ""},
     {"PlayerView", Kind::Hook, kPlayerViewNeeds, "NoRender:particle,ItemScroller,AirPlace:distance", ""},
     {"NetworkSend", Kind::Hook, "", "DebugScreen", ""},
     {"PacketCheckSize", Kind::Hook, "", "DebugScreen", ""},
-    {"RenderCurrentFrame", Kind::Hook, "", "DebugScreen,CustomGuiScale", ""},
+    {"RenderCurrentFrame", Kind::Hook, "ForceUnicodeFont", "DebugScreen,CustomGuiScale", ""},
     {"ServerLevelTick", Kind::Hook, "FastBlockPlacement,FlySpeed,Scaffold", "DebugScreen", ""},
     {"StartGameHandle", Kind::Hook, "", "DebugScreen", ""},
     {"LevelChunkTick", Kind::Hook, "", "DebugScreen", ""},
     {"FmodSystemUpdate", Kind::Hook, "", "DebugScreen", ""},
     {"LegacyParticleRender", Kind::Hook, "", "DebugScreen", ""},
     {"SceneStackPush", Kind::Hook, "", "ItemScroller", ""},
+    {"ScreenViewDispatch", Kind::Hook, "", "ItemScroller,JEI", ""},
     {"SendCommandRequest", Kind::Hook, "ChatCommands", "", ""},
     {"ExecuteCommandCore", Kind::Hook, "", "ChatCommands:other players", ""},
     {"SerializeAvailableCommands", Kind::Hook, "", "ChatCommands:other players", ""},
@@ -138,7 +141,6 @@ const std::vector<Entry> kTable = {
     {"SettingsProviderCall", Kind::Hook, "", "Menu:settings", ""},
     {"SubChunkSetBlock", Kind::Hook, "Schematica", "", ""},
     {"TradeCurrentTier", Kind::Hook, "TradeUnlock", "", ""},
-    {"TradeHoverInvoke", Kind::Hook, "", "ItemScroller", ""},
     {"TradeSecondaryInvoke", Kind::Hook, "", "ItemScroller", ""},
     {"TradeSelParse", Kind::Hook, "", "ItemScroller", ""},
     {"TradeSelectorTotal", Kind::Hook, "", "ItemScroller", ""},
@@ -158,18 +160,17 @@ const std::vector<Entry> kTable = {
     {"PeekMessageW", Kind::Hook, "", "Menu:settings", ""},
     {"PlaySound", Kind::Hook, "", "Menu:sound", ""},
     {"Present", Kind::Hook, "", "DebugScreen", ""},
-    {"NameTagStage", Kind::Hook, "Schematica:boxes,Schematica:ghost,LightOverlay,RedstoneSignal,LiquidView:boxes,BlockHighlight,WorldEdit", "FlexiblePlacement,BlockSelection", ""},
+    {"NameTagStage", Kind::Hook, "Schematica:boxes,Schematica:ghost,LightOverlay,RedstoneSignal,LiquidView:boxes,BlockHighlight,WorldEdit", "FlexiblePlacement,BlockOverlay", ""},
     {"NtCreateFile", Kind::Hook, "", "Menu:keys,Menu:titleVersion", ""},
     {"NtOpenFile", Kind::Hook, "", "Menu:keys,Menu:titleVersion", ""},
     {"NetworkReceivePacket", Kind::Hook, "Bot", "", ""},
     {"NetworkSendInternal", Kind::Hook, "", "Bot", ""},
     {"NetherNetIdentity", Kind::Hook, "", "Bot", ""},
-    {"GameKeySecret", Kind::Hook, "", "Bot", ""},
     {"TerrainJobEnqueue", Kind::Hook, "", "Bot", ""},
     {"TerrainJobConsume", Kind::Hook, "", "Bot", ""},
     {"TerrainJobFinish", Kind::Hook, "", "Bot", ""},
     {"ActorGetInteraction", Kind::Hook, "PlayerInventory", "", ""},
-    {"ContainerAtPosition", Kind::Hook, "PlayerInventory", "Bot", ""},
+    {"ContainerAtPosition", Kind::Hook, "PlayerInventory,ContainerRestock:shulkerOnly", "Bot", ""},
     {"LevelContainerInRange", Kind::Hook, "PlayerInventory", "Bot", ""},
     {"LevelContainerWeakRef", Kind::Hook, "PlayerInventory", "Bot", ""},
     {"ContainerNameAt", Kind::Hook, "PlayerInventory", "Bot", ""},
@@ -203,14 +204,14 @@ const std::vector<Entry> kTable = {
     {"NoIdleScreen.Loop", Kind::Patch, "NoIdleScreen", "", ""},
     {"MobileReach.Mouse", Kind::Patch, "MobileReach", "", ""},
     {"MobileReach.Gamepad", Kind::Patch, "MobileReach", "", ""},
-    {"BlockSelection.overlayColor", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.overlayItemColor", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.outlineColor", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.drawOutline", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.drawOverlay", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.overlayAllFaces", Kind::Patch, "", "BlockSelection", ""},
-    {"BlockSelection.thickMode", Kind::Patch, "", "BlockSelection:width", ""},
-    {"BlockSelection.thickBranch", Kind::Patch, "", "BlockSelection:width", ""},
+    {"BlockOverlay.overlayColor", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.overlayItemColor", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.outlineColor", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.drawOutline", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.drawOverlay", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.overlayAllFaces", Kind::Patch, "", "BlockOverlay", ""},
+    {"BlockOverlay.thickMode", Kind::Patch, "", "BlockOverlay:width", ""},
+    {"BlockOverlay.thickBranch", Kind::Patch, "", "BlockOverlay:width", ""},
     {"SpectatorView.render", Kind::Patch, "", "CreativeNoClip:render,FreeCamera", ""},
     {"CreativeNoClip.shulkerPush", Kind::Patch, "", "CreativeNoClip:shulker", ""},
     {"CreativeNoClip.shulkerPushSend", Kind::Patch, "", "CreativeNoClip:shulker", ""},
@@ -357,12 +358,16 @@ std::string render(const std::vector<std::pair<std::string, bool>>& values)
 }
 
 bool parse(std::string_view text, std::vector<std::pair<std::string, bool>>& hooks,
-           std::vector<std::pair<std::string, bool>>& patches, std::vector<std::string>* invalid)
+           std::vector<std::pair<std::string, bool>>& patches, std::vector<std::string>* invalid,
+           std::size_t* misplaced)
 {
     hooks.clear();
     patches.clear();
     if (invalid != nullptr) {
         invalid->clear();
+    }
+    if (misplaced != nullptr) {
+        *misplaced = 0;
     }
     const tsukuyomi::Json root = tsukuyomi::Json::parse(text.begin(), text.end(), nullptr,  false,
                                                        true);
@@ -374,12 +379,20 @@ bool parse(std::string_view text, std::vector<std::pair<std::string, bool>>& hoo
             return false;
         }
     }
-    const auto read = [&root, invalid](const char* key, std::vector<std::pair<std::string, bool>>& out) {
+    const auto read = [&root, invalid, misplaced](const char* key, Kind kind,
+                                                 std::vector<std::pair<std::string, bool>>& out) {
         const auto it = root.find(key);
         if (it == root.end()) {
             return;
         }
         for (const auto& [name, value] : it->items()) {
+            const auto entry = std::find_if(kTable.begin(), kTable.end(), [&](const Entry& e) {
+                return name == e.name;
+            });
+            if (entry != kTable.end() && entry->kind != kind) {
+                if (misplaced != nullptr) ++*misplaced;
+                continue;
+            }
             if (value.is_boolean()) {
                 out.emplace_back(name, value.get<bool>());
             } else {
@@ -388,8 +401,8 @@ bool parse(std::string_view text, std::vector<std::pair<std::string, bool>>& hoo
             }
         }
     };
-    read("hooks", hooks);
-    read("patches", patches);
+    read("hooks", Kind::Hook, hooks);
+    read("patches", Kind::Patch, patches);
     return true;
 }
 

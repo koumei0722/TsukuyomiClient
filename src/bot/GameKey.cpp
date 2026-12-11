@@ -1,7 +1,5 @@
-#include "core/Notice.h"
 #include "GameKey.h"
 #include "Base64.h"
-#include "BotNet.h"
 #include "Crypto.h"
 #include "GameString.h"
 #include "core/Logger.h"
@@ -13,24 +11,16 @@
 
 namespace tsukuyomi::bot::gamekey {
 namespace {
-using CtorFn = void*(__fastcall*)(void* self, const std::string* publicKey, int system);
-using DtorFn = void*(__fastcall*)(void* self, unsigned flags);
 using SignFn = void*(__fastcall*)(void* self, void* out, const void* key, const std::string* content, int hash, int encoding);
 
-constexpr std::size_t kKeyManagerSize = 0x30;
 constexpr std::ptrdiff_t kPublicKeyOffset = 0x08;
-constexpr int kSystem = 5;
 constexpr std::size_t kStringSize = 0x20;
 
-CtorFn g_ctor = nullptr;
-SecretFn g_secret = nullptr;
-SecretFn g_original = nullptr;
-const void* g_keyManagerVtable = nullptr;
 std::mutex g_mutex;
 void* g_held = nullptr;
 const void* g_heldVtable = nullptr;
 std::string g_heldKey;
-int g_logged = 0, g_mismatchLogged = 0;
+int g_logged = 0;
 
 int callException(unsigned code)
 {
@@ -70,79 +60,6 @@ std::wstring describeKey(const std::string& key)
     const bool text = std::all_of(key.begin(), key.end(), [](char c) { return c >= 0x20 && c < 0x7f; });
     return std::format(L"{} bytes, {}{}", key.size(), text ? L"text" : L"binary", base64::decode(key) ? L", base64" : L"");
 }
-bool computeGuarded(SecretFn secret, void* manager, const std::string* peerKey, void* peer, void* out, bool* constructed, unsigned* code)
-{
-    __try {
-        g_ctor(peer, peerKey, kSystem);
-        *constructed = true;
-        secret(manager, out, peer);
-        return true;
-    } __except (*code = GetExceptionCode(), callException(*code)) { return false; }
-}
-bool destroyGuarded(void* peer)
-{
-    __try {
-        const auto fn = (*reinterpret_cast<DtorFn* const*>(peer))[0];
-        if (!memory::inGameModule(reinterpret_cast<const void*>(fn))) return false;
-        fn(peer, 0);
-        return true;
-    } __except (callException(GetExceptionCode())) { return false; }
-}
-}
-
-bool initialize()
-{
-    auto* const site = net::site(Site::ClientHandshakeSecretSite);
-    if (!site) { (notice::failOnce("GameKey.nbD105", L"Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet", "Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet"), log().warn(L"Bot: the game's key exchange was not found - switching to a bot on its own connection is unavailable on RakNet")); return false; }
-    std::int32_t ctorRel = 0, secretRel = 0, vtableRel = 0;
-    if (!memory::copyGuarded(site + 0x2c, &ctorRel, sizeof ctorRel) || !memory::copyGuarded(site + 0x40, &secretRel, sizeof secretRel)
-        || !memory::copyGuarded(site + 0x48, &vtableRel, sizeof vtableRel)) {
-        (notice::failOnce("GameKey.nbD109", L"Bot: cannot read the game's key exchange", "Bot: cannot read the game's key exchange"), log().warn(L"Bot: cannot read the game's key exchange")); return false;
-    }
-    void* const ctor = site + 0x30 + ctorRel;
-    void* const secret = site + 0x44 + secretRel;
-    const void* const vtable = site + 0x4c + vtableRel;
-    if (!memory::inGameModule(ctor) || !memory::inGameModule(secret) || !memory::inGameModule(vtable)) {
-        (notice::failOnce("GameKey.nbD115", L"Bot: the game's key exchange points outside the game", "Bot: the game's key exchange points outside the game"), log().warn(L"Bot: the game's key exchange points outside the game")); return false;
-    }
-    g_ctor = reinterpret_cast<CtorFn>(ctor);
-    g_secret = reinterpret_cast<SecretFn>(secret);
-    g_keyManagerVtable = vtable;
-    return true;
-}
-void* secretTarget() { return reinterpret_cast<void*>(g_secret); }
-void setOriginal(SecretFn original) { g_original = original; }
-
-void* onComputeSecret(SecretFn original, void* self, void* out, const void* peer)
-{
-    void* const result = original(self, out, peer);
-    const auto gameKey = net::gameLoginKey();
-    if (gameKey.empty()) return result;
-    {
-        std::lock_guard lock(g_mutex);
-        if (self == g_held && g_heldKey == gameKey) return result;
-    }
-    const void* const table = readVtable(self);
-    const auto key = table ? publicKeyOf(self) : std::nullopt;
-    std::lock_guard lock(g_mutex);
-    if (!key || !sameKey(*key, gameKey)) {
-        if (g_mismatchLogged < 8) {
-            ++g_mismatchLogged;
-            log().info(L"Bot: the game computed a shared secret with another key ({} [{}]; the game's login key {} [{}])",
-                key ? shortHash(*key) : std::wstring(L"unreadable"), key ? describeKey(*key) : std::wstring(L"-"), shortHash(gameKey), describeKey(gameKey));
-        }
-        return result;
-    }
-    g_held = self; g_heldVtable = table; g_heldKey = gameKey;
-    if (g_logged < 16) { ++g_logged; log().info(L"Bot: holding the game's login key manager (key {} [{}])", shortHash(gameKey), describeKey(*key)); }
-    return result;
-}
-
-bool held()
-{
-    const auto gameKey = net::gameLoginKey();
-    std::lock_guard lock(g_mutex);
-    return g_held && !gameKey.empty() && g_heldKey == gameKey;
 }
 
 void noteClientData(const void* loginInfo)
@@ -206,33 +123,6 @@ std::optional<std::vector<std::uint8_t>> sign(const std::string& x5u, const std:
     const auto raw = crypto::ecdsaDerToRaw({reinterpret_cast<const std::uint8_t*>(signature->data()), signature->size()}, 48);
     if (!raw) return fail(std::format(L"the signature is not a P-384 DER signature ({} bytes)", signature->size()));
     return raw;
-}
-
-std::optional<std::vector<std::uint8_t>> sharedSecret(const std::string& peerX5u)
-{
-    if (!g_ctor || !g_secret || peerX5u.empty()) return std::nullopt;
-    const auto gameKey = net::gameLoginKey();
-    std::lock_guard lock(g_mutex);
-    if (!g_held || gameKey.empty() || g_heldKey != gameKey) return std::nullopt;
-    const auto key = readVtable(g_held) == g_heldVtable ? publicKeyOf(g_held) : std::nullopt;
-    if (!key || !sameKey(*key, gameKey)) {
-        log().warn(L"Bot: the game's login key manager changed; cannot compute the shared secret");
-        g_held = nullptr; g_heldVtable = nullptr; g_heldKey.clear();
-        return std::nullopt;
-    }
-    const std::string peerKey = peerX5u;
-    alignas(16) std::uint8_t peer[kKeyManagerSize]{};
-    alignas(16) std::uint8_t out[kStringSize]{};
-    bool constructed = false;
-    unsigned code = 0;
-    const bool ok = computeGuarded(g_original ? g_original : g_secret, g_held, &peerKey, peer, out, &constructed, &code);
-    std::optional<std::string> secret;
-    if (ok) secret = gamestring::read(out);
-    if (ok) gamestring::destroy(out);
-    if (constructed && readVtable(peer) == g_keyManagerVtable && !destroyGuarded(peer)) log().warn(L"Bot: destroying the server's key faulted");
-    if (!ok) { log().warn(L"Bot: the game's key exchange faulted ({:#x}, {})", code, constructed ? L"in computeSecret" : L"building the server's key"); return std::nullopt; }
-    if (!secret || secret->empty()) { log().warn(L"Bot: the game's key exchange returned nothing (the server's key may be invalid)"); return std::nullopt; }
-    return std::vector<std::uint8_t>(secret->begin(), secret->end());
 }
 
 void release()

@@ -17,8 +17,9 @@ void requestIfMissing(bool localServerRunning)
     auto& data = GameData::instance();
     std::lock_guard lock(g_mutex);
     g_serial = 0;
-    if (!g_closed && localServerRunning && !data.playerAlt() && serverplayers::ownId(g_id))
-        g_serial = data.playerSerial();
+    const auto serial = data.playerSerial();
+    if (!g_closed && localServerRunning && !data.playerAlt() && serverplayers::ownId(g_id)
+        && data.playerSerial() == serial) g_serial = serial;
 }
 
 void onServerTick(void* session)
@@ -31,7 +32,7 @@ void onServerTick(void* session)
         return;
     }
     const void* actor = serverplayers::sessionActor(session, g_id);
-    if (actor && data.setPlayerAlt(const_cast<void*>(actor))) g_serial = 0;
+    if (actor && data.setPlayerAlt(const_cast<void*>(actor), g_serial)) g_serial = 0;
 }
 
 void shutdown()

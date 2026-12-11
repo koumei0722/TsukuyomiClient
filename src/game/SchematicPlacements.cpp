@@ -62,6 +62,9 @@ try {
         || !read(j,"enabled",p.enabled) || !read(j,"render",p.render)
         || !read(j,"locked",p.locked) || !read(j,"color",p.color)) return false;
     if (p.rotation < 0 || p.rotation > 3 || mirror < 0 || mirror > 2 || p.color < 0 || p.color > 7) return false;
+    constexpr int kMinXZ = -30000000, kMaxXZ = 30000000;
+    constexpr int kMinY = -64, kMaxY = 319;
+    if (p.x < kMinXZ || p.x > kMaxXZ || p.z < kMinXZ || p.z > kMaxXZ || p.y < kMinY || p.y > kMaxY) return false;
     p.name = toUtf16(name); p.schematic = toUtf16(schematic); p.mirror = static_cast<Mirror>(mirror);
     if (p.schematic.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos
         || p.schematic == L"." || p.schematic == L"..") return false;
@@ -110,12 +113,15 @@ try {
 Box placementBox(const PlacementSpec& p, int sx, int sy, int sz)
 {
     const auto f = rotation::transformedFootprint(p.rotation,static_cast<int>(p.mirror),p.x,p.z,sx,sz);
-    return {f.x0,p.y,f.z0,f.x1,p.y+sy,f.z1};
+    const auto top = static_cast<std::int64_t>(p.y) + sy;
+    if (sy <= 0 || top > INT32_MAX || f.x0 >= f.x1 || f.z0 >= f.z1) return {};
+    return {f.x0,p.y,f.z0,f.x1,static_cast<int>(top),f.z1};
 }
 bool placementSpan(const PlacementSpec& p, int sx, int sy, int sz, int axis, std::int64_t& lo, std::int64_t& hi)
 {
     if (axis < 0 || axis > 2 || sx <= 0 || sy <= 0 || sz <= 0) return false;
     const Box b = placementBox(p,sx,sy,sz);
+    if (b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1) return false;
     const int low[3]{b.x0,b.y0,b.z0}, high[3]{b.x1,b.y1,b.z1};
     lo = low[axis]; hi = static_cast<std::int64_t>(high[axis])-1;
     if (hi < lo) return false;

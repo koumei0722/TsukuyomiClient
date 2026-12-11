@@ -1,6 +1,8 @@
 #include "modules/ContainerRestock.h"
 
+#include "bot/ContainerScreen.h"
 #include "config/Config.h"
+#include "config/WriteSwitches.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "core/Strings.h"
@@ -27,6 +29,8 @@ constexpr unsigned long long kContentWaitMs = 500;
 constexpr unsigned long long kContentApplyMs = 100;
 constexpr unsigned long long kContentBeforeScreenMs = 2000;
 constexpr unsigned long long kNoStorageGiveUpMs = 1000;
+constexpr unsigned long long kTypeGiveUpMs = 1000;
+constexpr std::uint8_t kShulkerBoxType = 0x19;
 constexpr unsigned long long kCloseWaitMs = 1500;
 constexpr unsigned kMaxLogs = 64;
 constexpr const char* kStorage = "container_items";
@@ -69,6 +73,9 @@ MenuItem ContainerRestock::buildMenu()
     children.push_back(menu::choice(
         L"Screen", {L"Close", L"Keep open"}, [this] { return m_screenMode.load(std::memory_order_relaxed); },
         [this](int value) { m_screenMode.store(value == kKeepOpen ? kKeepOpen : kClose, std::memory_order_relaxed); }));
+    children.push_back(menu::toggle(
+        L"Shulker boxes only", [this] { return m_shulkerOnly.load(std::memory_order_relaxed); },
+        [this] { m_shulkerOnly.store(!m_shulkerOnly.load(std::memory_order_relaxed), std::memory_order_relaxed); }));
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
     item.isOn = [this] { return enabled(); };
@@ -80,12 +87,14 @@ void ContainerRestock::loadConfig(const tsukuyomi::Json& section)
     Module::loadConfig(section);
     const int mode = Config::getInt(section, "screen", kClose);
     m_screenMode.store(mode == kKeepOpen ? kKeepOpen : kClose, std::memory_order_relaxed);
+    m_shulkerOnly.store(Config::getBool(section, "shulkerOnly", false), std::memory_order_relaxed);
 }
 
 void ContainerRestock::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["screen"] = m_screenMode.load(std::memory_order_relaxed);
+    section["shulkerOnly"] = m_shulkerOnly.load(std::memory_order_relaxed);
 }
 
 void ContainerRestock::onScansReady()
@@ -131,6 +140,13 @@ bool ContainerRestock::willRun(const void* ctrl) const
     return ctrl != nullptr && ctrl == m_ctrl && (m_phase == Phase::Waiting || m_phase == Phase::Running);
 }
 
+void ContainerRestock::deferClose()
+{
+    m_closeRequested = true;
+    m_closingSince = GetTickCount64();
+    m_closingMark = GameData::instance().replyMark();
+}
+
 void ContainerRestock::onScreenCreated(void* ctrl)
 {
     reset();
@@ -164,15 +180,16 @@ void ContainerRestock::onScreenTick()
             m_op.aborted = true;
             if (!advanceOp()) return;
         }
-        m_phase = Phase::Finished;
-        return;
+        skip();
+        if (m_phase != Phase::Closing) return;
     }
     if (m_phase == Phase::Waiting) prepare();
     if (m_phase == Phase::Running) run();
     if (m_phase == Phase::Closing) {
         const unsigned long long waited = GetTickCount64() - m_closingSince;
-        const bool overdue = m_pressed > 0 && GameData::instance().replyOverdue(m_closingMark, kCloseWaitMs);
-        if (m_pressed == 0 || !pendingPredictions() || overdue) {
+        const bool needsReply = m_pressed > 0 || m_closeRequested;
+        const bool overdue = needsReply && GameData::instance().replyOverdue(m_closingMark, kCloseWaitMs);
+        if (!needsReply || !pendingPredictions() || overdue) {
             if (overdue && m_said < kMaxLogs) {
                 ++m_said;
                 log().warn(L"ContainerRestock: closed the screen before the server confirmed every move (waited {} ms)", waited);
@@ -222,6 +239,7 @@ void ContainerRestock::prepare()
         if (age >= kNoStorageGiveUpMs) m_phase = Phase::Finished;
         return;
     }
+    if (m_shulkerOnly.load(std::memory_order_relaxed) && !isShulkerBox(age)) return;
     if (MaterialCollector::instance().busyOn(m_ctrl)) return;
     const char* arrival = nullptr;
     for (int i = 0; i < storage && arrival == nullptr; ++i) {
@@ -247,6 +265,41 @@ void ContainerRestock::prepare()
                    age, storage, room, toUtf16(arrival));
     }
     m_phase = Phase::Running;
+}
+
+bool ContainerRestock::isShulkerBox(unsigned long long age)
+{
+    std::uint8_t type = 0;
+    const bool blocked = writes::blocked("ContainerRestock:shulkerOnly");
+    if (blocked || !bot::containerscreen::lastQueriedType(GetCurrentThreadId(), m_createdAt, type)) {
+        if (!blocked && age < kTypeGiveUpMs) return false;
+        if (m_said < kMaxLogs) {
+            ++m_said;
+            log().info(L"ContainerRestock: skipped a container whose type could not be read (Shulker boxes only)");
+        }
+        skip();
+        return false;
+    }
+    if (type == kShulkerBoxType) return true;
+    if (m_said < kMaxLogs) {
+        ++m_said;
+        log().info(L"ContainerRestock: skipped a container that is not a shulker box (block actor type {})", static_cast<int>(type));
+    }
+    skip();
+    return false;
+}
+
+void ContainerRestock::skip()
+{
+    if (m_closeRequested) {
+        m_phase = Phase::Closing;
+        if (m_pressed > 0) {
+            m_closingSince = GetTickCount64();
+            m_closingMark = GameData::instance().replyMark();
+        }
+    } else {
+        m_phase = Phase::Finished;
+    }
 }
 
 void ContainerRestock::run()
@@ -288,6 +341,11 @@ bool ContainerRestock::nextOp()
         op.active = true;
         op.source = source;
         op.name = cui::itemName(sourceStack);
+        op.aux = cui::auxOf(sourceStack);
+        if (op.name.empty() || !cui::tagHashOf(sourceStack, op.tagHash)) {
+            m_stuck.push_back(want);
+            continue;
+        }
         for (const SlotRef& slot : slots) {
             const void* stack = cui::stackAt(slot.first, slot.second);
             if (isStuck(slot) || emptyStack(stack) || !stackable(stack, sourceStack)) continue;
@@ -317,14 +375,32 @@ bool ContainerRestock::advanceOp()
         m_op.presses.pop_front();
         const void* cursor = cui::cursorStack();
         const bool cursorEmpty = emptyStack(cursor);
+        const auto matches = [&](const void* stack) {
+            std::uint64_t hash = 0;
+            return !emptyStack(stack) && cui::itemName(stack) == m_op.name && cui::auxOf(stack) == m_op.aux
+                && cui::tagHashOf(stack, hash) && hash == m_op.tagHash;
+        };
+        if (press.when != When::CursorEmpty && !cursorEmpty
+            && (m_op.carry == 0 || cui::countOf(cursor) != m_op.carry || !matches(cursor))) {
+            notice::failOnce("ContainerRestock.cursorChanged", L"ContainerRestock: the cursor stack changed",
+                             modtext::Text{"tsukuyomi.notice.ContainerRestock.cursorChanged", "Restock stopped because the cursor stack changed."});
+            m_op = Op{};
+            m_phase = Phase::Finished;
+            return false;
+        }
         bool ok = true;
+        int expectedCarry = 0;
         switch (press.when) {
-        case When::Always: break;
-        case When::CursorEmpty: ok = cursorEmpty; break;
+        case When::CursorEmpty: {
+            const void* source = cui::stackAt(press.slot.first, press.slot.second);
+            ok = cursorEmpty && matches(source);
+            if (ok) expectedCarry = cui::countOf(source);
+            break;
+        }
         case When::CursorHoldsSource: {
             const void* target = cui::stackAt(press.slot.first, press.slot.second);
-            ok = !cursorEmpty && cui::itemName(cursor) == m_op.name && stackable(target, cursor)
-                 && cui::countOf(target) < cui::maxStackOf(target);
+            ok = !cursorEmpty && stackable(target, cursor) && cui::countOf(target) < cui::maxStackOf(target);
+            if (ok) expectedCarry = std::max(0, m_op.carry - (cui::maxStackOf(target) - cui::countOf(target)));
             break;
         }
         case When::CursorNotEmpty: ok = !cursorEmpty; break;
@@ -371,7 +447,19 @@ bool ContainerRestock::advanceOp()
             m_phase = Phase::Finished;
             return false;
         }
-        if (press.when == When::CursorNotEmpty && !emptyStack(cui::cursorStack())) {
+        m_op.carry = expectedCarry;
+        const void* after = cui::cursorStack();
+        if (emptyStack(after)) {
+            m_op.presses.clear();
+        } else if (press.when != When::CursorNotEmpty
+                   && (cui::countOf(after) != expectedCarry || !matches(after))) {
+            notice::failOnce("ContainerRestock.cursorChanged", L"ContainerRestock: the cursor stack changed",
+                             modtext::Text{"tsukuyomi.notice.ContainerRestock.cursorChanged", "Restock stopped because the cursor stack changed."});
+            m_op = Op{};
+            m_phase = Phase::Finished;
+            return false;
+        }
+        if (press.when == When::CursorNotEmpty && !emptyStack(after)) {
             notice::failOnce("ContainerRestock.returnFailed", L"ContainerRestock: could not return the held stack",
                              "ContainerRestock: return the held stack manually");
             m_op = Op{};
@@ -408,8 +496,10 @@ void ContainerRestock::finish()
     if (!line.empty()) say({"tsukuyomi.chat.containerRestock.taken", "Restock: %s", {std::move(line)}});
     if (closeAfter() || m_closeRequested) {
         m_phase = Phase::Closing;
-        m_closingSince = GetTickCount64();
-        m_closingMark = GameData::instance().replyMark();
+        if (m_pressed > 0 || !m_closeRequested) {
+            m_closingSince = GetTickCount64();
+            m_closingMark = GameData::instance().replyMark();
+        }
     } else {
         m_phase = Phase::Finished;
     }

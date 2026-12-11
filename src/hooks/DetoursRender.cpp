@@ -9,6 +9,7 @@
 #include "memory/Scanner.h"
 #include "modules/DebugScreen.h"
 #include "modules/AppleSkin.h"
+#include "modules/ForceUnicodeFont.h"
 #include "modules/EffectTimer.h"
 #include "modules/NoRender.h"
 #include "modules/BlockEntityOptimizer.h"
@@ -118,7 +119,6 @@ void __fastcall detourLegacyParticleInsert(void* frameBuilder, void* description
     }
 }
 namespace {
-namespace {
 
 constexpr int kInsertShape[] = {
     0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xC8, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00,
@@ -143,7 +143,6 @@ bool functionBounds(const std::byte* inside, std::uintptr_t& begin, std::uintptr
     return true;
 }
 }
-}
 
 std::byte* directCallTarget(const std::byte* at)
 {
@@ -162,7 +161,6 @@ std::byte* directCallTarget(const std::byte* at)
     return target;
 }
 namespace {
-namespace {
 
 bool hasInsertShape(const std::byte* fn)
 {
@@ -172,7 +170,6 @@ bool hasInsertShape(const std::byte* fn)
         }
     }
     return true;
-}
 }
 }
 
@@ -233,6 +230,7 @@ std::byte* resolveLegacyParticleInsert()
 void __fastcall detourRenderCurrentFrame(void* self, float delta)
 {
     customguiscale::onFrame();
+    ForceUnicodeFont::instance().onFrame();
     DebugScreen::onFrameRendered();
     GameData::instance().noteFrame();
     if (g_renderCurrentFrame != nullptr) {
@@ -271,7 +269,7 @@ void __fastcall detourBeRenderLoop(void* renderer, void* ctx, unsigned int shado
 {
     void* source = nullptr;
     if (renderer != nullptr) {
-        auto* const at = static_cast<unsigned char*>(renderer) + 0x978;
+        auto* const at = static_cast<unsigned char*>(renderer) + 0x980;
         if (!memory::copyGuarded(at, &source, sizeof(source))) {
             source = nullptr;
         }

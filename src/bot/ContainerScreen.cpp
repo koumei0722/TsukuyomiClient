@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstring>
 #include <intrin.h>
+#include <mutex>
 #include <utility>
 
 namespace tsukuyomi::bot::containerscreen {
@@ -30,6 +31,7 @@ using GetterFn = void*(__fastcall*)(void* self);
 using HolderFn = void*(__fastcall*)(void* self, void* out);
 using DeleteFn = void*(__fastcall*)(void* self, unsigned flags);
 using CountsFn = void(__fastcall*)(void* counts);
+using NameMakeFn = void*(__fastcall*)(void* out, const std::string* text);
 
 struct Layout {
     void* containerAt = nullptr;
@@ -46,6 +48,7 @@ struct Layout {
     void* weakRef = nullptr;
     void* nameAt = nullptr;
     void* customNameAt = nullptr;
+    NameMakeFn nameMake = nullptr;
     std::uint32_t refPosition = 0, refRuntime = 0, refWeak = 0, runtimeField = 0;
     std::uint32_t refOwnerActor = 0, refOwnerPlayer = 0, refOwnerPosition = 0, refOwnerType = 0, enderField = 0;
 };
@@ -54,6 +57,13 @@ bool g_ready = false;
 std::atomic<bool> g_hooked{false};
 
 std::atomic<bool> g_active{false};
+std::atomic<DWORD> g_viewThread{0};
+void* g_viewPlayer = nullptr;
+bool onViewThread()
+{
+    return g_viewThread.load(std::memory_order_acquire) == GetCurrentThreadId()
+        && g_active.load(std::memory_order_acquire);
+}
 std::int32_t g_position[3] = {};
 void* g_container = nullptr;
 std::atomic<std::uint8_t> g_window{kNoWindow};
@@ -188,23 +198,10 @@ bool claimModelGuarded(void* model)
         return true;
     } __except (filter(GetExceptionCode())) { return false; }
 }
-bool writeGameStringGuarded(void* out, const char* text, std::size_t size)
+bool makeNameGuarded(void* out, const std::string* title)
 {
-    auto* const at = static_cast<std::byte*>(out);
-    void* heap = nullptr;
-    if (size >= 16) {
-        if (size >= 0x1000 - 1) return false;
-        heap = hooks::callGameAllocate(size + 1);
-        if (!heap) return false;
-    }
     __try {
-        std::memset(at, 0, 0x20);
-        char* const data = heap ? static_cast<char*>(heap) : reinterpret_cast<char*>(at);
-        std::memcpy(data, text, size);
-        data[size] = '\0';
-        if (heap) *reinterpret_cast<void**>(at) = heap;
-        *reinterpret_cast<std::size_t*>(at + 0x10) = size;
-        *reinterpret_cast<std::size_t*>(at + 0x18) = heap ? size : 15;
+        g.nameMake(out, title);
         return true;
     } __except (filter(GetExceptionCode())) { return false; }
 }
@@ -258,25 +255,27 @@ bool initialize()
     auto* const weakSite = net::site(Site::LevelContainerWeakRefSite);
     auto* const nameAt = net::site(Site::ContainerNameAt);
     auto* const customNameAt = net::site(Site::ContainerCustomNameAt);
-    if (!at || !range || !openSite || !createSite || !simpleSite || !modelSite || !weakRef || !weakSite || !nameAt || !customNameAt) {
+    auto* const nameMakeSite = net::site(Site::ContainerNameMakeSite);
+    if (!at || !range || !openSite || !createSite || !simpleSite || !modelSite || !weakRef || !weakSite || !nameAt || !customNameAt || !nameMakeSite) {
         (notice::failOnce("ContainerScreen.nbD247", L"Bot: the chest screen signatures are missing; inventory views are unavailable", "Bot: the chest screen signatures are missing; inventory views are unavailable"), log().warn(L"Bot: the chest screen signatures are missing; inventory views are unavailable"));
         return false;
     }
     Layout l;
     l.containerAt = at; l.inRange = range;
     l.clientField = field(openSite, 3); l.stackSlot = field(openSite, 0xd); l.factorySlot = field(openSite, 0x2b); l.openModelField = field(openSite, 0x39);
-    const auto* small = reinterpret_cast<const char*>(relTarget(createSite, 0x3f, 0x43));
-    l.create = reinterpret_cast<CreateFn>(const_cast<std::byte*>(relTarget(createSite, 0x66, 0x6a)));
-    l.pushSlot = field(createSite, 0x71);
+    const auto* small = reinterpret_cast<const char*>(relTarget(createSite, 3, 7));
+    l.create = reinterpret_cast<CreateFn>(const_cast<std::byte*>(relTarget(createSite, 0x2a, 0x2e)));
+    l.pushSlot = field(createSite, 0x35);
     l.containerCtor = reinterpret_cast<ContainerCtorFn>(const_cast<std::byte*>(relTarget(simpleSite, 0xd, 0x11)));
     l.simpleVtable = const_cast<std::byte*>(relTarget(simpleSite, 0x15, 0x19));
     l.sizeField = field(simpleSite, 0x22); l.itemsField = field(simpleSite, 0x2d);
     l.resize = reinterpret_cast<ResizeFn>(const_cast<std::byte*>(relTarget(simpleSite, 0x50, 0x54)));
-    const auto modelBase = static_cast<std::uint8_t>(modelSite[0x30]);
+    const auto modelBase = static_cast<std::uint8_t>(modelSite[0x3d]);
     l.positionField = field(modelSite, 6) - modelBase; l.actorField = field(modelSite, 0x17) - modelBase;
     l.typeField = field(modelSite, 0x22) - modelBase;
-    l.modelVtable = const_cast<std::byte*>(relTarget(modelSite, 0x29, 0x2d));
+    l.modelVtable = const_cast<std::byte*>(relTarget(modelSite, 0x36, 0x3a));
     l.weakRef = weakRef; l.nameAt = nameAt; l.customNameAt = customNameAt;
+    l.nameMake = reinterpret_cast<NameMakeFn>(const_cast<std::byte*>(relTarget(nameMakeSite, 0xb, 0xf)));
     l.refPosition = static_cast<std::uint8_t>(weakSite[0x18]); l.runtimeField = field(weakSite, 0x24);
     l.refRuntime = static_cast<std::uint8_t>(weakSite[0x2a]); l.refWeak = static_cast<std::uint8_t>(weakSite[0x31]);
     {
@@ -302,7 +301,7 @@ bool initialize()
         && getter[2] == 0x41 && getter[3] == setter[2] && getter[4] == 0xc3 && std::memcmp(name, kSmallScreenName, sizeof name) == 0;
     l.idField = setter[2];
     const auto plausibleOffset = [](std::uint32_t v) { return v > 0 && v < 0x2000; };
-    if (!shaped || !inMainModule(l.create) || !inMainModule(l.containerCtor) || !inMainModule(l.simpleVtable) || !inMainModule(l.resize)
+    if (!shaped || !inMainModule(l.create) || !inMainModule(l.nameMake) || !inMainModule(l.containerCtor) || !inMainModule(l.simpleVtable) || !inMainModule(l.resize)
         || !inMainModule(l.modelVtable) || !plausibleOffset(l.clientField) || !plausibleOffset(l.stackSlot) || !plausibleOffset(l.factorySlot)
         || !plausibleOffset(l.openModelField) || !plausibleOffset(l.pushSlot) || !plausibleOffset(l.sizeField) || l.itemsField != l.sizeField + 8
         || !plausibleOffset(l.positionField) || !plausibleOffset(l.actorField) || !plausibleOffset(l.typeField) || !sameFunction
@@ -324,36 +323,52 @@ void* customNameAtTarget() { return g.customNameAt; }
 void setHooked(bool hooked) { g_hooked.store(hooked && g_ready, std::memory_order_release); }
 bool available() { return g_ready && g_hooked.load(std::memory_order_acquire); }
 
+namespace {
+struct Query {
+    unsigned long long at = 0;
+    std::uint8_t type = 0;
+};
+thread_local Query t_query;
+}
+
+bool lastQueriedType(unsigned long thread, unsigned long long since, std::uint8_t& type)
+{
+    if (thread != GetCurrentThreadId() || t_query.at == 0 || t_query.at < since) return false;
+    type = t_query.type;
+    return true;
+}
+
 void* onContainerAt(ContainerAtFn original, void* player, std::uint8_t type, const void* position)
 {
-    if (type == kChestType && g_active.load(std::memory_order_acquire) && position && samePosition(position)) return g_container;
+    t_query = Query{GetTickCount64(), type};
+    if (type == kChestType && onViewThread() && player == g_viewPlayer && position && samePosition(position)) return g_container;
     return original(player, type, position);
 }
 void* onWeakRef(WeakRefFn original, void* model, void* out)
 {
     void* const result = original(model, out);
-    if (g_active.load(std::memory_order_acquire) && out && g_container && g_owner) fillWeakRefGuarded(static_cast<std::byte*>(out), g_container, g_owner);
+    if (onViewThread() && out && g_container && g_owner) fillWeakRefGuarded(static_cast<std::byte*>(out), g_container, g_owner);
     if (out && model && botscreen::anyBotPlayerScreen() && fillEnderRefGuarded(static_cast<std::byte*>(out), model) && canLog())
         log().info(L"Bot: pointed a bot's ender chest screen at the bot's own ender chest");
     return result;
 }
 void* onNameAt(NameAtFn original, void* model, void* out, const void* position)
 {
-    if (g_active.load(std::memory_order_acquire) && out && position && samePosition(position)
-        && writeGameStringGuarded(out, g_title.data(), g_title.size()))
+    if (onViewThread() && out && position && samePosition(position)
+        && makeNameGuarded(out, &g_title))
         return out;
-    if (g_active.load(std::memory_order_acquire) && out && position && samePosition(position))
+    if (onViewThread() && out && position && samePosition(position))
         notice::failOnce("ContainerScreen.name", L"Bot: container name could not be written", "Bot container name could not be displayed");
     return original(model, out, position);
 }
 bool onCustomNameAt(CustomNameAtFn original, void* controller, const void* position)
 {
-    if (g_active.load(std::memory_order_acquire) && position && samePosition(position)) return true;
+    if (onViewThread() && position && samePosition(position)) return true;
     return original(controller, position);
 }
 bool onInRange(InRangeFn original, void* model, float pickRange)
 {
-    if (g_active.load(std::memory_order_acquire) && model && claimModelGuarded(model)) {
+    if (onViewThread() && model && claimModelGuarded(model)) {
         if (!g_assigned.exchange(true, std::memory_order_acq_rel) && canLog())
             log().info(L"Bot: the chest screen took window {}", g_window.load(std::memory_order_relaxed));
         return true;
@@ -374,6 +389,8 @@ std::optional<std::string> open(const std::string& title, std::uint8_t window, s
     g_position[0] = x; g_position[1] = y; g_position[2] = z;
     g_title = title;
     g_window.store(window, std::memory_order_relaxed); g_assigned.store(false, std::memory_order_relaxed); g_gone = false;
+    g_viewPlayer = player;
+    g_viewThread.store(GetCurrentThreadId(), std::memory_order_release);
     const auto result = openGuarded(player, &screen);
     if (result == OpenResult::Opened) {
         if (canLog()) log().info(L"Bot: pushed the chest screen at ({}, {}, {}) for window {}", x, y, z, window);
@@ -395,7 +412,7 @@ bool gone() { return g_gone; }
 void finish() { g_assigned.store(false, std::memory_order_relaxed); }
 void poll()
 {
-    if (!g_scene && !g_container && !g_owner) return;
+    if (g_viewThread.load(std::memory_order_acquire) != GetCurrentThreadId() || (!g_scene && !g_container && !g_owner)) return;
     if (g_counts && usesGuarded(g_counts) > 1) return;
     g_gone = true;
     void* const counts = std::exchange(g_counts, nullptr);

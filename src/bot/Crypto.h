@@ -28,7 +28,6 @@ public:
     std::vector<std::uint8_t> publicY() const;
     std::vector<std::uint8_t> spkiDer() const;
     std::vector<std::uint8_t> signDigest(std::span<const std::uint8_t>) const;
-    std::optional<std::vector<std::uint8_t>> sharedSecret(std::span<const std::uint8_t> peerSpkiDer) const;
 private:
     BCRYPT_KEY_HANDLE key_ = nullptr;
     Curve curve_ = Curve::P256;

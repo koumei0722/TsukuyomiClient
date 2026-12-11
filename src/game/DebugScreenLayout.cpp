@@ -1,203 +1,273 @@
 #include "game/DebugScreenLayout.h"
 
-#include <cstdio>
-#include <cstring>
 #include "core/Json.h"
+#include "core/Strings.h"
+
+#include <cstdio>
+#include <utility>
 
 namespace tsukuyomi::dbgscreen {
 
 namespace {
 
 using json = tsukuyomi::Json;
+using dbgtext::Group;
+using dbgtext::Side;
 
 json named(const std::string& name, const json& body)
 {
     return json{{name, body}};
 }
 
-void bindName(Column column, char kind, int row, char* out, std::size_t cap)
+std::string slotName(Column column, int slot)
 {
-    if (out == nullptr || cap == 0) return;
-    out[0] = '\0';
-    if (row < 0 || row >= kRowsPerColumn) return;
-    const int written = std::snprintf(out, cap, "#tk_f3_%c%c%02d",
-                                      column == Column::Left ? 'l' : 'r', kind, row);
-    if (written < 0 || static_cast<std::size_t>(written) >= cap) out[0] = '\0';
+    char name[16]{};
+    std::snprintf(name, sizeof(name), "#tk_f3_%c%02d", column == Column::Left ? 'l' : 'r', slot);
+    return name;
 }
 
-json line(Column column, int row)
+std::string& slotText(Slot& slot, SlotText kind)
 {
-    char visible[16]{};
-    char blank[16]{};
-    char text[16]{};
-    visibleBindName(column, row, visible, sizeof visible);
-    blankBindName(column, row, blank, sizeof blank);
-    textBindName(column, row, text, sizeof text);
-    const char side = column == Column::Left ? 'l' : 'r';
-    const char* anchor = column == Column::Left ? "top_left" : "top_right";
-    char name[16]{};
-    char rowName[24]{};
-    char blankName[24]{};
-    char bgName[24]{};
-    std::snprintf(name, sizeof name, "tk_f3_%c%02d", side, row);
-    std::snprintf(rowName, sizeof rowName, "%s_row", name);
-    std::snprintf(blankName, sizeof blankName, "%s_blank", name);
-    std::snprintf(bgName, sizeof bgName, "%s_bg", name);
+    return slot.text[static_cast<std::size_t>(kind)];
+}
 
-    const json label = {{"type", "label"}, {"text", text}, {"shadow", false},
-                        {"color", "$tab_unchecked_text_color"}, {"layer", 1},
-                        {"anchor_from", anchor}, {"anchor_to", anchor},
-                        {"offset", {column == Column::Left ? 1 : -1, 0}},
-                        {"bindings", json::array({{{"binding_name", text},
-                                                   {"binding_condition", "always_when_visible"}}})}};
-    const json background = {{"type", "image"}, {"texture", "textures/ui/White"},
-                             {"color", "$coin_screen_callout_bevel_color"},
-                             {"size", {"100%c + 2px", "100%c"}},
-                             {"anchor_from", anchor}, {"anchor_to", anchor},
-                             {"bindings", json::array({
-                                 {{"binding_name", "#hud_text_background_alpha"},
-                                  {"binding_name_override", "#alpha"}}
-                             })},
-                             {"controls", json::array({named(text + 1, label)})}};
-    const json rowPanel = {{"type", "panel"}, {"size", {"100%", "100%c"}},
-                           {"bindings", json::array({{{"binding_name", visible},
-                                                      {"binding_name_override", "#visible"},
-                                                      {"binding_condition", "always"}}})},
-                           {"controls", json::array({named(bgName, background)})}};
-    const json blankLabel = {{"type", "label"}, {"text", text}, {"shadow", false},
-                             {"bindings", json::array({
-                                 {{"binding_name", text}, {"binding_condition", "always_when_visible"}},
-                                 {{"binding_name", blank}, {"binding_name_override", "#visible"},
-                                  {"binding_condition", "always"}}
-                             })}};
-    const json outer = {{"type", "panel"}, {"size", {"100%", "100%c"}},
-                        {"controls", json::array({named(rowName, rowPanel), named(blankName, blankLabel)})}};
-    return named(name, outer);
+void appendRow(std::string& label, std::string_view row)
+{
+    if (!label.empty()) label += '\n';
+    label += row.empty() ? " " : row;
+}
+
+}
+
+std::string textBindName(Column column, int slot, SlotText text)
+{
+    return slotName(column, slot) + '_' + "tnvx"[static_cast<int>(text)];
+}
+
+std::string boolBindName(Column column, int slot, SlotFlag flag)
+{
+    const int index = static_cast<int>(flag);
+    const int accentStart = static_cast<int>(SlotFlag::Accent0);
+    auto name = slotName(column, slot) + '_';
+    if (index < accentStart) name += "shfgi"[index];
+    else name += std::string("a") + static_cast<char>('0' + index - accentStart);
+    return name;
+}
+
+Arranged arrange(const dbgtext::Collector& contents, ColumnState& state, int maxHeight,
+                 displaytext::Translate translate)
+{
+    Arranged out{};
+    int height[] = {2, 2};
+    const auto isFull = [&](int side) {
+        return height[side] >= maxHeight || out.counts[side] == kSlotsPerColumn;
+    };
+
+    int priorityRows[] = {0, 0};
+    for (const auto& line : contents.priorityLines()) {
+        const int side = priorityRows[0] > priorityRows[1] ? 1 : 0;
+        appendRow(slotText(out.slots[side][0], SlotText::Lines), line);
+        ++priorityRows[side];
+    }
+    for (int side = 0; side < 2; ++side) {
+        if (priorityRows[side] == 0) continue;
+        ++out.counts[side];
+        height[side] += priorityRows[side] * 9 + 9;
+    }
+
+    constexpr auto groupCount = static_cast<std::size_t>(Group::Count);
+    std::array<Group, groupCount> order{};
+    std::array<bool, groupCount> pending{};
+    std::size_t count = 0;
+    for (const Group group : contents.groupOrder()) {
+        if (contents.contents(group).empty()) continue;
+        pending[static_cast<std::size_t>(group)] = true;
+        if (group != Group::Misc) order[count++] = group;
+    }
+
+    const auto put = [&](Group group, int side) {
+        auto& slot = out.slots[side][out.counts[side]++];
+        slot.group = group;
+        const auto& info = dbgtext::groupInfo(group);
+        if (info.titleKey) slotText(slot, SlotText::Title) = displaytext::show(translate, info.titleKey, info.titleEnglish);
+        const auto& groupContents = contents.contents(group);
+        for (const auto& fact : groupContents.facts) {
+            appendRow(slotText(slot, SlotText::Names), fact.name + ':');
+            appendRow(slotText(slot, SlotText::Values), fact.value);
+        }
+        for (const auto& line : groupContents.lines)
+            appendRow(slotText(slot, SlotText::Lines), line);
+        const auto rows = groupContents.lines.size() + groupContents.facts.size();
+        height[side] += (static_cast<int>(rows) + (info.titleKey ? 1 : 0)) * 9 + 9;
+        pending[static_cast<std::size_t>(group)] = false;
+    };
+
+    int miscSide = -1;
+    for (int side = 0; side < 2; ++side) {
+        for (int i = 0; i < state.counts[side] && !isFull(side); ++i) {
+            const Group group = state.previous[side][i];
+            if (group == Group::Misc) miscSide = side;
+            else if (pending[static_cast<std::size_t>(group)]) put(group, side);
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const Group group = order[i];
+        if (!pending[static_cast<std::size_t>(group)]) continue;
+        const Side preferred = dbgtext::groupInfo(group).preferred;
+        if (preferred == Side::Left && !isFull(0)) put(group, 0);
+        if (preferred == Side::Right && !isFull(1)) put(group, 1);
+    }
+    const auto putWhereFits = [&](Group group) {
+        if (!isFull(0) && (height[0] < height[1] || isFull(1))) put(group, 0);
+        else if (!isFull(1)) put(group, 1);
+        else ++out.dropped;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const Group group = order[i];
+        if (pending[static_cast<std::size_t>(group)]) putWhereFits(group);
+    }
+    if (pending[static_cast<std::size_t>(Group::Misc)]) {
+        if (miscSide < 0) {
+            const Side preferred = dbgtext::groupInfo(Group::Misc).preferred;
+            if (preferred == Side::Left) miscSide = 0;
+            if (preferred == Side::Right) miscSide = 1;
+        }
+        if (miscSide >= 0 && !isFull(miscSide)) put(Group::Misc, miscSide);
+        else putWhereFits(Group::Misc);
+    }
+
+    state.reset();
+    for (int side = 0; side < 2; ++side) {
+        for (int slot = priorityRows[side] > 0 ? 1 : 0; slot < out.counts[side]; ++slot)
+            state.previous[side][state.counts[side]++] = out.slots[side][slot].group;
+    }
+    return out;
+}
+
+std::size_t escapeLabel(std::string_view text, char* out, std::size_t capacity)
+{
+    if (capacity == 0) return 0;
+    std::size_t length = 0;
+    std::size_t copied = 0;
+    for (const char c : text) {
+        const std::size_t need = c == '%' ? 2 : 1;
+        if (need > capacity - 1 - length) break;
+        out[length++] = c;
+        if (c == '%') out[length++] = '%';
+        ++copied;
+    }
+    length -= copied - utf8PrefixSize(text, copied);
+    out[length] = '\0';
+    return length;
+}
+
+namespace {
+
+json alwaysGlobalVisible(const std::string& bindingName);
+
+json label(const std::string& text, const char* color)
+{
+    return {{"type", "label"}, {"text", text}, {"color", color}, {"shadow", false}, {"layer", 1}};
+}
+
+json boundLabel(const std::string& binding, const char* color)
+{
+    auto node = label(binding, color);
+    node["bindings"] = json::array({{{"binding_name", binding}, {"binding_condition", "always_when_visible"}}});
+    return node;
+}
+
+json background(const char* color, const json& size)
+{
+    return {{"type", "image"}, {"texture", "textures/ui/White"}, {"color", color}, {"size", size},
+            {"bindings", json::array({{{"binding_name", "#hud_text_background_alpha"},
+                                       {"binding_name_override", "#alpha"}}})}};
+}
+
+json groupSlot(Column column, int slot)
+{
+    constexpr const char* kWhite = "$generic_button_text_color";
+    constexpr const char* kText = "$tab_unchecked_text_color";
+    const bool left = column == Column::Left;
+    const char* anchor = left ? "top_left" : "top_right";
+    const auto name = slotName(column, slot).substr(1);
+    const auto titleName = name + "_title_label";
+    const auto titleBarName = name + "_title_bar";
+    const auto titleBinding = textBindName(column, slot, SlotText::Title);
+    const auto shown = [&](SlotFlag flag) { return alwaysGlobalVisible(boolBindName(column, slot, flag)); };
+
+    auto title = boundLabel(titleBinding, kWhite);
+    title["offset"] = {4, 1};
+    title["anchor_from"] = title["anchor_to"] = "top_left";
+    auto titleBar = background("$sidebar_bg_color", {"100%sm", "100%c"});
+    titleBar["bindings"].push_back(shown(SlotFlag::Title));
+    titleBar["controls"] = json::array({named(titleName, title)});
+
+    auto names = boundLabel(textBindName(column, slot, SlotText::Names), kText);
+    names["text_alignment"] = "right";
+    const json facts = {{"type", "stack_panel"}, {"orientation", "horizontal"}, {"size", {"100%c", "100%cm"}},
+                        {"bindings", json::array({shown(SlotFlag::Facts)})},
+                        {"controls", json::array({
+                            named("names_label", names),
+                            named("spacer", {{"type", "panel"}, {"size", {3, 0}}}),
+                            named("values_label", boundLabel(textBindName(column, slot, SlotText::Values),
+                                                           "$realms_neutral_dimmer_text_color"))})}};
+    const json gap = {{"type", "panel"}, {"size", {0, 2}}, {"bindings", json::array({shown(SlotFlag::Gap)})}};
+    auto lines = boundLabel(textBindName(column, slot, SlotText::Lines), kText);
+    lines["bindings"].push_back(shown(SlotFlag::Lines));
+
+    auto sizerLabel = label("#text", kWhite);
+    sizerLabel["alpha"] = 0;
+    sizerLabel["bindings"] = json::array({{{"binding_type", "view"}, {"binding_condition", "always_when_visible"},
+        {"source_control_name", titleName}, {"source_property_name", titleBinding}, {"target_property_name", "#text"}}});
+    const json titleSizer = {{"type", "panel"}, {"size", {"100%c + 3px", 0}},
+                             {"bindings", json::array({{{"binding_type", "view"}, {"binding_condition", "always"},
+                                {"source_control_name", titleBarName}, {"source_property_name", "#visible"},
+                                {"target_property_name", "#visible"}}})},
+                             {"controls", json::array({named("title_sizer_label", sizerLabel)})}};
+    const json body = {{"type", "stack_panel"}, {"orientation", "vertical"}, {"size", {"100%cm", "100%c"}},
+                       {"anchor_from", "top_left"}, {"anchor_to", "top_left"}, {"offset", {1, 1}},
+                       {"controls", json::array({named("facts", facts), named("gap", gap),
+                                                named("lines_label", lines), named("title_sizer", titleSizer)})}};
+    auto bodyBg = background("$coin_screen_callout_bevel_color", {"100%c + 2px", "100%c + 2px"});
+    bodyBg["controls"] = json::array({named("body", body)});
+    const json inner = {{"type", "stack_panel"}, {"orientation", "vertical"}, {"size", {"100%cm", "100%c"}},
+                        {"controls", json::array({named(titleBarName, titleBar), named("body_bg", bodyBg)})}};
+
+    constexpr const char* colors[] = {
+        "$generic_button_text_color", "$gamepad_y_button_text_color", "$boss_health_bar_color",
+        "$alert_label_background_color", "$b_color_format", "$6_color_format", "$material_quartz_color",
+        "$gamepad_a_button_text_color", "$gamepad_b_button_text_color", "$a_color_format",
+    };
+    static_assert(std::size(colors) == kAccentCount);
+    json accents = json::array();
+    for (int i = 0; i < kAccentCount; ++i) {
+        accents.push_back(named("accent_" + std::to_string(i),
+            {{"type", "image"}, {"texture", "textures/ui/White"}, {"color", colors[i]}, {"size", {"100%", "100%"}},
+             {"bindings", json::array({shown(accentFlag(i))})}}));
+    }
+    const json accent = {{"type", "panel"}, {"size", {1, "100%sm"}}, {"offset", {left ? -2 : 2, 0}},
+                         {"anchor_from", anchor}, {"anchor_to", anchor}, {"controls", std::move(accents)}};
+    const json box = {{"type", "panel"}, {"size", {"100%cm", "100%cm"}}, {"anchor_from", anchor}, {"anchor_to", anchor},
+                      {"controls", json::array({named("inner", inner), named("accent", accent)})}};
+    const json boxRow = {{"type", "panel"}, {"size", {"100%", "100%cm"}}, {"controls", json::array({named("box", box)})}};
+    const json stack = {{"type", "stack_panel"}, {"orientation", "vertical"}, {"size", {"100%", "100%c"}},
+                        {"controls", json::array({named("box_row", boxRow), named("spacer", {{"type", "panel"}, {"size", {"100%", 7}}})})}};
+    return named(name, {{"type", "panel"}, {"size", {"100%", "100%c"}},
+                        {"bindings", json::array({shown(SlotFlag::Visible)})},
+                        {"controls", json::array({named("slot_stack", stack)})}});
 }
 
 json column(Column side)
 {
     json controls = json::array();
-    for (int row = 0; row < kRowsPerColumn; ++row) controls.push_back(line(side, row));
+    for (int slot = 0; slot < kSlotsPerColumn; ++slot) controls.push_back(groupSlot(side, slot));
     const bool left = side == Column::Left;
     return {{"type", "stack_panel"}, {"orientation", "vertical"},
-            {"anchor_from", left ? "top_left" : "top_right"},
-            {"anchor_to", left ? "top_left" : "top_right"},
-            {"offset", {left ? 2 : -2, 2}}, {"size", {"50%", "100%"}},
-            {"controls", controls}};
+            {"anchor_from", left ? "top_left" : "top_right"}, {"anchor_to", left ? "top_left" : "top_right"},
+            {"offset", {left ? 2 : -2, 1}}, {"size", {"50%", "100%"}}, {"controls", std::move(controls)}};
 }
 
-struct Group {
-    const char* name = nullptr;
-    LineRef lines[32]{};
-    int n = 0;
-};
-
-}
-
-void visibleBindName(Column column, int row, char* out, std::size_t cap)
-{
-    bindName(column, 'v', row, out, cap);
-}
-
-void blankBindName(Column column, int row, char* out, std::size_t cap)
-{
-    bindName(column, 'b', row, out, cap);
-}
-
-void textBindName(Column column, int row, char* out, std::size_t cap)
-{
-    bindName(column, 't', row, out, cap);
-}
-
-void arrange(const Contribution* items, int count, Arranged& out)
-{
-    out.rows[0] = 0;
-    out.rows[1] = 0;
-    out.dropped[0] = 0;
-    out.dropped[1] = 0;
-
-    const auto push = [&out](int side, LineRef ref) {
-        if (out.rows[side] < kRowsPerColumn) {
-            out.line[side][out.rows[side]] = ref;
-            ++out.rows[side];
-        } else {
-            ++out.dropped[side];
-        }
-    };
-
-    LineRef regular[kElementCount * kMaxRowsPerElement];
-    int regularCount = 0;
-    Group groups[16];
-    int groupCount = 0;
-
-    if (items != nullptr) {
-        for (int i = 0; i < count; ++i) {
-            const Contribution& item = items[i];
-            if (item.element < 0 || item.element >= kElementCount) continue;
-            const Element& element = kElements[item.element];
-            const std::int8_t contribution = static_cast<std::int8_t>(i);
-            switch (element.port) {
-            case Port::Priority: {
-                for (int row = 0; row < item.rows; ++row) {
-                    const int side = out.rows[0] > out.rows[1] ? 1 : 0;
-                    push(side, LineRef{contribution, static_cast<std::int8_t>(row)});
-                }
-                break;
-            }
-            case Port::Regular: {
-                for (int row = 0; row < item.rows; ++row) {
-                    if (regularCount < kElementCount * kMaxRowsPerElement) {
-                        regular[regularCount++] = LineRef{contribution, static_cast<std::int8_t>(row)};
-                    }
-                }
-                break;
-            }
-            case Port::Group: {
-                if (!item.groupPresent) break;
-                Group* group = nullptr;
-                for (int g = 0; g < groupCount; ++g) {
-                    if (element.group != nullptr && groups[g].name != nullptr &&
-                        std::strcmp(groups[g].name, element.group) == 0) {
-                        group = &groups[g];
-                        break;
-                    }
-                }
-                if (group == nullptr && groupCount < 16) {
-                    group = &groups[groupCount++];
-                    group->name = element.group;
-                }
-                if (group != nullptr) {
-                    for (int row = 0; row < item.rows; ++row) {
-                        if (group->n < 32) {
-                            group->lines[group->n++] = LineRef{contribution, static_cast<std::int8_t>(row)};
-                        }
-                    }
-                }
-                break;
-            }
-            }
-        }
-    }
-
-    if (out.rows[0] > 0) push(0, LineRef{kBlankLine, 0});
-    if (out.rows[1] > 0) push(1, LineRef{kBlankLine, 0});
-
-    if (regularCount > 0) {
-        const int half = (regularCount + 1) / 2;
-        for (int i = 0; i < half; ++i) push(0, regular[i]);
-        push(0, LineRef{kBlankLine, 0});
-        for (int i = half; i < regularCount; ++i) push(1, regular[i]);
-        if (half < regularCount) push(1, LineRef{kBlankLine, 0});
-    }
-
-    const int groupHalf = (groupCount + 1) / 2;
-    for (int g = 0; g < groupCount; ++g) {
-        if (groups[g].n == 0) continue;
-        const int side = g < groupHalf ? 0 : 1;
-        for (int i = 0; i < groups[g].n; ++i) push(side, groups[g].lines[i]);
-        push(side, LineRef{kBlankLine, 0});
-    }
 }
 
 std::string layoutJson()

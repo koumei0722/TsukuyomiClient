@@ -4,7 +4,7 @@
 #include <map>
 
 namespace tsukuyomi::bot {
-inline constexpr char kGameVersion[] = "1.26.60";
+inline constexpr char kGameVersion[] = "1.26.70";
 template<class T> struct Result {
     std::optional<T> value;
     std::string error;
@@ -36,7 +36,7 @@ Result<std::string> deviceToken(IHttp&, XblSession&);
 Result<XstsToken> sisuAuthorize(IHttp&, XblSession&, const MsaToken&, const std::string& deviceToken, const std::string& relyingParty);
 struct PlayFabLogin { std::string sessionTicket, playFabId; };
 Result<PlayFabLogin> playFabLogin(IHttp&, const XstsToken&);
-Result<std::string> mcSessionStart(IHttp&, const std::string& sessionTicket, const std::string& mcDeviceId);
+Result<std::string> mcSessionStart(IHttp&, const std::string& sessionTicket, const std::string& mcDeviceId, const std::string& language);
 Result<std::string> multiplayerToken(IHttp&, const std::string& mcToken, const crypto::EcKey&);
 Result<std::string> multiplayerToken(IHttp&, const std::string& mcToken, std::span<const std::uint8_t> spki);
 struct AuthCache {
@@ -46,7 +46,7 @@ struct AuthCache {
     std::map<std::string, XstsToken, std::less<>> xsts;
     std::optional<PlayFabLogin> playFab;
     std::int64_t playFabUntilUnix = 0;
-    std::string mcToken;
+    std::string mcToken, mcLanguage;
     std::int64_t mcUntilUnix = 0;
     std::int64_t clockSkew100ns = 0;
     bool empty() const { return !msa && deviceToken.empty() && xsts.empty() && !playFab && mcToken.empty(); }
@@ -57,7 +57,7 @@ struct LoginMaterial {
     std::string foreignToken;
     std::string xboxLiveAuthorization;
 };
-Result<LoginMaterial> prepareLogin(IHttp&, StoredAccount&, std::span<const std::uint8_t> foreignSpki = {}, bool xboxLive = false,
+Result<LoginMaterial> prepareLogin(IHttp&, StoredAccount&, const std::string& language, std::span<const std::uint8_t> foreignSpki = {}, bool xboxLive = false,
     AuthCache* cache = nullptr);
 Result<std::string> xboxLiveAuthorization(IHttp&, StoredAccount&, AuthCache* cache = nullptr);
 Result<StoredAccount> completeFirstLogin(IHttp&, const MsaToken&);

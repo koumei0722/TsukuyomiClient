@@ -46,10 +46,10 @@ std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign, 
     if (!built) return std::nullopt;
     return Login(std::move(*built));
 }
-std::optional<Login> fromHost(const Host& host, const std::string& name)
+std::optional<Login> fromHost(const Host& host, const std::string& name, const std::string& language)
 {
     if (!host.known()) return std::nullopt;
-    auto built = build(tsukuyomi::Json{{"Token", host.token_}}, defaultClientData(name, {}, host.address_),
+    auto built = build(tsukuyomi::Json{{"Token", host.token_}}, defaultClientData(name, {}, host.address_, language),
         [&](const tsukuyomi::Json& claims) { return clientDataJwt(*host.key_, claims); });
     if (!built) return std::nullopt;
     return Login(std::move(*built));

@@ -199,6 +199,7 @@ bool JEI::isCreative(void* model) const
 
 int JEI::onTabFilter(void* self, const void* item, const std::uint8_t* flag)
 {
+    if (!available()) return g_tabFilter(self, item, flag);
     void* const model = modelOf(self);
     if (model != nullptr) {
         m_craftingModel = model;
@@ -214,6 +215,7 @@ int JEI::onTabFilter(void* self, const void* item, const std::uint8_t* flag)
 
 int JEI::onSearchFilter(void* self, const void* item, const std::uint8_t* flag)
 {
+    if (!available()) return g_searchFilter(self, item, flag);
     void* const model = modelOf(self);
     if (model != nullptr) {
         m_craftingModel = model;

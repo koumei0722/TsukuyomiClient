@@ -34,6 +34,7 @@ public:
 
 protected:
     void onEnabledChanged(bool enabled) override;
+    void onUpdate() override;
 
 private:
     ShowInvisible() = default;
@@ -43,7 +44,8 @@ private:
     void resolveSpectator();
     bool itemFound(std::size_t item) const;
 
-    bool m_show[kItemCount] = {true, true, true, true};
+    std::atomic_bool m_show[kItemCount] = {true, true, true, true};
+    std::atomic_bool m_patchesDirty{false};
     std::vector<Patch> m_patches[kItemCount];
 };
 

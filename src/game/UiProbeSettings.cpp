@@ -154,16 +154,14 @@ void releaseOwnString(unsigned char* slot)
 
 bool buildOwnComponent(unsigned char* dest, const void* donor, const char* id, size_t idLength,
                        const char* nameKey, size_t nameKeyLength,
-                       unsigned char type = kCompTypeGroupInfo, void* boolProvider = nullptr,
-                       std::uintptr_t originalBase = 0)
+                       unsigned char type = kCompTypeGroupInfo, void* boolProvider = nullptr)
 {
     if (donor == nullptr || !memory::isReadable(donor, kCompSize)) {
         return false;
     }
     std::memcpy(dest, donor, kCompSize);
 
-    const auto donorBase =
-        (originalBase != 0) ? originalBase : reinterpret_cast<std::uintptr_t>(donor);
+    const auto donorBase = reinterpret_cast<std::uintptr_t>(donor);
     const auto ownBase = reinterpret_cast<std::uintptr_t>(dest);
     for (size_t off = 0; off + sizeof(std::uintptr_t) <= kCompSize; off += sizeof(std::uintptr_t)) {
         std::uintptr_t word = 0;
@@ -434,21 +432,11 @@ void onSettingsGroupRegister(void* registry, const void* idView, void* provider)
 
 std::uintptr_t g_ownViewPool[kMaxOwnProviders][2]{};
 
-std::atomic<void*> g_donorByType[16]{};
-
-struct DonorTemplate {
-    unsigned char bytes[kCompSize];
-    std::uintptr_t base;
-    bool ready;
-};
-
-DonorTemplate g_donorTemplate[2]{};
-
 void* findDonorByType(unsigned char type, const char* const* candidates, size_t count)
 {
     void* const registry = g_settingsRegistry.load();
     if (registry == nullptr) {
-        return (type < 16) ? g_donorByType[type].load() : nullptr;
+        return nullptr;
     }
     for (size_t i = 0; i < count; ++i) {
         std::uintptr_t view[2] = {reinterpret_cast<std::uintptr_t>(candidates[i]),
@@ -459,16 +447,7 @@ void* findDonorByType(unsigned char type, const char* const* candidates, size_t 
             return found;
         }
     }
-    void* const warm = (type < 16) ? g_donorByType[type].load() : nullptr;
-    if (warm == nullptr) {
-        return nullptr;
-    }
-    if (!memory::isReadable(warm, kCompType + 1)
-        || static_cast<const unsigned char*>(warm)[kCompType] != type) {
-        g_donorByType[type].store(nullptr);
-        return nullptr;
-    }
-    return warm;
+    return nullptr;
 }
 
 void* findBooleanDonor()
@@ -579,7 +558,7 @@ void* findRegistryNode(void* registry, const std::wstring& id);
 
 bool callStdFunctionInto(void* fn, void* out);
 
-bool ensureOwnItem(size_t index)
+bool ensureOwnItem(size_t index, const void* numberDonor = nullptr)
 {
     if (index >= g_ownItemCount.load() || index >= kMaxOwnItems) {
         return false;
@@ -599,11 +578,10 @@ bool ensureOwnItem(size_t index)
     const bool isGroup = (item.type == kCompTypeGroupInfo);
     void* donor = nullptr;
     void* providerDonor = nullptr;
-    std::uintptr_t donorBase = 0;
     if (isGroup) {
         donor = g_ownGroupDonor.load();
     } else if (item.type == 2) {
-        donor = findNumberDonor();
+        donor = numberDonor != nullptr ? const_cast<void*>(numberDonor) : findNumberDonor();
         providerDonor = donor;
     } else if (item.type == 5) {
         donor = findActionDonor();
@@ -631,15 +609,6 @@ bool ensureOwnItem(size_t index)
     } else {
         donor = findBooleanDonor();
         providerDonor = donor;
-    }
-    if (donor == nullptr && item.type == 5 && g_donorTemplate[1].ready) {
-        donor = g_donorTemplate[1].bytes;
-        providerDonor = donor;
-        donorBase = g_donorTemplate[1].base;
-    }
-    if (donor == nullptr && item.type == 4 && g_donorTemplate[0].ready) {
-        donor = g_donorTemplate[0].bytes;
-        donorBase = g_donorTemplate[0].base;
     }
     if (donor == nullptr) {
         g_ownItemsIncomplete.store(true);
@@ -704,7 +673,7 @@ bool ensureOwnItem(size_t index)
     }
     const size_t idLength = std::strlen(item.id);
     if (!buildOwnComponent(comp, donor, item.id, idLength, item.nameKey,
-                           std::strlen(item.nameKey), item.type, provider, donorBase)) {
+                           std::strlen(item.nameKey), item.type, provider)) {
         hooks::callGameFree(comp);
         if (provider) hooks::callGameFree(provider);
         return false;
@@ -780,9 +749,6 @@ void rebuildOwnComponents(void* groupDonor)
         }
     }
     g_textSettle.index.store(-1);
-    for (auto& slot : g_donorByType) {
-        slot.store(nullptr);
-    }
 
     auto* const section = static_cast<unsigned char*>(hooks::callGameAllocate(kCompSize));
     const bool sectionOk =
@@ -1050,6 +1016,7 @@ void onGuiScaleGroupBuilt(void* out, int which)
     }
     const size_t count = (vec[1] - vec[0]) / 8;
     size_t at = count;
+    const void* slider = nullptr;
     for (size_t i = 0; i < count; ++i) {
         void* comp = nullptr;
         std::memcpy(&comp, reinterpret_cast<const void*>(vec[0] + i * 8), sizeof(comp));
@@ -1057,7 +1024,7 @@ void onGuiScaleGroupBuilt(void* out, int which)
             continue;
         }
         if (static_cast<const unsigned char*>(comp)[kCompType] == 2) {
-            g_donorByType[2].store(comp);
+            slider = comp;
         }
         if (at == count && customguiscale::isCustomComponentId(readCompId(comp))) {
             at = i;
@@ -1068,8 +1035,8 @@ void onGuiScaleGroupBuilt(void* out, int which)
         return;
     }
     buildOwnItems();
-    const int slider = g_guiScaleSliders[which].load();
-    if (slider < 0 || !ensureOwnItem(static_cast<size_t>(slider))) {
+    const int sliderItem = g_guiScaleSliders[which].load();
+    if (sliderItem < 0 || slider == nullptr || !ensureOwnItem(static_cast<size_t>(sliderItem), slider)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) {
             {
@@ -1079,7 +1046,7 @@ void onGuiScaleGroupBuilt(void* out, int which)
         }
         return;
     }
-    void* const own = g_ownItems[static_cast<size_t>(slider)].comp;
+    void* const own = g_ownItems[static_cast<size_t>(sliderItem)].comp;
     if (own == nullptr || g_guiScaleInserted[which].exchange(own) == own) {
         static std::atomic<bool> told{false};
         if (own != nullptr && !told.exchange(true)) {
@@ -1291,18 +1258,8 @@ void onSettingsFindComponent(void* , void* out, const void* idView)
         std::memcpy(&comp, out, sizeof(comp));
         if (comp != 0 && memory::isReadable(reinterpret_cast<const void*>(comp), kCompType + 1)) {
             const auto kind = reinterpret_cast<const unsigned char*>(comp)[kCompType];
-            if (kind < 16) {
-                g_donorByType[kind].store(reinterpret_cast<void*>(comp));
-                if ((kind == 4 || kind == 5) && !g_donorTemplate[kind - 4].ready
-                    && memory::isReadable(reinterpret_cast<const void*>(comp), kCompSize)) {
-                    std::memcpy(g_donorTemplate[kind - 4].bytes, reinterpret_cast<const void*>(comp),
-                                kCompSize);
-                    g_donorTemplate[kind - 4].base = comp;
-                    g_donorTemplate[kind - 4].ready = true;
-                }
-                if (g_ownItemsIncomplete.exchange(false)) {
-                    requestOwnPublishAllTabs();
-                }
+            if (kind < 16 && g_ownItemsIncomplete.exchange(false)) {
+                requestOwnPublishAllTabs();
             }
         }
     }

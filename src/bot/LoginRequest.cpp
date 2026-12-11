@@ -67,8 +67,9 @@ std::string stableUuid(std::string_view seed)
     return result;
 }
 tsukuyomi::Json defaultClientData(const std::string& gamertag, const std::string& playFabId, const std::string& serverAddress,
-    const std::string& givenDeviceId, const std::string& givenSelfId)
+    const std::string& language, const std::string& givenDeviceId, const std::string& givenSelfId)
 {
+    if (language.empty()) return {};
     std::string lowerId = playFabId;
     std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
@@ -86,7 +87,7 @@ tsukuyomi::Json defaultClientData(const std::string& gamertag, const std::string
         {"CapeImageHeight", 0}, {"CapeImageWidth", 0}, {"CapeOnClassicSkin", false},
         {"ClientRandomId", std::bit_cast<std::int64_t>(bits)}, {"CurrentInputMode", 2}, {"DefaultInputMode", 2},
         {"DeviceModel", ""}, {"DeviceOS", 1}, {"DeviceId", deviceId}, {"GameVersion", kGameVersion}, {"GuiScale", -1},
-        {"FilterProfanity", false}, {"ClientEditorConnectionIntent", 0}, {"ClientIsEditorCapable", false}, {"LanguageCode", "ja_JP"},
+        {"FilterProfanity", false}, {"ClientEditorConnectionIntent", 0}, {"ClientIsEditorCapable", false}, {"LanguageCode", language},
         {"PersonaSkin", false}, {"PlatformOfflineId", ""}, {"PlatformOnlineId", ""}, {"PremiumSkin", false},
         {"SelfSignedId", selfId}, {"ServerAddress", serverAddress}, {"SkinAnimationData", ""}, {"SkinData", base64::encode(skin)},
         {"SkinGeometryData", base64::encode("{}")}, {"SkinGeometryDataEngineVersion", base64::encode("0.0.0")},

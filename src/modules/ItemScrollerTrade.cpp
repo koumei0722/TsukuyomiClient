@@ -26,7 +26,6 @@ namespace tsukuyomi {
 namespace {
 namespace cui = containerui;
 std::recursive_mutex favoritesMutex;
-std::map<std::pair<int, int>, itemscrollerlogic::Ingredient> gainItems;
 constexpr char kTradeResult[] = "trade2_result_item";
 constexpr int kMaxTiers = 8;
 constexpr int kMaxOffersPerTier = 64;
@@ -423,9 +422,20 @@ void ItemScroller::tradeTick()
         m_tradeJobs.erase(m_tradeJobs.begin());
         return;
     }
+    const bool countGain = m_autoTradeWanted && m_autoTradePhase == 1 && m_villagerTradeOnOpenThrowResults;
+    const Ingredient gain = countGain ? ingredientOf(sell) : Ingredient{};
+    int gainBefore = 0;
+    const bool gainKnown = countGain && !gain.empty() && gain.tagKnown && countInPlayer(gain, gainBefore);
+    if (countGain && !gainKnown) {
+        notice::failOnce("ItemScroller.tradeInventory", L"ItemScroller: could not identify the inventory before trading.", "Trade results will be kept.");
+    }
     const int payBefore = countItemInPlayer(tradeui::offerBuyA(o));
     shiftClick(result);
     const int payAfter = countItemInPlayer(tradeui::offerBuyA(o));
+    int gainAfter = 0;
+    if (gainKnown && countInPlayer(gain, gainAfter) && gainAfter > gainBefore) {
+        addTradeGain(gain, gainAfter - gainBefore);
+    }
 
     if (payAfter >= payBefore) {
         m_tradeJobs.erase(m_tradeJobs.begin());
@@ -460,7 +470,7 @@ void ItemScroller::tradeScreenTick(bool offstack)
     if (middle && !m_tradeMiddleWas) {
         int tier = -1;
         int index = -1;
-        if (tradeui::hovered(tier, index, 1500)) {
+        if (tradeRowUnderPointer(tier, index)) {
             toggleFavorite(tier, index, comboHeld(m_keys[kModifierToggleVillagerGlobalFavorite].keys, true));
         }
     }
@@ -471,6 +481,29 @@ void ItemScroller::tradeScreenTick(bool offstack)
 
     tradeTick();
 
+}
+
+void ItemScroller::tradeRowProbed(std::uintptr_t, const void* bag)
+{
+    ItemScroller& self = instance();
+    if (!tradeui::parseRow(bag, self.m_probedTier, self.m_probedIndex)) {
+        self.m_probedTier = -1;
+        self.m_probedIndex = -1;
+    }
+}
+
+bool ItemScroller::tradeRowUnderPointer(int& tier, int& index)
+{
+    cui::ButtonHandler fn = nullptr;
+    std::uintptr_t a = 0;
+    if (!cui::hoveredButton(fn, a)
+        || reinterpret_cast<std::uintptr_t>(fn) != reinterpret_cast<std::uintptr_t>(&ItemScroller::tradeRowProbed)
+        || m_probedTier < 0 || m_probedIndex < 0) {
+        return false;
+    }
+    tier = m_probedTier;
+    index = m_probedIndex;
+    return true;
 }
 
 void ItemScroller::updateFavView(void* ctrl)
@@ -686,33 +719,7 @@ void ItemScroller::autoTradeTick(void* ctrl)
         }
         const int queued = tradeFavorites();
         m_autoTradeGains.clear();
-        gainItems.clear();
-        if (m_villagerTradeOnOpenThrowResults) {
-            for (const TradeJob& j : m_tradeJobs) {
-                const void* const o = tradeui::offer(ctrl, j.tier, j.index);
-                if (!o) continue;
-                const Ingredient item = ingredientOf(tradeui::offerSell(o));
-                if (item.empty() || !item.tagKnown) continue;
-                int before = 0;
-                bool known = true;
-                for (const Slot& slot : slotsOf(Group::Player)) {
-                    const void* stack = stackOf(slot);
-                    if (!stack) {
-                        notice::failOnce("ItemScroller.tradeInventory", L"ItemScroller: could not identify the inventory before trading.", "Trade results will be kept.");
-                        known = false;
-                        break;
-                    }
-                    if (cui::isEmpty(stack)) continue;
-                    const Ingredient candidate = ingredientOf(stack);
-                    if (!candidate.tagKnown || candidate.empty()) { known = false; break; }
-                    if (candidate.same(item)) before += cui::countOf(stack);
-                }
-                if (known) {
-                    gainItems[{j.tier, j.index}] = item;
-                    m_autoTradeGains.push_back(GainBase{j.tier, j.index, before});
-                }
-            }
-        }
+        m_autoTradeInputsReturned = false;
         if (queued == 0) {
             closeAutoTradeScreen(L"had nothing to trade");
             return;
@@ -722,6 +729,21 @@ void ItemScroller::autoTradeTick(void* ctrl)
     }
     case 1:
         if (!m_tradeJobs.empty() || !m_jobs.empty()) {
+            return;
+        }
+        if (!m_autoTradeInputsReturned) {
+            m_autoTradeInputsReturned = true;
+            pushJob([this]() {
+                if (!budgetLeft()) return false;
+                clearTradeInputs();
+                for (const Slot& s : slotsOf(Group::TradeIn)) {
+                    if (!isEmptySlot(s)) {
+                        log().warn(L"ItemScroller: auto trade could not move the leftover payment back to the inventory (inventory full?)");
+                        break;
+                    }
+                }
+                return true;
+            });
             return;
         }
         if (m_villagerTradeOnOpenThrowResults && !m_autoTradeGains.empty()) {
@@ -742,33 +764,40 @@ void ItemScroller::autoTradeTick(void* ctrl)
     }
 }
 
-void ItemScroller::startThrowResults(void* ctrl)
+void ItemScroller::addTradeGain(const Ingredient& item, int count)
+{
+    for (TradeGain& g : m_autoTradeGains) {
+        if (g.item.same(item)) {
+            g.count += count;
+            return;
+        }
+    }
+    m_autoTradeGains.push_back(TradeGain{item, count});
+}
+
+bool ItemScroller::countInPlayer(const Ingredient& item, int& count) const
+{
+    count = 0;
+    for (const Slot& slot : slotsOf(Group::Player)) {
+        const void* const stack = stackOf(slot);
+        if (stack == nullptr) return false;
+        if (cui::isEmpty(stack)) continue;
+        const Ingredient candidate = ingredientOf(stack);
+        if (!candidate.tagKnown || candidate.empty()) return false;
+        if (candidate.same(item)) count += cui::countOf(stack);
+    }
+    return true;
+}
+
+void ItemScroller::startThrowResults(void*)
 {
     struct Want {
         Ingredient item;
         int count = 0;
     };
     auto wants = std::make_shared<std::vector<Want>>();
-    std::set<std::string> seen;
-    for (const GainBase& g : m_autoTradeGains) {
-        const void* const o = tradeui::offer(ctrl, g.tier, g.index);
-        if (o == nullptr) {
-            continue;
-        }
-        const void* const sell = tradeui::offerSell(o);
-        if (cui::isEmpty(sell)) {
-            continue;
-        }
-        const auto baseline = gainItems.find({g.tier, g.index});
-        const Ingredient item = ingredientOf(sell);
-        if (baseline == gainItems.end() || !item.same(baseline->second)) continue;
-        if (!seen.insert(std::format("{}|{}|{}", item.name, item.aux, item.tag)).second) continue;
-        int gained = -g.before;
-        for (const Slot& slot : slotsOf(Group::Player)) {
-            const void* stack = stackOf(slot);
-            if (matchesIngredient(stack, item)) gained += cui::countOf(stack);
-        }
-        if (gained > 0) wants->push_back(Want{item, gained});
+    for (const TradeGain& g : m_autoTradeGains) {
+        if (g.count > 0) wants->push_back(Want{g.item, g.count});
     }
     if (!wants->empty()) {
         std::wstring text;

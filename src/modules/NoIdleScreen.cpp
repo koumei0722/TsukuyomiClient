@@ -27,10 +27,7 @@ void NoIdleScreen::onScansReady()
     std::byte* const site = Scanner::instance().address(Target::IdleTimerRouteLoop);
     if (site == nullptr) {
         {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("NoIdleScreen.signature", L"NoIdleScreen: unavailable because its required signature was not found.", "NoIdleScreen: unavailable because its required signature was not found.");
-            }
+            notice::failOnce("NoIdleScreen.signature", L"NoIdleScreen: unavailable because its required signature was not found.", "NoIdleScreen: unavailable because its required signature was not found.");
         }
         return;
     }

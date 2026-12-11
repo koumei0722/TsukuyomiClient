@@ -22,10 +22,10 @@ public:
 private:
     UiSound() = default;
 
-    static constexpr std::ptrdiff_t kControlBlock = 0x1188;
-    static constexpr std::ptrdiff_t kSoundPlayer = 0x1198;
-    static constexpr std::ptrdiff_t kListener = 0x11b0;
-    static constexpr std::size_t kSelfSize = 0x1311;
+    static inline std::ptrdiff_t kControlBlock = 0;
+    static inline std::ptrdiff_t kSoundPlayer = 0;
+    static inline std::ptrdiff_t kListener = 0;
+    static inline std::size_t kSelfSize = 0;
 
     static bool selfIsAlive(const void* self);
 

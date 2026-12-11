@@ -11,7 +11,7 @@ namespace tsukuyomi {
 
 namespace {
 
-constexpr std::size_t kSiteOffset = 49;
+constexpr std::size_t kSiteOffset = 51;
 constexpr unsigned char kSiteHead[] = {0x3C, 0x03, 0x0F, 0x95, 0xC0};
 constexpr std::size_t kImmediateOffset = 1;
 
@@ -28,10 +28,7 @@ void NoScreenDelay::onScansReady()
     std::byte* const function = Scanner::instance().address(Target::OreUiSceneCanPop);
     if (function == nullptr) {
         {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("NoScreenDelay.signature", L"NoScreenDelay: unavailable because its required signature was not found.", "NoScreenDelay: unavailable because its required signature was not found.");
-            }
+            notice::failOnce("NoScreenDelay.signature", L"NoScreenDelay: unavailable because its required signature was not found.", "NoScreenDelay: unavailable because its required signature was not found.");
         }
         return;
     }

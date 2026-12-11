@@ -144,12 +144,20 @@ S.inputs.push([e,e.type]);
 e.type="password";
 }
 };
+S.restoreInput=function(e){
+try{if(e[0].type==="password")e[0].type=e[1]||"text";}catch(x){}
+};
 S.restoreInputs=function(){
-for(var i=0;i<S.inputs.length;i++){var e=S.inputs[i];try{if(e[0].type==="password")e[0].type=e[1]||"text";}catch(x){}}
+S.inputs.forEach(S.restoreInput);
 S.inputs=[];
 };
 S.onMut=function(ms){
 S.forget(ms);
+S.inputs=S.inputs.filter(function(e){
+if(document.documentElement.contains(e[0]))return true;
+S.restoreInput(e);
+return false;
+});
 S.list=S.list.filter(function(e){
 if(document.documentElement.contains(e[0]))return true;
 if(e[0].nodeValue===e[2])e[0].nodeValue=e[1];

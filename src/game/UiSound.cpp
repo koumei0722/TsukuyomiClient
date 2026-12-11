@@ -4,7 +4,10 @@
 
 #include <Windows.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 #include "core/Logger.h"
 #include "hooks/HookManager.h"
@@ -47,6 +50,36 @@ SsoString makeString(const char* text)
     return out;
 }
 
+std::ptrdiff_t findDisp32(const unsigned char* code, std::size_t length, std::initializer_list<unsigned char> prefix,
+                          std::initializer_list<unsigned char> suffix, std::size_t from, std::size_t& at)
+{
+    const std::size_t total = prefix.size() + 4 + suffix.size();
+    for (std::size_t i = from; i + total <= length; ++i) {
+        if (!std::equal(prefix.begin(), prefix.end(), code + i)) continue;
+        if (!std::equal(suffix.begin(), suffix.end(), code + i + prefix.size() + 4)) continue;
+        std::int32_t disp = 0;
+        std::memcpy(&disp, code + i + prefix.size(), sizeof(disp));
+        if (disp < 0x100 || disp > 0x8000) continue;
+        at = i;
+        return disp;
+    }
+    return -1;
+}
+
+bool readSelfLayout(const void* function, std::ptrdiff_t& control, std::ptrdiff_t& player, std::ptrdiff_t& listener,
+                    std::size_t& selfSize)
+{
+    unsigned char code[0x400]{};
+    if (!memory::copyGuarded(function, code, sizeof(code))) return false;
+    std::size_t at = 0, controlAt = 0, ignored = 0;
+    listener = findDisp32(code, sizeof(code), {0x0F, 0x10, 0x89}, {}, 0, ignored);
+    control = findDisp32(code, sizeof(code), {0x48, 0x8B, 0x81}, {0x48, 0x85, 0xC0}, 0, controlAt);
+    player = control > 0 ? findDisp32(code, sizeof(code), {0x48, 0x8B, 0x8B}, {}, controlAt, at) : -1;
+    const std::ptrdiff_t last = findDisp32(code, sizeof(code), {0x80, 0xBB}, {0x01}, 0, ignored);
+    selfSize = last > 0 ? static_cast<std::size_t>(last) + 1 : 0;
+    return listener > 0 && control > 0 && player > 0 && selfSize > 0 && control < player;
+}
+
 }
 
 UiSound& UiSound::instance()
@@ -65,6 +98,12 @@ void UiSound::onScansReady()
         log().warn(L"UiSound: the sound function was not found; the toggle will be silent");
         return;
     }
+    if (!readSelfLayout(target, kControlBlock, kSoundPlayer, kListener, kSelfSize)) {
+        kControlBlock = kSoundPlayer = kListener = 0;
+        kSelfSize = 0;
+        log().warn(L"UiSound: the sound function has an unexpected shape; the toggle will be silent");
+        return;
+    }
     HookManager::instance().create(target, reinterpret_cast<void*>(&detourPlaySound),
                                    reinterpret_cast<void**>(&g_playSound), L"PlaySound");
 }
@@ -76,7 +115,7 @@ void UiSound::request()
 
 bool UiSound::selfIsAlive(const void* self)
 {
-    if (self == nullptr || !memory::isReadable(self, kSelfSize)) {
+    if (self == nullptr || kSelfSize == 0 || !memory::isReadable(self, kSelfSize)) {
         return false;
     }
     const auto* const base = static_cast<const char*>(self);

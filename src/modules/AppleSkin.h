@@ -62,8 +62,7 @@ private:
     std::uint64_t m_flashTick = 0;
     bool m_previousShift = false, m_shiftKnown = false;
     std::atomic<int> m_reserveRows{2}, m_reserveSpaces{12};
-    std::atomic<bool> m_loggedFoodFault{false};
-    bool m_loggedReserve = false, m_loggedDraw = false, m_loggedBusyQueue = false;
+    bool m_loggedReserve = false, m_loggedDraw = false;
 };
 
 }

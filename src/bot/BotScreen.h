@@ -40,7 +40,7 @@ bool tickHidden(void* player, std::uint32_t& result);
 bool alive(void* player);
 bool holds(void* player);
 bool anyBotPlayerScreen();
-bool anyHiddenAlive();
+bool anyWrappedAlive();
 void* visiblePlayer();
 bool hasFreeScreen();
 std::vector<void*> heldPlayers();

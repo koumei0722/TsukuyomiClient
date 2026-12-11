@@ -262,11 +262,10 @@ bool anyBotPlayerScreen()
     for (const auto& s : g_screens) if (s.controller.load(std::memory_order_acquire)) return true;
     return false;
 }
-bool anyHiddenAlive()
+bool anyWrappedAlive()
 {
-    for (const auto& s : g_screens)
-        if (s.controller.load(std::memory_order_acquire) && s.hidden.load(std::memory_order_acquire)
-            && !s.destroyed.load(std::memory_order_acquire)) return true;
+    for (auto& s : g_screens)
+        if (s.wrapped.load(std::memory_order_acquire) && !s.destroyed.load(std::memory_order_acquire)) return true;
     return false;
 }
 void* visiblePlayer()

@@ -14,6 +14,7 @@ namespace tsukuyomi::schematic {
 namespace {
 
 const std::string kAirName{"minecraft:air"};
+constexpr std::string_view kVoidName = "minecraft:structure_void";
 
 Loaded finishLoad(structure::LoadResult&& got)
 {
@@ -33,7 +34,8 @@ Loaded finishLoad(structure::LoadResult&& got)
         const auto entry = got.value.entryAt(at);
         if (entry >= 0 && static_cast<std::size_t>(entry) < out.paletteCounts.size()) {
             ++out.paletteCounts[static_cast<std::size_t>(entry)];
-            if (got.value.palette[static_cast<std::size_t>(entry)].name != kAirName) ++out.solid;
+            const auto& name = got.value.palette[static_cast<std::size_t>(entry)].name;
+            if (name != kAirName && name != kVoidName) ++out.solid;
         }
         const auto water = got.value.entry2At(at);
         if (water >= 0 && static_cast<std::size_t>(water) < out.paletteCounts.size())
@@ -149,7 +151,8 @@ Box CellSet::chunkIntersection(const Box& b, std::int32_t cx, std::int32_t cy, s
             static_cast<std::int32_t>(std::min<std::int64_t>(b.z1,z+16))};
 }
 
-std::size_t CellSet::localAt(const Source& source, std::int32_t x, std::int32_t y, std::int32_t z)
+std::size_t CellSet::localAt(const Source& source, std::int32_t x, std::int32_t y, std::int32_t z,
+                             bool includeInvalid)
 {
     if (x == INT32_MAX || y == INT32_MAX || z == INT32_MAX) return kNone;
     const auto& p = source.placed;
@@ -163,13 +166,15 @@ std::size_t CellSet::localAt(const Source& source, std::int32_t x, std::int32_t 
             for (auto iz=copies.first[2]; iz<=copies.last[2]; ++iz) {
                 const auto origin = p.copies.origin({p.x,p.y,p.z},{ix,iy,iz});
                 std::int32_t lx=0,lz=0;
-                const auto dx=static_cast<std::int64_t>(x)-origin[0], dz=static_cast<std::int64_t>(z)-origin[2];
-                if (dx < INT32_MIN || dx > INT32_MAX || dz < INT32_MIN || dz > INT32_MAX) continue;
+                const auto dx=static_cast<std::int64_t>(x)-origin[0], dy=static_cast<std::int64_t>(y)-origin[1],
+                    dz=static_cast<std::int64_t>(z)-origin[2];
+                if (dx < INT32_MIN || dx > INT32_MAX || dy < 0 || dy >= bp.sizeY
+                    || dz < INT32_MIN || dz > INT32_MAX) continue;
                 rotation::inverseLocal(p.rotation,p.mirror,static_cast<int>(dx),static_cast<int>(dz),lx,lz);
-                const auto at = bp.indexOf(lx,y-origin[1],lz);
-                if (at >= bp.blocks.size()) continue;
-                const auto entry = bp.entryAt(at);
-                if (entry >= 0 && static_cast<std::size_t>(entry) >= bp.palette.size()) continue;
+                const auto at = bp.indexOf(lx,static_cast<int>(dy),lz);
+                if (at >= bp.volume()) continue;
+                const auto kind = at < bp.blocks.size() ? source.kindOf(bp.entryAt(at)) : CellKind::Invalid;
+                if (kind == CellKind::Void || (kind == CellKind::Invalid && !includeInvalid)) continue;
                 const auto copy = (static_cast<std::size_t>(ix-p.copies.first[0])*ny
                     +static_cast<std::size_t>(iy-p.copies.first[1]))*nz+static_cast<std::size_t>(iz-p.copies.first[2]);
                 return copy*bp.volume()+at;
@@ -211,7 +216,8 @@ bool CellSet::cellAt(std::size_t at, Cell& out) const
         const auto origin = p.copies.origin({p.x,p.y,p.z},index);
         if (local >= bp.blocks.size()) return false;
         const auto entry = bp.entryAt(local);
-        if (entry >= 0 && static_cast<std::size_t>(entry) >= bp.palette.size()) return false;
+        const auto kind = source.kindOf(entry);
+        if (kind == CellKind::Void || kind == CellKind::Invalid) return false;
         const auto sz = static_cast<std::size_t>(bp.sizeZ);
         const auto sy = static_cast<std::size_t>(bp.sizeY);
         const auto lx = static_cast<std::int32_t>(local/(sz*sy));
@@ -225,14 +231,13 @@ bool CellSet::cellAt(std::size_t at, Cell& out) const
         if (wx < INT32_MIN || wx >= INT32_MAX || wy < INT32_MIN || wy >= INT32_MAX || wz < INT32_MIN || wz >= INT32_MAX) return false;
         cell.x = static_cast<int>(wx); cell.y = static_cast<int>(wy); cell.z = static_cast<int>(wz);
         if (find(cell.x,cell.y,cell.z) != at) return false;
-        const bool air = entry < 0 || source.air[static_cast<std::size_t>(entry)] != 0;
+        const bool air = kind == CellKind::Air;
         cell.name = entry < 0 ? &kAirName : &bp.palette[static_cast<std::size_t>(entry)].name;
         cell.entry = air ? kAirCell : p.paletteBase+static_cast<std::size_t>(entry);
         cell.owner = source.owner;
         if (!air && local < bp.blocks2.size()) {
             const auto second = bp.entry2At(local);
-            if (second >= 0 && static_cast<std::size_t>(second) < source.air.size()
-                && !source.air[static_cast<std::size_t>(second)])
+            if (source.kindOf(second) == CellKind::Solid)
                 cell.entry2 = static_cast<std::int32_t>(p.paletteBase)+second;
         }
         out = cell;
@@ -247,8 +252,7 @@ bool CellSet::contains(std::int32_t x, std::int32_t y, std::int32_t z) const
     const auto found = sourcesByChunk.find({(x>>4)*16,(y>>4)*16,(z>>4)*16});
     if (found == sourcesByChunk.end()) return false;
     for (const auto which : found->second) {
-        const auto& source = sources[which];
-        if (!copiesOverlapping(source.placed.copies,source.baseBox,{x,y,z,x+1,y+1,z+1}).empty()) return true;
+        if (localAt(sources[which],x,y,z,true) != kNone) return true;
     }
     return false;
 }
@@ -269,13 +273,24 @@ bool buildCells(const std::vector<Placement>& placements, CellSet& out,
             source.placed = p;
             source.owner = p.owner >= 0 ? p.owner : static_cast<int>(which);
             source.offset = out.total;
-            source.baseBox = {foot.x0,p.y,foot.z0,foot.x1,p.y+bp.sizeY,foot.z1};
+            const auto top = static_cast<std::int64_t>(p.y) + bp.sizeY;
+            if (foot.x0 >= foot.x1 || foot.z0 >= foot.z1 || top > INT32_MAX) {
+                out = CellSet{};
+                out.why = "placement bounds overflow";
+                return false;
+            }
+            source.baseBox = {foot.x0,p.y,foot.z0,foot.x1,static_cast<int>(top),foot.z1};
             if (!p.copies.count(source.copyCount) || source.copyCount > (SIZE_MAX-out.total)/bp.volume()) {
                 out = CellSet{}; out.why = "placement index overflow"; return false;
             }
             if (!source.copyCount) continue;
             source.box = copiesBox(source.baseBox,p.copies);
-            for (const auto& entry : bp.palette) source.air.push_back(entry.name == kAirName ? 1 : 0);
+            for (const auto& entry : bp.palette) {
+                auto kind = CellSet::CellKind::Solid;
+                if (entry.name == kAirName) kind = CellSet::CellKind::Air;
+                if (entry.name == kVoidName) kind = CellSet::CellKind::Void;
+                source.kinds.push_back(kind);
+            }
             std::array<std::vector<int>, 3> axes;
             const int low[]{source.baseBox.x0,source.baseBox.y0,source.baseBox.z0};
             const int high[]{source.baseBox.x1,source.baseBox.y1,source.baseBox.z1};
@@ -336,8 +351,8 @@ bool buildCells(const std::vector<Placement>& placements, CellSet& out,
             for (const auto& source : out.sources) {
                 std::size_t n = 0;
                 for (std::size_t i=0; i<source.placed.data->blocks.size(); ++i) {
-                    const auto entry = source.placed.data->entryAt(i);
-                    if (entry < 0 || static_cast<std::size_t>(entry) < source.air.size()) ++n;
+                    const auto kind = source.kindOf(source.placed.data->entryAt(i));
+                    if (kind != CellSet::CellKind::Void && kind != CellSet::CellKind::Invalid) ++n;
                 }
                 valid += n*source.copyCount;
             }

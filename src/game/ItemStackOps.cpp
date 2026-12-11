@@ -47,11 +47,12 @@ void resolveMaker()
     }
     g_maker.resolved = true;
     std::byte* const contents = Scanner::instance().address(Target::ShulkerContentsText);
-    if (std::byte* at = findInFunction(contents, "48 8D 4D C0 E8 ? ? ? ? 90 48 89 5D C0 C7 45 40 00 00 00 00 C6 45 50 00 48 8D 4D C0 4C 89 FA E8 ? ? ? ?")) {
+    if (std::byte* at = findInFunction(contents, "48 8D 4D C0 E8 ? ? ? ? 90 48 8D 4D C0 4C 89 ? E8 ? ? ? ?")) {
         void* const target = memory::ripTarget(at + 4, 1);
         g_maker.ctor = memory::inGameModule(target) ? reinterpret_cast<MakerCtorFn>(target) : nullptr;
     }
-    if (std::byte* at = findInFunction(contents, "48 8D 1D ? ? ? ? 0F 57 F6 4C 8D B5 C0 00 00 00")) {
+    if (std::byte* at = findInFunction(reinterpret_cast<std::byte*>(g_maker.ctor),
+                                       "48 8D 05 ? ? ? ? 48 89 06 C7 86 80 00 00 00 00 00 00 00 C6 86 90 00 00 00 00")) {
         void* const vt = memory::ripTarget(at, 3);
         g_maker.vtable = memory::inGameModule(vt) ? vt : nullptr;
     }

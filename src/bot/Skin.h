@@ -28,7 +28,6 @@ struct Skin {
 };
 std::string serialize(const Skin&);
 std::optional<Skin> read(protocol::Reader&);
-std::optional<Skin> readLegacy(protocol::Reader&);
 struct PlayerListRow {
     bool add = false;
     possess::Uuid uuid{};

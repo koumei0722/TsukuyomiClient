@@ -1,7 +1,9 @@
 #include "replay/JeTables.h"
 #include "replay/JeTables.inc"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace tsukuyomi::replay::jetables {
 namespace {
@@ -65,8 +67,44 @@ int bedrockToJava(std::string_view name, const std::vector<std::pair<std::string
         value = d.exact(std::string(alias) + suffix, jedata::kBedrockKeyStates);
         if (value >= 0) return value;
     }
-    if (substituted) *substituted = true;
     const auto prefix = std::string(name) + "|";
+    if (!sorted.empty()) {
+        auto clamped = sorted;
+        bool changed = false;
+        for (auto& [key, val] : clamped) {
+            char* endPtr = nullptr;
+            const long v = std::strtol(val.c_str(), &endPtr, 10);
+            if (val.empty() || endPtr == nullptr || *endPtr != '\0') continue;
+            const auto keyPrefix = key + "=";
+            long maxSeen = -1;
+            for (auto i = d.lower(prefix); i < d.keys.size() && d.keys[i].starts_with(prefix); ++i) {
+                auto tail = d.keys[i].substr(prefix.size());
+                while (!tail.empty()) {
+                    const auto comma = tail.find(',');
+                    const auto token = tail.substr(0, comma);
+                    if (token.starts_with(keyPrefix)) {
+                        const std::string digits(token.substr(keyPrefix.size()));
+                        char* e = nullptr;
+                        const long t = std::strtol(digits.c_str(), &e, 10);
+                        if (!digits.empty() && e != nullptr && *e == '\0' && t > maxSeen) maxSeen = t;
+                    }
+                    if (comma == std::string_view::npos) break;
+                    tail.remove_prefix(comma + 1);
+                }
+            }
+            if (maxSeen >= 0 && v > maxSeen) { val = std::to_string(maxSeen); changed = true; }
+        }
+        if (changed) {
+            std::string clampedSuffix = "|";
+            for (const auto& [key, val] : clamped) {
+                if (clampedSuffix.size() > 1) clampedSuffix += ',';
+                clampedSuffix += key + "=" + val;
+            }
+            value = d.exact(std::string(name) + clampedSuffix, jedata::kBedrockKeyStates);
+            if (value >= 0) return value;
+        }
+    }
+    if (substituted) *substituted = true;
     std::vector<std::string> tokens;
     for (const auto& [key, val] : sorted) tokens.push_back(key + "=" + val);
     int bestScore = -1;

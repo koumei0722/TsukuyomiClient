@@ -101,13 +101,13 @@ void Schematica::scanFiles()
     }
     std::lock_guard lock(m_filesMutex);
     std::vector<std::unique_ptr<SchematicFile>> next;
-    m_fileStems.clear(); m_fileNames.clear();
+    m_fileStems.clear();
     for (const auto& [name,fileName] : names) {
         auto old = std::find_if(m_files.begin(),m_files.end(),[&](const auto& f) { return f && f->name == name; });
         auto file = old != m_files.end() ? std::move(*old) : std::make_unique<SchematicFile>();
         if (file->generation == 0) file->generation = ++m_nextFileGeneration;
         file->name = name; file->fileName = fileName;
-        m_fileStems.push_back(name); m_fileNames.push_back(fileName);
+        m_fileStems.push_back(name);
         next.push_back(std::move(file));
     }
     m_files = std::move(next);
@@ -147,12 +147,7 @@ bool Schematica::rejectLocked(const schematic::PlacementSpec& spec)
     const auto now = GetTickCount64();
     auto last = m_lockedNoticeAt.load();
     if ((last == 0 || now-last >= 1000) && m_lockedNoticeAt.compare_exchange_strong(last,now)) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice155", std::format(L"Schematica: placement {} is locked",spec.name), "Schematica: the placement is locked");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice155", std::format(L"Schematica: placement {} is locked",spec.name), "Schematica: the placement is locked");
         m_lockedNoticePending.store(true);
     }
     return true;
@@ -191,12 +186,7 @@ bool Schematica::setPlacementPos(std::uint64_t id, int axis, int value)
 bool Schematica::setPlacementRotation(std::uint64_t id, int quarters)
 {
     if (rotation::normalize(quarters) != 0 && !Scanner::instance().found(Target::BlockTransform)) {
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("Schematica.rotationUnavailable", L"Schematica: rotated placements are unavailable because BlockTransform is missing.", "Schematica: rotated placements are unavailable because BlockTransform is missing.");
-            }
-        } while (false);
+        notice::failOnce("Schematica.rotationUnavailable", L"Schematica: rotated placements are unavailable because BlockTransform is missing.", "Schematica: rotated placements are unavailable because BlockTransform is missing.");
         return false;
     }
     return mutatePlacement(id,true,kPrepReload,[&](auto& p) { p.rotation=rotation::normalize(quarters); });
@@ -205,12 +195,7 @@ bool Schematica::setPlacementMirror(std::uint64_t id, schematic::Mirror mirror)
 {
     if (mirror<schematic::Mirror::None || mirror>schematic::Mirror::Z) return false;
     if (mirror != schematic::Mirror::None && !Scanner::instance().found(Target::BlockTransform)) {
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("Schematica.mirrorUnavailable", L"Schematica: mirrored placements are unavailable because BlockTransform is missing.", "Schematica: mirrored placements are unavailable because BlockTransform is missing.");
-            }
-        } while (false);
+        notice::failOnce("Schematica.mirrorUnavailable", L"Schematica: mirrored placements are unavailable because BlockTransform is missing.", "Schematica: mirrored placements are unavailable because BlockTransform is missing.");
         return false;
     }
     return mutatePlacement(id,true,kPrepReload,[&](auto& p) { p.mirror=mirror; });
@@ -466,12 +451,7 @@ void Schematica::setLayerHere()
     bool ok = false;
     const int world = layerOfPlayer(axis, ok);
     if (!ok) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.failure493", L"Schematica: could not read the player position, so the layer is not moved", "Schematica: could not read the player position, so the layer is not moved");
-            }
-        } while (false);
+        notice::failOnce("Schematica.failure493", L"Schematica: could not read the player position, so the layer is not moved", "Schematica: could not read the player position, so the layer is not moved");
         return;
     }
     int here = world - layerOriginOf(axis);
@@ -703,13 +683,7 @@ void Schematica::resolveMaterialItems()
                 const auto now = GetTickCount64();
                 if (m_pickEmptySince == 0) m_pickEmptySince = now;
                 if (now - m_pickEmptySince < kPickWarmupMs) { m_pickedItems.erase(at); return; }
-                static bool said = false;
-                if (!said) { said = true; do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("Schematica.notice748", std::format(L"Schematica: the game still picks no item for {} after {} ms; treating it as having no item", toUtf16(entry.name), now - m_pickEmptySince), "Schematica: the game still picks no item for a block; treating it as having no item");
-                    }
-                } while (false); }
+                notice::failOnce("Schematica.notice748", std::format(L"Schematica: the game still picks no item for {} after {} ms; treating it as having no item", toUtf16(entry.name), now - m_pickEmptySince), "Schematica: the game still picks no item for a block; treating it as having no item");
             }
         }
         m_slotItems[slot] = materialrules::itemsFor(entry.name, states, picked.item);
@@ -787,12 +761,7 @@ bool Schematica::writeMaterialList(std::wstring& outPath)
     const std::filesystem::path dir = paths::schematicsDir().parent_path() / "material-lists";
     std::filesystem::create_directories(dir, ec);
     if (ec) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice835", std::format(L"Schematica: could not make {} ({})", dir.wstring(), toUtf16(ec.message())), "Schematica: a folder could not be created");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice835", std::format(L"Schematica: could not make {} ({})", dir.wstring(), toUtf16(ec.message())), "Schematica: a folder could not be created");
         return false;
     }
     std::wstring safe = name;
@@ -806,12 +775,7 @@ bool Schematica::writeMaterialList(std::wstring& outPath)
     temp += L".tmp";
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
     if (!out) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.failure843", std::format(L"Schematica: could not write {}", path.wstring()), "Schematica: a file could not be written");
-            }
-        } while (false);
+        notice::failOnce("Schematica.failure843", std::format(L"Schematica: could not write {}", path.wstring()), "Schematica: a file could not be written");
         return false;
     }
     out << "Material list for " << toUtf8(name) << "\r\n";
@@ -961,14 +925,9 @@ bool Schematica::deleteFile(std::size_t at)
     const std::filesystem::path path = paths::schematicsDir() / fileName;
     const bool gone = std::filesystem::remove(path, ec);
     if (!gone || ec) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice1002", std::format(L"Schematica: could not delete {} ({})",
-                   fileName,
-                   toUtf16(ec.message())), "Schematica: a file could not be deleted");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice1002", std::format(L"Schematica: could not delete {} ({})",
+            fileName,
+            toUtf16(ec.message())), "Schematica: a file could not be deleted");
         return false;
     }
     log().info(L"Schematica: deleted {} from schematics", fileName);
@@ -1168,12 +1127,9 @@ catch (const std::bad_alloc&) {
 
 void Schematica::installPrepared(std::unique_ptr<PrepareJob> job)
 {
-    if (job && job->why) do {
-        static std::atomic_bool nbTold{false};
-        if (!nbTold.exchange(true)) {
-            notice::failOnce("Schematica.notice1241", std::format(L"Schematica: could not prepare cells ({})", toUtf16(job->why)), "Schematica: the blueprint cells could not be prepared");
-        }
-    } while (false);
+    if (job && job->why) {
+        notice::failOnce("Schematica.notice1241", std::format(L"Schematica: could not prepare cells ({})", toUtf16(job->why)), "Schematica: the blueprint cells could not be prepared");
+    }
     if (!job || job->cancelled || m_shuttingDown.load(std::memory_order_relaxed)) {
         return;
     }
@@ -1234,34 +1190,19 @@ void Schematica::installPrepared(std::unique_ptr<PrepareJob> job)
         const schematic::Loaded& got = *one.result;
         if (!got.ok()) {
             if (got.requiredMemory != 0) {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("Schematica.notice1311", std::format(L"Schematica: memory for {}: required {} MB, available {} MB", one.name,
-                           got.requiredMemory / (1024 * 1024), got.availableMemory / (1024 * 1024)), "Schematica: not enough memory to load a blueprint");
-                    }
-                } while (false);
+                notice::failOnce("Schematica.notice1311", std::format(L"Schematica: memory for {}: required {} MB, available {} MB", one.name,
+                    got.requiredMemory / (1024 * 1024), got.availableMemory / (1024 * 1024)), "Schematica: not enough memory to load a blueprint");
             }
             if (got.sizeX > 0 && got.sizeY > 0 && got.sizeZ > 0) {
                 const std::size_t volume = static_cast<std::size_t>(got.sizeX)
                                            * static_cast<std::size_t>(got.sizeY)
                                            * static_cast<std::size_t>(got.sizeZ);
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("Schematica.notice1321", std::format(L"Schematica: could not read {} ({}) - {}x{}x{} = {} cells", one.name,
-                           toUtf16(got.why != nullptr ? got.why : "?"), got.sizeX, got.sizeY,
-                           got.sizeZ, volume), "Schematica: a blueprint could not be read (it may be too large)");
-                    }
-                } while (false);
+                notice::failOnce("Schematica.notice1321", std::format(L"Schematica: could not read {} ({}) - {}x{}x{} = {} cells", one.name,
+                    toUtf16(got.why != nullptr ? got.why : "?"), got.sizeX, got.sizeY,
+                    got.sizeZ, volume), "Schematica: a blueprint could not be read (it may be too large)");
             } else {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("Schematica.notice1325", std::format(L"Schematica: could not read {} ({})", one.name,
-                           toUtf16(got.why != nullptr ? got.why : "?")), "Schematica: a blueprint could not be read");
-                    }
-                } while (false);
+                notice::failOnce("Schematica.notice1325", std::format(L"Schematica: could not read {} ({})", one.name,
+                    toUtf16(got.why != nullptr ? got.why : "?")), "Schematica: a blueprint could not be read");
             }
             continue;
         }
@@ -1452,12 +1393,7 @@ void Schematica::stopWorker()
     }
     const DWORD waited = WaitForSingleObject(thread, 30000);
     if (waited != WAIT_OBJECT_0) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice1539", L"Schematica: the background loader thread did not stop in 30 s", "Schematica: the background loader thread did not stop in 30 s");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice1539", L"Schematica: the background loader thread did not stop in 30 s", "Schematica: the background loader thread did not stop in 30 s");
         while (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) Sleep(1);
     }
     CloseHandle(thread);
@@ -1549,14 +1485,9 @@ void Schematica::resolvePalette(const std::vector<schematic::Placement>& live)
                 missing += L" ";
             }
         }
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice1631", std::format(L"Schematica: could not resolve {} name(s): {}",
-                   wanted.size() - table.size(),
-                   missing), "Schematica: some block names could not be resolved");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice1631", std::format(L"Schematica: could not resolve {} name(s): {}",
+            wanted.size() - table.size(),
+            missing), "Schematica: some block names could not be resolved");
     }
 
     blocks::calibrateItemIds();
@@ -1585,12 +1516,7 @@ void Schematica::resolvePalette(const std::vector<schematic::Placement>& live)
                 }
                 bool ok = false;
                 resolved[at] = blocks::transformedBlock(resolved[at], quarters, bp.mirror, &ok);
-                if (!ok) { do {
-                    static std::atomic_bool nbFixedTold{false};
-                    if (!nbFixedTold.exchange(true)) {
-                        notice::failOnce("Schematica.transform", L"Schematica: a palette slot was disabled because block rotation or mirroring failed.", "Schematica: a palette slot was disabled because block rotation or mirroring failed.");
-                    }
-                } while (false); }
+                if (!ok) { notice::failOnce("Schematica.transform", L"Schematica: a palette slot was disabled because block rotation or mirroring failed.", "Schematica: a palette slot was disabled because block rotation or mirroring failed."); }
             };
             if (entry.states.empty()) {
                 turnSlot(i);
@@ -1612,12 +1538,7 @@ void Schematica::resolvePalette(const std::vector<schematic::Placement>& live)
             resolved[i] = picked;
             if (missing != 0 || picked == nullptr) {
                 resolved[i] = nullptr;
-                do {
-                    static std::atomic_bool nbFixedTold{false};
-                    if (!nbFixedTold.exchange(true)) {
-                        notice::failOnce("Schematica.stateVariant", L"Schematica: a palette slot was disabled because its block state could not be resolved.", "Schematica: a palette slot was disabled because its block state could not be resolved.");
-                    }
-                } while (false);
+                notice::failOnce("Schematica.stateVariant", L"Schematica: a palette slot was disabled because its block state could not be resolved.", "Schematica: a palette slot was disabled because its block state could not be resolved.");
             }
             turnSlot(i);
         }
@@ -1631,12 +1552,7 @@ void Schematica::resolvePalette(const std::vector<schematic::Placement>& live)
     }
     if (baseDrift) {
         std::fill(merged.begin(), merged.end(), nullptr);
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("Schematica.paletteDrift", L"Schematica: the palette was disabled because its slots do not match the cell list.", "Schematica: the palette was disabled because its slots do not match the cell list.");
-            }
-        } while (false);
+        notice::failOnce("Schematica.paletteDrift", L"Schematica: the palette was disabled because its slots do not match the cell list.", "Schematica: the palette was disabled because its slots do not match the cell list.");
     }
 
     std::scoped_lock guard(m_mutex, m_filesMutex);
@@ -1669,12 +1585,7 @@ void Schematica::resolvePalette(const std::vector<schematic::Placement>& live)
                        all.size(),
                        defaults);
         } else {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Schematica.notice1777", L"Schematica: could not list the block table - nothing will be placed", "Schematica: could not list the block table - nothing will be placed");
-                }
-            } while (false);
+            notice::failOnce("Schematica.notice1777", L"Schematica: could not list the block table - nothing will be placed", "Schematica: could not list the block table - nothing will be placed");
         }
     }
     m_retryPaletteAt = 0;
@@ -1719,12 +1630,7 @@ void Schematica::startImport()
         CreateThread(nullptr, 0, &Schematica::importThreadMain, job.get(), 0, nullptr);
     if (thread == nullptr) {
         m_importBusy.store(false, std::memory_order_relaxed);
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice1827", L"Schematica: could not start the file chooser thread", "Schematica: could not start the file chooser thread");
-            }
-        } while (false);
+        notice::failOnce("Schematica.notice1827", L"Schematica: could not start the file chooser thread", "Schematica: could not start the file chooser thread");
         return;
     }
     job.release();
@@ -1749,12 +1655,7 @@ void Schematica::stopImport()
         }, 0);
         if (!warned && waited >= 300) {
             warned = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Schematica.notice1855", L"Schematica: the import thread did not stop in 30 s; waiting until it exits", "Schematica: the import thread did not stop in 30 s; waiting until it exits");
-                }
-            } while (false);
+            notice::failOnce("Schematica.notice1855", L"Schematica: the import thread did not stop in 30 s; waiting until it exits", "Schematica: the import thread did not stop in 30 s; waiting until it exits");
         }
     }
     std::lock_guard<std::mutex> guard(m_importMutex);
@@ -1792,25 +1693,15 @@ void Schematica::runImport(void* ownerWindow)
         const std::filesystem::path from = chosen;
         const std::filesystem::path dir = paths::schematicsDir();
         if (dir.empty()) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Schematica.notice1900", L"Schematica: no place to put the file", "Schematica: no place to put the file");
-                }
-            } while (false);
+            notice::failOnce("Schematica.notice1900", L"Schematica: no place to put the file", "Schematica: no place to put the file");
         } else {
             const std::filesystem::path to = dir / from.filename();
             std::error_code ec;
             std::filesystem::copy_file(
                 from, to, std::filesystem::copy_options::overwrite_existing, ec);
             if (ec) {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("Schematica.notice1908", std::format(L"Schematica: could not copy {} ({})", from.filename().wstring(),
-                           toUtf16(ec.message())), "Schematica: a file could not be copied");
-                    }
-                } while (false);
+                notice::failOnce("Schematica.notice1908", std::format(L"Schematica: could not copy {} ({})", from.filename().wstring(),
+                    toUtf16(ec.message())), "Schematica: a file could not be copied");
             } else {
                 {
                     std::lock_guard<std::mutex> guard(m_importMutex);
@@ -1912,12 +1803,9 @@ void Schematica::shutdown()
     boxes::setStyle(false, 0.0F, false);
     const auto until = GetTickCount64() + 1500;
     while ((m_clearRequest.load(std::memory_order_acquire) || m_pasteBusy.load()) && GetTickCount64() < until) Sleep(1);
-    if (m_pasteBusy.load()) do {
-        static std::atomic_bool nbTold{false};
-        if (!nbTold.exchange(true)) {
-            notice::failOnce("Schematica.notice2025", L"Schematica: paste stopped on END; no view update was available to restore command feedback", "Schematica: paste stopped on END; no view update was available to restore command feedback");
-        }
-    } while (false);
+    if (m_pasteBusy.load()) {
+        notice::failOnce("Schematica.notice2025", L"Schematica: paste stopped on END; no view update was available to restore command feedback", "Schematica: paste stopped on END; no view update was available to restore command feedback");
+    }
     if (m_clearRequest.exchange(false)) schematicworld::clear();
 }
 
@@ -1998,7 +1886,7 @@ schematicworld::SchematicHit placementRay(float reach)
     const auto* player = static_cast<const std::byte*>(data.player());
     const void* rotation = nullptr;
     float angles[2]{}, direction[3]{};
-    if (!player || !memory::copyGuarded(player + 0x250, &rotation, sizeof(rotation))
+    if (!player || !memory::copyGuarded(player + 0x258, &rotation, sizeof(rotation))
         || !rotation || !memory::copyGuarded(rotation, angles, sizeof(angles))) return {};
     debuglines::viewVector(angles[0], angles[1], direction);
     const auto view = data.playerView();
@@ -2032,12 +1920,7 @@ void Schematica::placeNotice(const std::string& key, modtext::Text message)
 
 void Schematica::stepPickBlock()
 {
-    if (pickitem::stopped()) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("Schematica.pickStopped", L"Schematica: Material List and Pick block stopped because PickItem is stopped.", "Schematica: Material List and Pick block stopped because PickItem is stopped.");
-        }
-    } while (false); return; }
+    if (pickitem::stopped()) { notice::failOnce("Schematica.pickStopped", L"Schematica: Material List and Pick block stopped because PickItem is stopped.", "Schematica: Material List and Pick block stopped because PickItem is stopped."); return; }
     if (!m_pickRequested.exchange(false)) return;
     const auto hit = placementRay(kEasyReach);
     if (!hit.hit) return;
@@ -2182,15 +2065,16 @@ bool Schematica::placementBlocked(const std::int32_t target[3]) const
 }
 
 namespace {
+bool pourFaceUsable(void* gameMode, const void* neighbor, const std::int32_t pos[3], bool water)
+{
+    if (buildover::canBuildOver(gameMode, pos) != 0) return false;
+    return !water || blocks::canContainLiquid(neighbor) == 0;
+}
+
 int skipUsedNeighbor(void* gameMode, const void* neighbor, const easyplace::Candidate& one)
 {
     const int used = blocks::clickUses(gameMode, neighbor, one.neighbor, one.face, one.click);
-    if (used < 0) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("Schematica.clickUses", L"Easy Place: placement stopped because the game could not determine whether the click uses the block.", "Easy Place: placement stopped because the game could not determine whether the click uses the block.");
-        }
-    } while (false); return -1; }
+    if (used < 0) { notice::failOnce("Schematica.clickUses", L"Easy Place: placement stopped because the game could not determine whether the click uses the block.", "Easy Place: placement stopped because the game could not determine whether the click uses the block."); return -1; }
     if (used == 0) return 0;
     static std::mutex mutex;
     static std::set<const void*> said;
@@ -2199,13 +2083,7 @@ int skipUsedNeighbor(void* gameMode, const void* neighbor, const easyplace::Cand
     if (said.size() < 32 && said.insert(type).second) {
         char name[128]{};
         blocks::nameOfBlock(neighbor, name, sizeof(name));
-        if (used > 0) log().info(L"Easy Place: not clicking {} to place against it (the game would use it)", toUtf16(name));
-        else do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice2288", std::format(L"Easy Place: could not tell whether {} is used by a click", toUtf16(name)), "Easy Place: could not tell whether a block is used by a click");
-            }
-        } while (false);
+        log().info(L"Easy Place: not clicking {} to place against it (the game would use it)", toUtf16(name));
     }
     return used;
 }
@@ -2223,7 +2101,11 @@ void easyDecline(const wchar_t* reason)
 bool Schematica::onUseItem(void* gameMode, bool& handled)
 {
     handled = false;
-    if (!enabled() || !m_easyPlace.load()) return false;
+    const unsigned long clientThread = blocks::simThread();
+    if (!enabled() || !m_easyPlace.load() || !gameMode || (clientThread != 0 && GetCurrentThreadId() != clientThread)) return false;
+    void* owner = nullptr;
+    if (!memory::copyGuarded(static_cast<const std::byte*>(gameMode) + 8, &owner, sizeof(owner))
+        || !owner || owner != GameData::instance().player()) return false;
     if (m_shuttingDown.load() || m_paletteStale || GetTickCount64() < m_worldSettleUntil) {
         easyDecline(L"use: the world is still settling"); return false;
     }
@@ -2254,12 +2136,7 @@ bool Schematica::onBuildBlock(void* gameMode, void* blockPos, unsigned char face
     std::int32_t pos[3]{}, target[3]{};
     if (!blockPos || !memory::copyGuarded(blockPos,pos,sizeof(pos))) return false;
     const int replaces=buildover::canBuildOver(gameMode,pos);
-    if (replaces < 0) { handled = true; do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("Schematica.buildOver", L"Easy Place: placement stopped because the build-over check is unavailable.", "Easy Place: placement stopped because the build-over check is unavailable.");
-        }
-    } while (false); return false; }
+    if (replaces < 0) { handled = true; notice::failOnce("Schematica.buildOver", L"Easy Place: placement stopped because the build-over check is unavailable.", "Easy Place: placement stopped because the build-over check is unavailable."); return false; }
     if (replaces == 1) std::copy_n(pos,3,target);
     else if (!easyplace::offsetFace(pos,face,1,target)) return false;
 
@@ -2359,15 +2236,23 @@ bool lookClose(flexible::Look a, flexible::Look b)
 {
     return std::fabs(std::remainder(a.pitch - b.pitch, 360.0F)) <= 0.5F && std::fabs(std::remainder(a.yaw - b.yaw, 360.0F)) <= 0.5F;
 }
+std::wstring g_queryAtFailure;
 bool queryAt(const placementquery::HeldBlock& held, const std::int32_t target[3], const easyplace::Candidate& one,
              flexible::Look look, const float* eye, const void*& out)
 {
     out = nullptr;
     lookplace::ScopedLook scopedLook(look);
-    if (!scopedLook.ok()) return false;
+    if (!scopedLook.ok()) { g_queryAtFailure = std::format(L"rotation: {}", scopedLook.failure()); return false; }
     std::optional<lookplace::ScopedPosition> moved;
-    if (eye) { moved.emplace(eye); if (!moved->ok()) return false; }
-    return placementquery::query(held, GameData::instance().player(), target, one.face, one.click, out);
+    if (eye) {
+        moved.emplace(eye);
+        if (!moved->ok()) { g_queryAtFailure = std::format(L"standing position: {}", moved->failure()); return false; }
+    }
+    if (!placementquery::query(held, GameData::instance().player(), target, one.face, one.click, out)) {
+        g_queryAtFailure = std::format(L"query: {}", placementquery::queryFailure());
+        return false;
+    }
+    return true;
 }
 template <class Accept>
 bool holdsAhead(const placementquery::HeldBlock& held, const std::int32_t target[3], const easyplace::Candidate& one,
@@ -2386,13 +2271,10 @@ bool readMotionLogged(easyplace::Motion& motion)
     static unsigned failures = 0;
     if (lookplace::readMotion(motion)) { failures = 0; return true; }
     static unsigned said = 0;
-    if (said++ < 8) do {
-        static std::atomic_bool nbTold{false};
-        if (!nbTold.exchange(true)) {
-            notice::failOnce("Schematica.notice2491", std::format(L"Easy Place: the player motion could not be read ({}); blocks that face up or down are not placed this time",
-        lookplace::motionFailure()), "Easy Place: the player motion could not be read; blocks that face up or down are not placed this time");
-        }
-    } while (false);
+    if (said++ < 8) {
+        notice::failOnce("Schematica.notice2491", std::format(L"Easy Place: the player motion could not be read ({}); blocks that face up or down are not placed this time",
+            lookplace::motionFailure()), "Easy Place: the player motion could not be read; blocks that face up or down are not placed this time");
+    }
     if (++failures >= 40)
         notice::failOnce("Schematica.easyMotion", L"Easy Place: the player motion keeps failing to read; blocks that face up or down are not placed",
             "Easy Place: cannot read the player motion; blocks that face up or down are not placed.");
@@ -2494,34 +2376,37 @@ std::shared_ptr<const Schematica::PlaceProfile> Schematica::buildPlaceProfile(co
         if (block && spotAnswers && std::find(spotAnswers->begin(), spotAnswers->end(), block) == spotAnswers->end())
             spotAnswers->push_back(block);
     };
+    const auto learnFailed = [&](const std::int32_t spot[3], const wchar_t* stage, const std::wstring& why) {
+        static unsigned said = 0;
+        if (said++ < 8) log().info(L"Easy Place: could not learn how the held block is placed at {}, {}, {} ({}: {})",
+            spot[0], spot[1], spot[2], stage, why);
+        notice::failOnce("Schematica.learnFailed", std::format(L"Easy Place: could not learn how the held block is placed ({}: {}); it is not placed",
+            stage, why), "Easy Place: could not learn how the held block is placed, so it is not placed.");
+        return false;
+    };
     const auto learnAt = [&](const std::int32_t spot[3], bool eyesToo) {
         std::array<easyplace::Candidate, 11> choices;
         const auto count = easyCandidates(spot, choices);
         profile->spotAnswers.emplace_back();
         spotAnswers = &profile->spotAnswers.back();
         float above[3]{}, below[3]{}, away[3]{};
-        if (!standEyes(spot, above, below, away)) return false;
+        if (!standEyes(spot, above, below, away)) return learnFailed(spot, L"standing positions", L"the player view is not live");
         const float* eyes[4]{nullptr, above, below, away};
-        for (const float* eye : eyes) {
+        const wchar_t* eyeNames[4]{L"where you stand", L"above", L"below", L"to the side"};
+        for (int e = 0; e < 4; ++e) {
+            const float* eye = eyes[e];
             if (eye && !eyesToo) break;
-            bool skip = false;
-            for (int k = 0; k < 4 && !skip; ++k) for (std::size_t i = 0; i < count; ++i) {
+            for (int k = 0; k < 4; ++k) for (std::size_t i = 0; i < count; ++i) {
                 const void* out = nullptr;
-                if (!queryAt(held, spot, choices[i], {real.pitch, k * 90.0F + 3.0F}, eye, out)) {
-                    do {
-                        static std::atomic_bool nbFixedTold{false};
-                        if (!nbFixedTold.exchange(true)) {
-                            notice::failOnce("Schematica.learnEye", L"Easy Place: learning was not saved because a requested standing position could not be spoofed.", "Easy Place: learning was not saved because a requested standing position could not be spoofed.");
-                        }
-                    } while (false);
-                    return false;
-                }
+                if (!queryAt(held, spot, choices[i], {real.pitch, k * 90.0F + 3.0F}, eye, out))
+                    return learnFailed(spot, eyeNames[e], g_queryAtFailure);
                 add(out);
             }
         }
         for (const float pitch : {-89.0F, 89.0F}) for (int k = 0; k < 4; ++k) for (std::size_t i = 0; i < count; ++i) {
             const void* out = nullptr;
-            if (!queryAt(held, spot, choices[i], {pitch, k * 90.0F + 3.0F}, nullptr, out)) return false;
+            if (!queryAt(held, spot, choices[i], {pitch, k * 90.0F + 3.0F}, nullptr, out))
+                return learnFailed(spot, pitch < 0.0F ? L"looking up" : L"looking down", g_queryAtFailure);
             add(out);
         }
         const unsigned filled = filledFaces(spot);
@@ -2628,8 +2513,7 @@ Schematica::ClickPlan Schematica::planClicks(void* gameMode, const std::int32_t 
     ClickPlan plan;
     const void* real = schematicworld::realBlockAt(pos);
     if (!gameMode || !real || schematicworld::emptyBlock(real)) return plan;
-    const auto differs = [&](const void* block) {
-        const auto have = statesOf(block);
+    const auto differs = [&](const materialrules::States& have) {
         int count = 0;
         for (const auto& [name, value] : want) {
             const auto at = have.find(name);
@@ -2637,7 +2521,8 @@ Schematica::ClickPlan Schematica::planClicks(void* gameMode, const std::int32_t 
         }
         return count;
     };
-    plan.differs = differs(real);
+    const auto realStates = statesOf(real);
+    plan.differs = differs(realStates);
     plan.face = safeUseFace(pos);
     flexible::Look real0;
     if (plan.differs == 0 || plan.face < 0 || !lookplace::readLook(real0)) return plan;
@@ -2661,20 +2546,14 @@ Schematica::ClickPlan Schematica::planClicks(void* gameMode, const std::int32_t 
             computed = true;
             const void* now = schematicworld::realBlockAt(pos);
             if (!now || schematicworld::emptyBlock(now)) break;
-            const int d = differs(now);
+            const int d = differs(statesOf(now));
             if (d < best) { best = d; plan.clicks = k; plan.look = looks[l]; plan.turned = l != 0; }
             if (now == real) break;
         }
     }
     if (schematicworld::realBlockAt(pos) != real) {
-        static bool told = false;
-        if (!told) { told = true; do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice2772", std::format(L"Easy Place: a dry-run click was not rolled back at {}, {}, {} (was {}, now {})", pos[0], pos[1], pos[2],
-            blockText(real), blockText(schematicworld::realBlockAt(pos))), "Easy Place: a dry-run click was not rolled back");
-            }
-        } while (false); }
+        notice::failOnce("Schematica.notice2772", std::format(L"Easy Place: a dry-run click was not rolled back at {}, {}, {} (was {}, now {})", pos[0], pos[1], pos[2],
+                         blockText(real), blockText(schematicworld::realBlockAt(pos))), "Easy Place: a dry-run click was not rolled back");
         m_dryRunBroken.store(true);
         plan.clicks = 0;
         return plan;
@@ -2685,8 +2564,11 @@ Schematica::ClickPlan Schematica::planClicks(void* gameMode, const std::int32_t 
         if (blocks::typedStatesOfBlock(real, typed)) {
             for (const auto& state : typed) {
                 const auto wanted = want.find(state.name);
-                if (wanted == want.end() || wanted->second == state.normalized()) continue;
-                if (state.tag == nbt::Tag::Byte && (state.number == 0 || state.number == 1) && wanted->second == (state.number ? "0" : "1")) {
+                const auto have = realStates.find(state.name);
+                if (wanted == want.end() || have == realStates.end() || wanted->second == have->second) continue;
+                if (state.tag == nbt::Tag::Byte
+                    && ((have->second == "false" && wanted->second == "true")
+                        || (have->second == "true" && wanted->second == "false"))) {
                     plan.clicks = 1; plan.blind = true; plan.look = real0; plan.turned = false;
                 }
                 break;
@@ -2716,13 +2598,8 @@ void Schematica::stepEasyWatch()
                 blockText(real), w.pos[0], w.pos[1], w.pos[2], why, blockText(w.want));
             return;
         }
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice2816", std::format(L"Easy Place: {} at {}, {}, {}: wanted {} but the world has {}", why, w.pos[0], w.pos[1], w.pos[2],
+        notice::failOnce("Schematica.notice2816", std::format(L"Easy Place: {} at {}, {}, {}: wanted {} but the world has {}", why, w.pos[0], w.pos[1], w.pos[2],
             blockText(w.want), blockText(real)), "Easy Place: a placed block does not match the blueprint");
-            }
-        } while (false);
     };
     for (auto& w : list) {
         const auto age = now - w.since;
@@ -2837,13 +2714,8 @@ bool Schematica::stepEasyWater(EasyWatch& w, const void* real, void* gameMode, s
     }
     if (w.waterAt != 0) {
         if (now - w.waterAt < 1500) return true;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.waterlog", std::format(L"Easy Place: used a water bucket on {} at {}, {}, {} but it is still not waterlogged",
-                    blockText(real), w.pos[0], w.pos[1], w.pos[2]), "Easy Place: used a water bucket but the block is still not waterlogged");
-            }
-        } while (false);
+        notice::failOnce("Schematica.waterlog", std::format(L"Easy Place: used a water bucket on {} at {}, {}, {} but it is still not waterlogged",
+            blockText(real), w.pos[0], w.pos[1], w.pos[2]), "Easy Place: used a water bucket but the block is still not waterlogged");
         return false;
     }
     if (now - w.since >= 10000) {
@@ -3022,17 +2894,14 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
             "Easy Place: cannot check how %s is placed", {std::string(info.item)}});
         return false;
     }
-    std::shared_ptr<const PlaceProfile> profile;
-    if (held.type) {
-        profile = viewContext ? buildPlaceProfile(held, hit.pos) : placeProfile(held.type);
-        if (!profile || (!viewContext && profileNeedsLearning(profile, hit.pos))) {
-            {
-                std::lock_guard lock(m_profileMutex);
-                m_profileWanted = held; std::copy_n(hit.pos, 3, m_profileWantedAt);
-            }
-            if (!viewContext) queueEasyRetry(hit);
-            easyDecline(L"learning how the held block is placed"); m_easyTargetSeen = false; return false;
+    const auto profile = viewContext ? buildPlaceProfile(held, hit.pos) : placeProfile(held.type);
+    if (!profile || (!viewContext && profileNeedsLearning(profile, hit.pos))) {
+        {
+            std::lock_guard lock(m_profileMutex);
+            m_profileWanted = held; std::copy_n(hit.pos, 3, m_profileWantedAt);
         }
+        if (!viewContext) queueEasyRetry(hit);
+        easyDecline(L"learning how the held block is placed"); m_easyTargetSeen = false; return false;
     }
     flexible::Look real;
     if (!lookplace::readLook(real)) { easyDecline(L"the player rotation could not be read"); return false; }
@@ -3070,7 +2939,10 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
     bool found = false, changed = false;
     const void* firstAnswer = nullptr;
     const bool sneaking = FastUseItem::playerSneaking(gameMode);
-    const bool positional = held.type && profile && !compared.empty();
+    const bool liquid = materialrules::isLiquid(info.block);
+    const bool water = liquid && (info.block.ends_with(":water") || info.block.ends_with(":flowing_water")
+                                  || info.block == "water" || info.block == "flowing_water");
+    const bool positional = !compared.empty();
     easyplace::Motion motion;
     const bool motionKnown = positional && readMotionLogged(motion);
     if (positional && !motionKnown) { easyDecline(L"the player motion could not be read"); return false; }
@@ -3086,27 +2958,26 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
             if (i + 1 < count) {
                 const void* neighbor = schematicworld::realBlockAt(one.neighbor);
                 if (!neighbor || schematicworld::emptyBlock(neighbor)) continue;
+                if (liquid && !pourFaceUsable(gameMode, neighbor, one.neighbor, water)) continue;
                 const int useResult = sneaking ? 0 : skipUsedNeighbor(gameMode, neighbor, one);
                 if (useResult < 0) return false;
                 const bool used = useResult > 0;
                 if (used != (pass == 1)) continue;
-            } else if (pass == 1) continue;
-            if (held.type) {
-                const void* predicted = nullptr;
-                if (!placementquery::query(held, GameData::instance().player(), hit.pos, one.face, one.click, predicted)) { easyDecline(L"the placement query failed"); return false; }
-                if (!firstAnswer) firstAnswer = predicted;
-                if (moving && l != 0) {
-                    if (!holdsAhead(held, hit.pos, one, looks[l], motion, 2, accepted)) continue;
-                } else {
-                    if (!accepted(predicted)) continue;
-                    if (positional && !holdsAhead(held, hit.pos, one, looks[l], motion, 1, accepted)) continue;
-                }
+            } else if (pass == 1 || liquid) continue;
+            const void* predicted = nullptr;
+            if (!placementquery::query(held, GameData::instance().player(), hit.pos, one.face, one.click, predicted)) { easyDecline(L"the placement query failed"); return false; }
+            if (!firstAnswer) firstAnswer = predicted;
+            if (moving && l != 0) {
+                if (!holdsAhead(held, hit.pos, one, looks[l], motion, 2, accepted)) continue;
+            } else {
+                if (!accepted(predicted)) continue;
+                if (positional && !holdsAhead(held, hit.pos, one, looks[l], motion, 1, accepted)) continue;
             }
             selected = one; selectedLook = looks[l]; changed = l != 0; found = true; needSneak = pass == 1;
             break;
         }
     }
-    if (found && !changed && held.type && profile && !compared.empty()) {
+    if (found && !changed && positional) {
         flexible::Look sent;
         if (!lookplace::lastSentLook(sent)) changed = true;
         else if (!lookClose(sent, real)) {
@@ -3156,8 +3027,21 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
         request.gameMode = gameMode; request.face = selected.face; request.look = selectedLook; request.owner = "EasyPlace";
         std::copy_n(selected.neighbor, 3, request.pos); std::copy_n(selected.click, 3, request.click);
         const std::array<std::int32_t, 3> target{hit.pos[0], hit.pos[1], hit.pos[2]};
+        std::uint64_t revision;
+        {
+            std::lock_guard lock(m_filesMutex);
+            revision = m_placementsRevision;
+        }
+        const auto indexGeneration = schematicworld::indexGeneration();
+        if (m_prepBusy || m_prepWant != 0 || m_reloadPending.load() || m_posChangedAt.load()) return false;
         request.stillValid = [this, target, item = info.item, held, selected, look = selectedLook, profile, want = hit.want,
-                              wantStates = info.states, compared] {
+                              wantStates = info.states, compared, revision, indexGeneration] {
+            {
+                std::lock_guard lock(m_filesMutex);
+                if (revision != m_placementsRevision) return false;
+            }
+            if (indexGeneration != schematicworld::indexGeneration()
+                || (wantAt(target.data()) != want && want2At(target.data()) != want)) return false;
             const void* block = schematicworld::realBlockAt(target.data());
             if (!(enabled() && m_easyPlace.load() && input::isInGameplay() && !HandRestock::instance().itemMovePending()
                 && easyHolds(item, containerui::itemName(HandRestock::instance().heldStack())) && block && schematicworld::emptyBlock(block)))
@@ -3187,6 +3071,12 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
         easyDecline(L"the player moves up or down in the next tick and the server would place it differently");
         return false;
     }
+    if (liquid) {
+        placeNotice("easy.pour:" + info.block, modtext::Text{"tsukuyomi.chat.schematica.easyPlacePourNeedsBlock",
+            "Easy Place: %s is poured against a block next to it - place a solid block beside it first (not one it would waterlog or replace)",
+                {std::string(info.block)}});
+        return false;
+    }
     {
         static std::mutex mutex;
         static std::set<const void*> said;
@@ -3214,7 +3104,7 @@ bool Schematica::easyPlaceAt(void* gameMode, const schematicworld::SchematicHit&
         if (pos != standAt || now - standTime >= 1000) { standAt = pos; standTime = now; standAgain = true; }
     }
     if (!standAgain) return false;
-    if (held.type && profile && !compared.empty()) {
+    if (positional) {
         float above[3]{}, below[3]{}, away[3]{};
         if (!standEyes(hit.pos, above, below, away)) return false;
         const auto reachable = [&](const float* eye) {
@@ -3358,18 +3248,10 @@ bool Schematica::easySneakSettling(void* gameMode)
     if (sent - m_easySneakAskedInputs < kEasySneakWaitInputs && !stalled) return true;
     static unsigned said = 0;
     if (said++ < 8) {
-        if (stalled) do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice3347", std::format(L"Easy Place: no PlayerAuthInput was counted for {} ms while waiting for the automatic sneak; not placed", kEasySneakStallMs), "Easy Place: no movement input was sent while waiting for the automatic sneak; not placed");
-            }
-        } while (false);
-        else do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice3348", std::format(L"Easy Place: the automatic sneak did not start within {} ticks; not placed", kEasySneakWaitInputs), "Easy Place: the automatic sneak did not start in time; not placed");
-            }
-        } while (false);
+        if (stalled) {
+            notice::failOnce("Schematica.notice3347", std::format(L"Easy Place: no PlayerAuthInput was counted for {} ms while waiting for the automatic sneak; not placed", kEasySneakStallMs), "Easy Place: no movement input was sent while waiting for the automatic sneak; not placed");
+        }
+        else notice::failOnce("Schematica.notice3348", std::format(L"Easy Place: the automatic sneak did not start within {} ticks; not placed", kEasySneakWaitInputs), "Easy Place: the automatic sneak did not start in time; not placed");
     }
     placeNotice("easy.sneakfail", modtext::Text{"tsukuyomi.chat.schematica.easyPlaceCouldNotSneak",
         "Easy Place: could not sneak automatically - sneak while placing"});
@@ -3397,12 +3279,9 @@ void Schematica::stepEasySneak()
     static unsigned said = 0;
     if (said++ < 16) {
         if (still && input::sneakHeld()) log().info(L"Easy Place: released the automatic sneak; the player keeps sneaking");
-        else if (still) do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice3379", std::format(L"Easy Place: still sneaking {} ticks after releasing the automatic sneak", kEasySneakWaitInputs), "Easy Place: still sneaking after releasing the automatic sneak");
-            }
-        } while (false);
+        else if (still) {
+            notice::failOnce("Schematica.notice3379", std::format(L"Easy Place: still sneaking {} ticks after releasing the automatic sneak", kEasySneakWaitInputs), "Easy Place: still sneaking after releasing the automatic sneak");
+        }
         else log().info(L"Easy Place: the automatic sneak ended {} tick(s) after placing ({} tick(s) from asking)", after,
             sent - m_easySneakAskedInputs);
     }
@@ -3499,12 +3378,7 @@ void Schematica::onPlayerViewUpdate()
     }
     if (m_pageRequested.exchange(false, std::memory_order_relaxed)) {
         if (!(ClickGui::instance().enabled() ? ClickGui::instance().openPage("Schematica") : (ClickGui::instance().available() && uiprobe::openOwnPage()))) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Schematica.notice3476", L"Schematica: the settings page can only be opened from the settings screen for now", "Schematica: the settings page can only be opened from the settings screen for now");
-                }
-            } while (false);
+            notice::failOnce("Schematica.notice3476", L"Schematica: the settings page can only be opened from the settings screen for now", "Schematica: the settings page can only be opened from the settings screen for now");
         }
     }
     if (m_importDone.exchange(false, std::memory_order_acquire)) finishImport();
@@ -3527,7 +3401,6 @@ void Schematica::onPlayerViewUpdate()
         m_posChangedAt.store(0, std::memory_order_relaxed);
         requestPrepare(kPrepRedraw);
     }
-    m_redrawPending.exchange(false, std::memory_order_relaxed);
     applyLayerFilter();
     const auto now = GetTickCount64();
     refreshRadius(now);
@@ -3661,7 +3534,7 @@ void Schematica::syncWorld()
         m_identityResolveAt=now+2000;
         m_worldIndex.reset();
     }
-    if (integrated && !identity.received) m_worldIndex.update(now,identity.entry);
+    if (integrated && (!identity.received || identity.levelId.empty())) m_worldIndex.update(now,identity.entry);
     auto key=m_inWorld.load() && identity.entry==m_worldEntry && !m_worldKey.empty() ? m_worldKey
         : worldidentity::worldKey(identity.received,integrated,identity.levelId,identity.name,
             toUtf8(m_worldIndex.folderName()),integrated?std::string{}:rejoin::readConnectionUrl(hooks::gameClientInstance()));
@@ -3679,7 +3552,7 @@ void Schematica::syncWorld()
     m_inWorld.store(true); m_worldEntry=identity.entry; m_worldKey=key;
     m_hasWorldKey.store(!key.empty());
     m_worldKind=integrated?"local":"server";
-    m_worldLevelId=identity.received?identity.levelId:toUtf8(m_worldIndex.folderName());
+    m_worldLevelId=identity.received&&!identity.levelId.empty()?identity.levelId:toUtf8(m_worldIndex.folderName());
     m_worldName=identity.name;
     schematic::PlacementFile file, provisional;
     if (sameEntry && key.empty()) return;
@@ -3980,12 +3853,7 @@ bool selectionHere(std::int32_t pos[3],bool feetOnly=false)
 {
     unsigned char raw[hooks::kHitResultBytes]{};
     if (!feetOnly) {
-        if (!hooks::readHitResult(raw)) { do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("Schematica.selectionHit", L"Schematica: the selection corner was not placed because HitResult could not be read.", "Schematica: the selection corner was not placed because HitResult could not be read.");
-            }
-        } while (false); return false; }
+        if (!hooks::readHitResult(raw)) { notice::failOnce("Schematica.selectionHit", L"Schematica: the selection corner was not placed because HitResult could not be read.", "Schematica: the selection corner was not placed because HitResult could not be read."); return false; }
         std::int32_t kind=0;
         std::memcpy(&kind,raw+0x18,4);
         if (kind==0) { std::memcpy(pos,raw+0x20,12); return true; }
@@ -4117,8 +3985,8 @@ void Schematica::startSelectionSave(selection::Area area, std::wstring name, boo
     job->sectionsTotal=1;
     for (int a=0;a<3;++a) job->sectionsTotal*=static_cast<std::size_t>(job->sectionHi[a]-job->sectionLo[a]+1);
     job->worldGeneration=blockwrite::regionGeneration();
-    job->data.palette.push_back({"minecraft:structure_void",18168865,{}});
-    job->data.palette.push_back({"minecraft:air",18168865,{}});
+    job->data.palette.push_back({"minecraft:structure_void",structure::kCurrentBlockVersion,{}});
+    job->data.palette.push_back({"minecraft:air",structure::kCurrentBlockVersion,{}});
     blocks::Table table;
     if (!blocks::resolve({},table)) { fail({"tsukuyomi.page.schematica.saveRegistryUnavailable", "Block registry is unavailable", {}}); return; }
     std::vector<const void*> known;
@@ -4127,7 +3995,7 @@ void Schematica::startSelectionSave(selection::Area area, std::wstring name, boo
     if (!ensureWorker()) { fail({"tsukuyomi.page.schematica.saveWorkerUnavailable", "Could not start schematic writer", {}}); return; }
     setSelectionSaveStatus({"tsukuyomi.page.schematica.savePreparing", "Preparing save... Blocks only.", {}},false);
     static bool told=false;
-    if (!told) { told=true; log().info(L"Schematica: saving blocks only; block entities and entities are omitted; palette version fallback = 18168865 (1.20.80)"); }
+    if (!told) { told=true; log().info(L"Schematica: saving blocks only; block entities and entities are omitted; palette version {}", structure::kCurrentBlockVersion); }
     { std::lock_guard lock(m_workMutex); m_saveBusy=true; m_saveWork=std::move(job); }
     m_workCv.notify_one();
 }
@@ -4186,7 +4054,7 @@ void Schematica::stepSelection() try
             if (found!=job.palette.end()) { index=found->second; return true; }
             char name[256]{};
             structure::PaletteEntry p;
-            p.version=18168865;
+            p.version=structure::kCurrentBlockVersion;
             if (!blocks::nameOfBlock(block,name,sizeof(name)) || !blocks::typedStatesOfBlock(block,p.states)) return false;
             p.name=name;
             if (job.data.palette.size()>=65534) return false;
@@ -4219,12 +4087,7 @@ void Schematica::stepSelection() try
         }
         if (!error.pattern.empty()) {
             setSelectionSaveStatus(error,job.notify);
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Schematica.notice4144", std::format(L"Schematica: {}",toUtf16(error.english())), error);
-                }
-            } while (false);
+            notice::failOnce("Schematica.notice4144", std::format(L"Schematica: {}",toUtf16(error.english())), error);
             m_saveBusy=false;
             { std::lock_guard lock(m_workMutex); m_saveTrash.push_back(std::move(m_saveRead)); }
             m_workCv.notify_one();
@@ -4249,12 +4112,7 @@ void Schematica::stepSelection() try
 catch (const std::exception& e)
 {
     setSelectionSaveStatus({"tsukuyomi.page.schematica.saveException", "Could not save selection: %s", {e.what()}},m_saveRead && m_saveRead->notify);
-    do {
-        static std::atomic_bool nbTold{false};
-        if (!nbTold.exchange(true)) {
-            notice::failOnce("Schematica.notice4166", std::format(L"Schematica: selection save failed: {}",toUtf16(e.what())), "Schematica: saving the selection failed");
-        }
-    } while (false);
+    notice::failOnce("Schematica.notice4166", std::format(L"Schematica: selection save failed: {}",toUtf16(e.what())), "Schematica: saving the selection failed");
     if (m_saveRead) {
         std::lock_guard lock(m_workMutex);
         m_saveTrash.push_back(std::move(m_saveRead));
@@ -4359,12 +4217,7 @@ void Schematica::startPaste(std::uint64_t placement)
 {
     const auto fail = [this](modtext::Text reason) {
         const auto why = reason.english();
-        setPasteStatus(reason); chatcommand::postNotice(std::move(reason)); do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Schematica.notice4252", std::format(L"Schematica: {}", toUtf16(why)), "Schematica: pasting the selection failed");
-            }
-        } while (false);
+        setPasteStatus(reason); chatcommand::postNotice(std::move(reason)); notice::failOnce("Schematica.notice4252", std::format(L"Schematica: {}", toUtf16(why)), "Schematica: pasting the selection failed");
     };
     if (m_shuttingDown.load() || m_pasteBusy.load()) return;
     if (!enabled() || !m_inWorld.load() || !blockwrite::renderRegion()) { fail({"tsukuyomi.page.schematica.pasteRequiresPlacement", "Paste requires an enabled placement in a world", {}}); return; }
@@ -4654,7 +4507,7 @@ MenuItem Schematica::buildMenu()
     }
     add(menu::action(L"Import schematic",[this] { startImport(); }),0);
     add(menu::number(L"Opacity",[this] { return static_cast<float>(m_alpha.load()); },
-        [this](float v) { m_alpha.store(std::clamp(static_cast<int>(v),kMinAlpha,kMaxAlpha)); m_redrawPending.store(true); },true,kMinAlpha,kMaxAlpha),0);
+        [this](float v) { m_alpha.store(std::clamp(static_cast<int>(v),kMinAlpha,kMaxAlpha)); },true,kMinAlpha,kMaxAlpha),0);
     add(menu::number(L"Box opacity",[this] { return static_cast<float>(m_boxAlpha.load()); },
         [this](float v) { m_boxAlpha.store(std::clamp(static_cast<int>(v),kMinAlpha,kMaxAlpha)); },true,kMinAlpha,kMaxAlpha),0);
     add(menu::toggle(L"Diff boxes",[this] { return m_diffBoxes.load(); },[this] { m_diffBoxes.store(!m_diffBoxes.load()); }),0);

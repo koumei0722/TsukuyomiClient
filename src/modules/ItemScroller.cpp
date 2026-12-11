@@ -2,6 +2,7 @@
 #include <format>
 #include <atomic>
 #include "core/Notice.h"
+#include "core/Client.h"
 #include "modules/ItemScroller.h"
 
 #include "config/Config.h"
@@ -122,10 +123,8 @@ std::wstring readSortList(const tsukuyomi::Json& section, const char* key, const
     } else if (it->is_array()) {
         for (const auto& v : *it) {
             if (!v.is_string()) return {};
-            if (v.is_string()) {
-                raw += toUtf16(v.get<std::string>());
-                raw += L',';
-            }
+            raw += toUtf16(v.get<std::string>());
+            raw += L',';
         }
     } else {
         return {};
@@ -316,18 +315,9 @@ void ItemScroller::watchConfigFile()
         std::ifstream in(path, std::ios::binary);
         in >> root;
     } catch (...) {
-        if (!m_cfgWarned) {
-            m_cfgWarned = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("ItemScroller.failure344", L"ItemScroller: the config file could not be read; hotkeys were not reloaded", "ItemScroller: the config file could not be read; hotkeys were not reloaded");
-                }
-            } while (false);
-        }
+        notice::failOnce("ItemScroller.failure344", L"ItemScroller: the config file could not be read; hotkeys were not reloaded", "ItemScroller: the config file could not be read; hotkeys were not reloaded");
         return;
     }
-    m_cfgWarned = false;
     const bool first = (m_cfgStamp == 0);
     m_cfgStamp = ticks;
     if (first) {
@@ -483,26 +473,21 @@ void ItemScroller::onScansReady()
         return items;
     });
     if (!available() && enabled()) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("ItemScroller.failure510", L"ItemScroller: the container screen could not be located; the module cannot work", "ItemScroller: the container screen could not be located; the module cannot work");
-            }
-        } while (false);
+        notice::failOnce("ItemScroller.failure510", L"ItemScroller: the container screen could not be located; the module cannot work", "ItemScroller: the container screen could not be located; the module cannot work");
     }
 }
 
 void ItemScroller::shutdown()
 {
-    if (m_autoTradeOffstack.load(std::memory_order_acquire)) {
+    if (m_autoTradeOffstack.load(std::memory_order_acquire) && hooks::offstackScreenHeld()) {
         m_unloadRelease.store(1, std::memory_order_release);
-        for (int waited = 0; waited < 1000 && m_unloadRelease.load(std::memory_order_acquire) != 2; ++waited) {
-            Sleep(1);
-        }
-        if (m_unloadRelease.load(std::memory_order_acquire) != 2) {
-            notice::failOnce("ItemScroller.unload", L"ItemScroller: waiting for the trade screen to close", "Unload is waiting for the trade screen");
-            while (m_unloadRelease.load(std::memory_order_acquire) != 2) Sleep(1);
-        }
+        const auto deadline = GetTickCount64() + 1000;
+        while (m_autoTradeOffstack.load(std::memory_order_acquire) && GetTickCount64() < deadline) Sleep(1);
+    }
+    if (m_autoTradeOffstack.load(std::memory_order_acquire)) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("ItemScroller.unload", L"ItemScroller: trade screen release could not be confirmed",
+                         modtext::Text{"tsukuyomi.notice.ItemScroller.unload", "The trade screen may still be in use. The DLL will stay loaded."});
     }
     cui::setListener(nullptr);
     tradeui::setListener(nullptr);
@@ -779,10 +764,7 @@ void ItemScroller::pushJob(std::function<bool()> step)
         }
         if (++*ticks <= kMaxJobTicks) return false;
         {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("ItemScroller.jobTimeout", L"ItemScroller: the inventory operation stopped because it did not finish within the tick limit.", "ItemScroller: the inventory operation stopped because it did not finish within the tick limit.");
-            }
+            notice::failOnce("ItemScroller.jobTimeout", L"ItemScroller: the inventory operation stopped because it did not finish within the tick limit.", "ItemScroller: the inventory operation stopped because it did not finish within the tick limit.");
         }
         return true;
     });
@@ -1061,7 +1043,9 @@ void ItemScroller::enqueueDropStacks(std::shared_ptr<StackRef> ref, const Slot& 
     if (ref == nullptr || ref->get() == nullptr) {
         return;
     }
-    auto collect = [this, refSlot]() {
+    const void* const controller = cui::screenController();
+    auto collect = [this, refSlot, controller]() {
+        if (controller == nullptr || cui::screenController() != controller) return std::vector<Slot>{};
         const bool split = false;
         const int mine = invId(refSlot.coll, split);
         std::vector<Slot> out;
@@ -1074,7 +1058,8 @@ void ItemScroller::enqueueDropStacks(std::shared_ptr<StackRef> ref, const Slot& 
         }
         return out;
     };
-    auto unit = [this, ref](const Slot& s) {
+    auto unit = [this, ref, controller](const Slot& s) {
+        if (controller != cui::screenController()) return true;
         const void* st = stackOf(s);
         if (!cui::isEmpty(st) && cui::sameItem(st, ref->get())) {
             dropStack(s);
@@ -1283,12 +1268,7 @@ bool ItemScroller::tryMoveItemsByScroll(const Slot& slot, bool scrollingUp)
         return false;
     }
     const int storage = cui::isStorageItem(stackOf(slot));
-    if (storage < 0) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("ItemScroller.storageItem", L"ItemScroller: this wheel slot was skipped because storage-item classification failed.", "ItemScroller: this wheel slot was skipped because storage-item classification failed.");
-        }
-    } while (false); return false; }
+    if (storage < 0) { notice::failOnce("ItemScroller.storageItem", L"ItemScroller: this wheel slot was skipped because storage-item classification failed.", "ItemScroller: this wheel slot was skipped because storage-item classification failed."); return false; }
     if (storage == 1) {
         return false;
     }
@@ -1451,8 +1431,6 @@ void ItemScroller::onSlotButtonReleased(std::uintptr_t)
 
 void ItemScroller::stopDrag()
 {
-    if (m_drag != DragAction::None) {
-    }
     m_drag = DragAction::None;
     m_dragMouseVk = 0;
     m_dragLast = Slot{};
@@ -1505,7 +1483,19 @@ bool ItemScroller::onSlotButton(std::uint32_t id, int state, const std::string& 
             && !isOutputSlot(slot)) {
             m_cursorSource = slot;
         }
-        if (isRight && isOutputSlot(slot) && isCraftingScreen()) {
+        const Group group = groupOf(slot.coll);
+        if ((id == cui::button::kDropAll || id == cui::button::kDropOne)
+            && (group == Group::Storage || group == Group::Player || group == Group::Grid || group == Group::TradeIn)
+            && comboHeld(m_keys[kDropAllMatching].keys, true) && !isEmptySlot(slot)) {
+            auto ref = std::make_shared<StackRef>(stackOf(slot));
+            if (ref->get() != nullptr) {
+                enqueueDropStacks(std::move(ref), slot);
+            } else {
+                notice::failOnce("ItemScroller.dropIdentity", L"ItemScroller: the stack to drop could not be copied",
+                                 modtext::Text{"tsukuyomi.notice.ItemScroller.dropIdentity", "ItemScroller could not verify the item to drop."});
+            }
+            swallow = true;
+        } else if (isRight && isOutputSlot(slot) && isCraftingScreen()) {
             rightClickCraftOneStack(slot);
             swallow = true;
         } else if (isLeftish && comboHeldAt(m_keys[kKeyMoveEverything].keys, true, mouseVk)) {
@@ -1555,15 +1545,14 @@ void ItemScroller::onScreenLost()
     m_autoTradeOffstack = false;
     m_autoTradePhase = 0;
     m_autoTradeTicks = 0;
+    m_autoTradeInputsReturned = false;
     m_autoTradeGains.clear();
     m_orderSig.clear();
     m_orderTicks = 0;
     m_recipeViewOpen = false;
-    m_viewHover = -1;
     m_viewPress = -1;
     m_tradeJobs.clear();
     m_tradeCtrl = nullptr;
-    tradeui::forgetHover();
     saveFavorites();
     m_cursorSource = Slot{};
     resyncWheelSeqs();
@@ -1617,11 +1606,6 @@ unsigned long long ItemScroller::wheelLastMs() const
 
 void ItemScroller::pollHotkeys()
 {
-    std::string coll;
-    int index = -1;
-    const bool over = cui::hovered(coll, index);
-    const Slot hovered{coll, index};
-
     if (!toggleKey().empty()) {
         for (int vk : toggleKey().combo()) {
             if (vk >= 0 && vk < static_cast<int>(m_keySlots.size()) && m_keySlots[vk] < 0 && mouseIndex(vk) < 0
@@ -1639,10 +1623,17 @@ void ItemScroller::pollHotkeys()
     auto edge = [this](KeyId id) { return comboEdge(m_keys[id].keys, m_keys[id].wasDown,
                                                    m_keys[id].seenSeq); };
 
-    if (edge(kDropAllMatching) && over && !isEmptySlot(hovered)) {
-        enqueueDropStacks(std::make_shared<StackRef>(stackOf(hovered)), hovered);
-    }
-    if (edge(kSortInventory) && over) {
+    auto hoveredSlot = [](Slot& out) {
+        std::string coll;
+        int index = -1;
+        if (!cui::hovered(coll, index)) {
+            return false;
+        }
+        out = Slot{coll, index};
+        return true;
+    };
+    Slot hovered;
+    if (edge(kSortInventory) && hoveredSlot(hovered)) {
         sortInventory(hovered);
     }
     if (isCraftingScreen()) {
@@ -1825,8 +1816,17 @@ void ItemScroller::sortInventory(const Slot& focused)
     if (g != Group::Player && g != Group::Storage) {
         return;
     }
+    struct Identity {
+        std::string name;
+        int aux = 0;
+        int count = 0;
+        int storage = 0;
+        std::uint64_t tag = 0;
+        bool operator==(const Identity&) const = default;
+    };
     struct Sort {
         std::vector<Slot> region;
+        std::vector<Identity> expected;
         int phase = 0;
         size_t i = 0;
         size_t j = 0;
@@ -1849,21 +1849,36 @@ void ItemScroller::sortInventory(const Slot& focused)
     pushJob([this, st]() {
         Sort& s = *st;
         const size_t count = s.region.size();
+        const auto readIdentity = [](const void* item, Identity& id) {
+            id = {};
+            if (cui::isEmpty(item)) return true;
+            id.name = cui::itemName(item);
+            id.aux = cui::auxOf(item);
+            id.count = cui::countOf(item);
+            id.storage = cui::isStorageItem(item);
+            return !id.name.empty() && id.count > 0 && id.storage >= 0 && cui::tagHashOf(item, id.tag);
+        };
+        const auto matches = [&](const void* item, const Identity& expected) {
+            Identity current;
+            return readIdentity(item, current) && current == expected;
+        };
+        const auto stopChanged = [] {
+            notice::failOnce("ItemScroller.sortChanged", L"ItemScroller: the slot or cursor changed during sorting",
+                             modtext::Text{"tsukuyomi.notice.ItemScroller.sortChanged", "Sorting stopped because a slot or the cursor changed."});
+            return true;
+        };
         for (const Slot& slot : s.region) {
             const void* item = stackOf(slot);
             if (cui::isEmpty(item)) continue;
             if (cui::isStorageItem(item) < 0 || cui::creativeCategoryOf(item) < 0
                 || !Scanner::instance().found(Target::CompoundTagGet)
                 || !Scanner::instance().found(Target::ItemStorageInfo)) {
-                do {
-                    static std::atomic_bool nbFixedTold{false};
-                    if (!nbFixedTold.exchange(true)) {
-                        notice::failOnce("ItemScroller.sortMetadata", L"ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.", "ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.");
-                    }
-                } while (false);
+                notice::failOnce("ItemScroller.sortMetadata", L"ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.", "ItemScroller: sorting stopped because item classification or storage-content functions are unavailable.");
                 return true;
             }
         }
+
+        if (s.phase != 0 && !cursorEmpty()) return stopChanged();
 
         if (s.phase == 0) {
             if (!cursorEmpty()) {
@@ -1918,8 +1933,10 @@ void ItemScroller::sortInventory(const Slot& focused)
             std::vector<const void*> live(count);
             std::vector<SortExtra> extra(count);
             std::vector<int> order(count);
+            s.expected.resize(count);
             for (size_t i = 0; i < count; ++i) {
                 live[i] = stackOf(s.region[i]);
+                if (!readIdentity(live[i], s.expected[i])) return stopChanged();
                 extra[i] = sortExtraOf(live[i]);
                 order[i] = static_cast<int>(i);
             }
@@ -1949,7 +1966,7 @@ void ItemScroller::sortInventory(const Slot& focused)
                 if (found == 0) {
                     reps.push_back(static_cast<int>(i));
                     found = static_cast<int>(reps.size());
-                    s.clsIsBundle.push_back(cui::isStorageItem(item) == 1);
+                    s.clsIsBundle.push_back(s.expected[i].storage == 1);
                 }
                 s.cls[i] = found;
             }
@@ -1986,14 +2003,13 @@ void ItemScroller::sortInventory(const Slot& focused)
                 if (!budgetLeft()) {
                     return false;
                 }
-                if (!cursorEmpty() || isEmptySlot(s.region[s.i])) {
-                    putDownCursor();
-                    return true;
-                }
-                leftClick(s.region[s.i]);
+                if (!cursorEmpty() || !matches(stackOf(s.region[s.i]), s.expected[s.i])) return stopChanged();
+                if (!leftClick(s.region[s.i]) || !isEmptySlot(s.region[s.i])
+                    || !matches(cursor(), s.expected[s.i])) return stopChanged();
                 s.moved = true;
                 int carry = s.cls[s.i];
                 s.cls[s.i] = 0;
+                Identity carried = std::exchange(s.expected[s.i], Identity{});
                 while (carry != 0 && s.safety-- > 0) {
                     size_t dst = count;
                     for (size_t j = 0; j < count; ++j) {
@@ -2029,13 +2045,16 @@ void ItemScroller::sortInventory(const Slot& focused)
                     if (dst == count) {
                         break;
                     }
-                    leftClick(s.region[dst]);
-                    const int prev = s.cls[dst];
-                    s.cls[dst] = carry;
-                    carry = prev;
+                    if (!matches(stackOf(s.region[dst]), s.expected[dst]) || !matches(cursor(), carried)
+                        || !leftClick(s.region[dst]) || !matches(stackOf(s.region[dst]), carried)
+                        || !matches(cursor(), s.expected[dst])) return stopChanged();
+                    std::swap(s.expected[dst], carried);
+                    std::swap(s.cls[dst], carry);
                 }
                 if (carry != 0) {
-                    leftClick(s.region[s.i]);
+                    if (!isEmptySlot(s.region[s.i]) || !matches(cursor(), carried) || !leftClick(s.region[s.i])
+                        || !matches(stackOf(s.region[s.i]), carried) || !cursorEmpty()) return stopChanged();
+                    s.expected[s.i] = std::move(carried);
                     s.cls[s.i] = carry;
                 }
             }
@@ -2044,7 +2063,7 @@ void ItemScroller::sortInventory(const Slot& focused)
             }
         }
         if (s.phase == 3) {
-            putDownCursor();
+            if (!cursorEmpty()) return stopChanged();
             s.phase = 4;
             s.i = 0;
             s.j = count;

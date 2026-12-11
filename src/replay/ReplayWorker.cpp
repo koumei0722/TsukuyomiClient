@@ -4,6 +4,7 @@
 #include "replay/BedrockTerrain.h"
 #include "replay/JavaLight.h"
 #include <chrono>
+#include <exception>
 #include <map>
 #include <tuple>
 #include <stdexcept>
@@ -29,7 +30,10 @@ bool ReplayWorker::launch(const std::filesystem::path& dir, const std::filesyste
     queuedBytes_ = 0;
     if (start) { events_.emplace_back(std::move(*start)); queuedBytes_ = sizeof(Event); }
     hasResult_ = false; accepting_ = true; finished_.store(false, std::memory_order_release);
-    try { thread_ = std::thread(&ReplayWorker::run, this, dir, zip); }
+    try {
+        Result result{zip, "unexpected recording failure"};
+        thread_ = std::thread(&ReplayWorker::run, this, dir, std::move(result));
+    }
     catch (...) { accepting_ = false; finished_.store(true, std::memory_order_release); return false; }
     return true;
 }
@@ -92,20 +96,22 @@ bool ReplayWorker::takeResult(Result& out)
 {
     std::lock_guard lock(mutex_);
     if (!hasResult_) return false;
-    out = result_; hasResult_ = false; return true;
+    out = std::move(result_); hasResult_ = false; return true;
 }
-void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
+void ReplayWorker::run(std::filesystem::path dir, Result result)
 {
-    Result result; result.path = zip;
-    std::unique_ptr<FlashbackFile> file;
+    std::exception_ptr failure;
     try {
+        const auto& zip = result.path;
+        std::unique_ptr<FlashbackFile> file;
         struct Cached { Column column; int index = -1; bool dirty = true; };
+        struct BlockActor { bedrock::BlockActorData data; int state = -1; };
         std::map<std::pair<int, int>, Cached> columns;
         std::map<std::tuple<int, int, int>, BlockChange> pending;
         Start start{};
         TerrainStore terrain;
         terrain.setIssues(issues_);
-        std::map<std::tuple<int,int,int>,bedrock::BlockActorData> terrainActors;
+        std::map<std::tuple<int, int, int>, BlockActor> terrainActors;
         std::uint64_t terrainTicks = 0;
         auto nowMs = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
         std::unique_ptr<JavaWorld> world;
@@ -138,23 +144,44 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
             const auto& values = column.sections[s].blocks;
             return values.size() == 4096 ? values[((y & 15) << 8) | ((z & 15) << 4) | (x & 15)] : 0;
         };
+        auto blockAt = [&](int x, int y, int z) {
+            const auto it = columns.find({x >> 4, z >> 4});
+            return it == columns.end() ? -1 : columnState(it->second.column, x, y, z);
+        };
+        auto keepActor = [](BlockActor& actor, int state) {
+            if (actor.state >= 0) return actor.state == state;
+            if (jetables::blockEntityType(state) >= 0) actor.state = state;
+            return true;
+        };
+        auto writeActor = [&](const BlockActor& actor) {
+            if (actor.state < 0) return;
+            std::vector<Action> actions;
+            world->apply({false, actor.data}, actions);
+            writeActions(actions);
+        };
+        auto recordActor = [&](const bedrock::BlockActorData& data) {
+            const auto& [x, y, z] = data.position;
+            const auto key = std::tuple{x, y, z};
+            auto& actor = terrainActors.insert_or_assign(key, BlockActor{data}).first->second;
+            keepActor(actor, blockAt(x, y, z));
+            if (initialized && !pending.contains(key)) writeActor(actor);
+        };
         auto cacheTerrain = [&](Column c) {
             const auto key=std::pair{c.cx,c.cz}; auto& cached=columns[key];
-            std::erase_if(terrainActors, [&](const auto& actor) {
-                const auto& pos = actor.second.position;
-                if ((pos.x >> 4) != c.cx || (pos.z >> 4) != c.cz) return false;
-                const int state = columnState(c, pos.x, pos.y, pos.z);
-                return jetables::blockEntityType(state) < 0 || (!cached.column.sections.empty()
-                    && columnState(cached.column, pos.x, pos.y, pos.z) != state);
-            });
             cached={std::move(c),-1,true};
             dirtyNeighbors(key.first, key.second);
             std::erase_if(pending,[&](const auto& p) {return (p.second.x>>4)==key.first && (p.second.z>>4)==key.second;});
-            if(initialized) {
-                chunk(cached);
-                for(const auto& [pos,actor]:terrainActors) { (void)pos;
-                    if((actor.position.x>>4)==key.first && (actor.position.z>>4)==key.second) {std::vector<Action> actions;world->apply({false,actor},actions);writeActions(actions);}
+            if (initialized) chunk(cached);
+            for (auto it = terrainActors.begin(); it != terrainActors.end();) {
+                const auto& [x, y, z] = it->first;
+                if ((x >> 4) == key.first && (z >> 4) == key.second) {
+                    if (!keepActor(it->second, columnState(cached.column, x, y, z))) {
+                        it = terrainActors.erase(it);
+                        continue;
+                    }
+                    if (initialized) writeActor(it->second);
                 }
+                ++it;
             }
         };
         auto snapshot = [&] {
@@ -180,7 +207,7 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
             action(3, java::createLocalPlayer(start.uuid, start.localName, start.gamemode, player)); lastPlayer = player;
             for (auto& [key, c] : columns) { (void)key; chunk(c); }
             std::vector<Action> actions; world->snapshot(actions); writeActions(actions);
-            for(const auto& [pos,actor]:terrainActors) { (void)pos; actions.clear(); world->apply({false,actor},actions);writeActions(actions); }
+            for (const auto& [pos, actor] : terrainActors) { (void)pos; writeActor(actor); }
             check(file->endSnapshot()); check(file->action(0));
             {
                 std::vector<Action> after;
@@ -197,6 +224,10 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                 if (changes.size() == 1) { const auto& b = changes[0]; action(1, java::blockUpdate(b.x, b.y, b.z, b.state)); }
                 else action(1, java::sectionBlocksUpdate(sx, sy, sz, changes));
             }
+            for (const auto& [key, change] : pending) {
+                (void)change;
+                if (const auto it = terrainActors.find(key); it != terrainActors.end()) writeActor(it->second);
+            }
             pending.clear();
         };
         auto applyChanges = [&](std::span<const BlockChange> changes) {
@@ -210,11 +241,20 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                 auto& values = c.column.sections[s].blocks;
                 if (values.empty()) values.resize(4096);
                 auto& state = values[((b.y & 15) << 8) | ((b.z & 15) << 4) | (b.x & 15)];
-                if (state != b.state) terrainActors.erase({b.x, b.y, b.z});
+                const auto key = std::tuple{b.x, b.y, b.z};
+                if (const auto actor = terrainActors.find(key); actor != terrainActors.end() && !keepActor(actor->second, b.state)) {
+                    terrainActors.erase(actor);
+                }
                 state = b.state;
                 c.dirty = true;
-                if (initialized) pending[{b.x, b.y, b.z}] = b;
+                if (initialized) pending[key] = b;
             }
+        };
+        auto changeDimension = [&](Dimension next) {
+            if (next == start.dim) return;
+            if (open) { flush(); check(file->endSegment(ticks, force)); open = false; }
+            start.dim = next; terrain.reset(next); terrainActors.clear(); columns.clear(); pending.clear(); initialized = false; force = true;
+            world->setDimension(next);
         };
         bool done = false;
         while (!done) {
@@ -239,12 +279,15 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                 world = std::make_unique<JavaWorld>(JavaWorld::Options{start.dim, start.uuid, start.localName, start.lang, seed});
                 world->setIssues(issues_);
                 world->setLocalIds(start.localRuntime, start.localUnique);
-                world->setBlockLookup([&](int x, int y, int z) -> int {
-                    const auto it = columns.find({x >> 4, z >> 4}); if (it == columns.end()) return -1;
-                    return columnState(it->second.column, x, y, z);
-                });
-                std::vector<Action> ignored; world->apply({false, bedrock::SetPlayerGameType{start.gamemode == 3 ? 6 : start.gamemode}}, ignored);
-                for (const auto& packet : start.world) { ignored.clear(); world->apply(packet, ignored); }
+                world->setBlockLookup(blockAt);
+                std::vector<Action> ignored;
+                for (const auto& packet : start.world) {
+                    if (std::holds_alternative<bedrock::SetPlayerGameType>(packet.packet)) continue;
+                    ignored.clear();
+                    world->apply(packet, ignored);
+                }
+                ignored.clear();
+                world->apply({false, bedrock::SetPlayerGameType{start.gamemode == 3 ? 6 : start.gamemode}}, ignored);
             } else if (!started) {
                 if (std::holds_alternative<Stop>(event)) done = true;
             } else if (auto* parsed = std::get_if<Terrain>(&event); parsed && start.terrainFromPackets) {
@@ -271,16 +314,22 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                             } else ++it;
                         }
                         std::erase_if(pending,[&](const auto& p) { return outside(p.second.x>>4,p.second.z>>4); });
-                        std::erase_if(terrainActors,[&](const auto& p) {return outside(p.second.position.x>>4,p.second.position.z>>4);});
+                        std::erase_if(terrainActors,[&](const auto& p) {return outside(p.second.data.position.x>>4,p.second.data.position.z>>4);});
                 }
                 for (auto& c : terrain.takeColumns(nowMs())) cacheTerrain(std::move(c));
                 applyChanges(terrain.takeChanges());
-                for (auto& actor : terrain.takeActors()) { terrainActors[{actor.position.x,actor.position.y,actor.position.z}]=actor; std::vector<Action> actions; world->apply({false,std::move(actor)},actions); if(initialized) writeActions(actions); }
+                for (const auto& actor : terrain.takeActors()) recordActor(actor);
             } else if (auto* packets = std::get_if<BedrockPackets>(&event)) {
                 std::vector<Action> actions;
                 for (const auto& packet : packets->packets) {
-                    if(const auto* actor=std::get_if<bedrock::BlockActorData>(&packet.packet))terrainActors[{actor->position.x,actor->position.y,actor->position.z}]=*actor;
-                    actions.clear(); world->apply(packet, actions); if (initialized) writeActions(actions);
+                    if (const auto* change = std::get_if<bedrock::ChangeDimension>(&packet.packet)) {
+                        if (!start.terrainFromPackets && !packet.sent && change->dimension >= 0 && change->dimension <= 2)
+                            changeDimension(static_cast<Dimension>(change->dimension));
+                    } else if (const auto* actor = std::get_if<bedrock::BlockActorData>(&packet.packet)) {
+                        recordActor(*actor);
+                    } else {
+                        actions.clear(); world->apply(packet, actions); if (initialized) writeActions(actions);
+                    }
                 }
             } else if (auto* slots = std::get_if<LocalSlots>(&event)) {
                 std::vector<Action> actions; world->applyLocalSlots(slots->slots, slots->selected, actions); if (initialized) writeActions(actions);
@@ -293,7 +342,7 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                 dirtyNeighbors(forget->cx, forget->cz);
                 columns.erase({forget->cx, forget->cz});
                 std::erase_if(terrainActors, [&](const auto& actor) {
-                    return (actor.second.position.x >> 4) == forget->cx && (actor.second.position.z >> 4) == forget->cz;
+                    return (actor.second.data.position.x >> 4) == forget->cx && (actor.second.data.position.z >> 4) == forget->cz;
                 });
                 std::erase_if(pending, [&](const auto& p) { return (p.second.x >> 4) == forget->cx && (p.second.z >> 4) == forget->cz; });
             } else if (auto* blocks = std::get_if<Blocks>(&event)) {
@@ -303,9 +352,7 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
             else if (std::holds_alternative<InitialDone>(event)) {
                 if (!initialized) { initialized = true; snapshot(); }
             } else if (auto* dimension = std::get_if<DimensionEvent>(&event)) {
-                if (open) { flush(); check(file->endSegment(ticks, force)); open = false; }
-                start.dim = dimension->dim; terrain.reset(start.dim); terrainActors.clear(); columns.clear(); pending.clear(); initialized = false; force = true;
-                world->setDimension(start.dim);
+                changeDimension(dimension->dim);
             } else if (std::holds_alternative<Tick>(event) && initialized) {
                 flush();
                 std::vector<Action> actions; world->endTick(player, !(player == lastPlayer), actions); writeActions(actions); lastPlayer = player;
@@ -333,11 +380,18 @@ void ReplayWorker::run(std::filesystem::path dir, std::filesystem::path zip)
                 result.ticks = ticks; done = true;
             }
         }
-    } catch (const std::exception& e) { result.error = e.what(); }
-      catch (...) { result.error = "unexpected recording failure"; }
-    if (!result.error.empty()) issues_->record("recording stopped", result.error);
-    issues_->finish();
+        result.error.clear();
+    } catch (const std::exception& e) {
+        failure = std::current_exception();
+        try { result.error = e.what(); } catch (...) {}
+    } catch (...) { failure = std::current_exception(); }
     { std::lock_guard lock(mutex_); accepting_ = false; events_.clear(); result_ = std::move(result); hasResult_ = true; }
     finished_.store(true, std::memory_order_release);
+    if (failure) {
+        try { std::rethrow_exception(failure); }
+        catch (const std::exception& e) { try { issues_->record("recording stopped", e.what()); } catch (...) {} }
+        catch (...) { try { issues_->record("recording stopped", "unexpected recording failure"); } catch (...) {} }
+    }
+    try { issues_->finish(); } catch (...) {}
 }
 }

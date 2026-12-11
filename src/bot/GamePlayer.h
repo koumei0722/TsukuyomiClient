@@ -14,6 +14,8 @@ namespace tsukuyomi::bot::gameplayer {
 bool initialize();
 bool available();
 void* clientLocalPlayer(void* client);
+bool handlerClientLayout(std::size_t& clientOffset, std::size_t& localPlayerSlot);
+std::size_t handlerSize();
 void shutdown();
 
 class Handle {

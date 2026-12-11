@@ -1,4 +1,5 @@
 #include "game/OreUiScript.h"
+#include "hooks/HookManager.h"
 
 #include "core/Logger.h"
 #include "core/Notice.h"
@@ -39,6 +40,7 @@ using AdvanceFn = std::uintptr_t(__fastcall*)(void*, double);
 
 ExecuteScriptFn g_executeScript = nullptr;
 AdvanceFn g_advance = nullptr;
+std::atomic_bool g_keyGroupsReady{false};
 
 constexpr int kMaxViews = 32;
 struct Done {
@@ -255,7 +257,9 @@ std::uintptr_t __fastcall detourAdvance(void* view, double now)
 
 }
 
-void* advanceAddress()
+bool keyGroupsReady() { return g_keyGroupsReady.load(std::memory_order_acquire); }
+
+void installAdvanceHook(HookManager& hooks)
 {
     std::byte* const execute = scanCohtml(kExecuteScriptSig);
     std::byte* const advance = scanCohtml(kAdvanceSig);
@@ -265,20 +269,11 @@ void* advanceAddress()
                                      L"settings tabs and JS controls for ClickGUI, MiniMap and StreamerMode are stopped",
                                      execute == nullptr ? L"ExecuteScript" : L"Advance", L"cohtml.WindowsDesktop.dll"),
                          "Key rows and JS controls for ClickGUI, MiniMap and StreamerMode stopped: the Ore UI script hook is unavailable");
-        return nullptr;
+        return;
     }
     g_executeScript = reinterpret_cast<ExecuteScriptFn>(execute);
-    return advance;
-}
-
-void* advanceDetour()
-{
-    return reinterpret_cast<void*>(&detourAdvance);
-}
-
-void** advanceOriginal()
-{
-    return reinterpret_cast<void**>(&g_advance);
+    g_keyGroupsReady.store(hooks.create(advance, reinterpret_cast<void*>(&detourAdvance),
+        reinterpret_cast<void**>(&g_advance), L"OreUiViewAdvance"), std::memory_order_release);
 }
 
 void* dispatchAddress()

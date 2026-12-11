@@ -35,13 +35,13 @@ public:
     std::optional<std::string> receive();
     bool sendBatch(const std::string& bytes, int) override { return send(bytes); }
     std::optional<std::string> receiveBatch() override { return receive(); }
-    bool encryptsItself() const override { return true; }
     void close();
 
     void onOpened(std::uint64_t connectionId);
     void onEvent(int slot, std::uint64_t a2, std::uint64_t a3, std::uint64_t a4);
     std::optional<std::string> makeAssertion(const std::string& fingerprints) const;
-    void* gameCallbacks() const { return gameCallbacks_; }
+    void* gameCallbacks() const;
+    void rejectVerification();
 
     struct NetworkId { std::uint64_t id = 0, extra = 0; std::uint8_t type = 0; std::uint8_t pad[7]{}; };
     static_assert(sizeof(NetworkId) == 24);
@@ -58,7 +58,11 @@ private:
     bool openSession();
     bool ready() const;
     std::uint64_t connectionId_ = 0;
-    void* gameCallbacks_ = nullptr;
+    std::atomic<void*> gameCallbacks_{nullptr};
+    std::atomic<bool> verificationFailed_{false};
+    void* mainPeer_ = nullptr;
+    void* mainConnector_ = nullptr;
+    void* callbacksTable_ = nullptr;
     std::string token_;
     std::shared_ptr<crypto::EcKey> key_;
     bool gameIdentity_ = false;

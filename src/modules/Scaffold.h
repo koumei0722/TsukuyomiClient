@@ -14,9 +14,6 @@ public:
     const wchar_t* name() const override { return L"Scaffold"; }
     bool available() const override;
 
-    MenuItem buildMenu() override;
-    void saveConfig(tsukuyomi::Json& section) const override;
-
     void onClientTick();
 
 protected:
@@ -54,8 +51,6 @@ private:
     std::atomic<bool> m_resetRequested{false};
 
     bool m_placing = false;
-
-    bool m_warnedNoGameMode = false;
 
     static constexpr int kFeetMissNotice = 40;
     mutable int m_feetMisses = 0;

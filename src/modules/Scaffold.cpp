@@ -83,12 +83,7 @@ bool Scaffold::alreadyFilled(const BlockPos& pos)
     bool liquid = false;
     if (block == nullptr) return false;
     if (!blocks::materialFlags(block, blocksMotion, liquid)) {
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("Scaffold.materialFlags", L"Scaffold: placement stopped because block material flags could not be read.", "Scaffold: placement stopped because block material flags could not be read.");
-            }
-        } while (false);
+        notice::failOnce("Scaffold.materialFlags", L"Scaffold: placement stopped because block material flags could not be read.", "Scaffold: placement stopped because block material flags could not be read.");
         m_materialFailed = true;
         return true;
     }
@@ -102,15 +97,7 @@ void Scaffold::placeAll()
 
     void* const gameMode = data.gameMode();
     if (gameMode == nullptr) {
-        if (!m_warnedNoGameMode) {
-            m_warnedNoGameMode = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("Scaffold.notice142", L"Scaffold: place one block by hand first (game mode not captured yet)", "Scaffold: place one block by hand first (game mode not captured yet)");
-                }
-            } while (false);
-        }
+        notice::failOnce("Scaffold.notice142", L"Scaffold: place one block by hand first (game mode not captured yet)", "Scaffold: place one block by hand first (game mode not captured yet)");
         return;
     }
 
@@ -154,28 +141,11 @@ void Scaffold::onClientTick()
 {
     if (m_placing) return;
     if (m_resetRequested.exchange(false, std::memory_order_acquire)) {
-        m_warnedNoGameMode = false;
         m_feetMisses = 0;
     }
     if (!enabled()) return;
 
     placeAll();
-}
-
-MenuItem Scaffold::buildMenu()
-{
-    std::vector<MenuItem> children;
-    children.push_back(enabledItem());
-    children.push_back(toggleKeyItem());
-    MenuItem item = menu::submenu(name(), std::move(children));
-    item.available = [this] { return available(); };
-    item.isOn = [this] { return enabled(); };
-    return item;
-}
-
-void Scaffold::saveConfig(tsukuyomi::Json& section) const
-{
-    Module::saveConfig(section);
 }
 
 void Scaffold::onEnabledChanged(bool )

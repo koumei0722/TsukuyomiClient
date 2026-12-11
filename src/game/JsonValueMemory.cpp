@@ -96,13 +96,24 @@ bool typeOf(Value value, Type& out)
 
 Value member(Value object, const char* name)
 {
+    Value out = nullptr;
+    return findMember(object, name, out) ? out : nullptr;
+}
+
+bool findMember(Value object, const char* name, Value& out)
+{
+    out = nullptr;
     std::vector<const void*> list;
-    if (name == nullptr || !objectNodes(object, list)) return nullptr;
+    if (!name || !objectNodes(object, list)) return false;
     std::string key;
     for (const void* node : list) {
-        if (keyOf(node, key) && key == name) return static_cast<const char*>(node) + kNodeValue;
+        if (!keyOf(node, key)) return false;
+        if (key == name) {
+            out = static_cast<const char*>(node) + kNodeValue;
+            break;
+        }
     }
-    return nullptr;
+    return true;
 }
 
 Value element(Value array, std::uint32_t wanted)

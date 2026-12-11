@@ -1,5 +1,5 @@
 #include "game/DebugScreenText.h"
-#include "core/Strings.h"
+#include "game/DebugScreenLayout.h"
 #include "game/AppleSkinMath.h"
 
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace tsukuyomi::dbgtext {
 
@@ -16,37 +17,68 @@ namespace {
 template <typename T>
 std::string number(const char* format, T value)
 {
-    char text[kLineBytes]{};
+    char text[128]{};
     std::snprintf(text, sizeof(text), format, value);
     return text;
 }
 
-std::string tr(displaytext::Translate translate, std::string_view id, std::string_view english,
-               const std::vector<std::string>& params = {})
+using displaytext::Translate;
+using displaytext::Literal;
+
+std::string tr(Translate translate, Literal text, const std::vector<std::string>& params = {})
 {
-    return displaytext::show(translate, "tsukuyomi.hud.debugScreen." + std::string(id), english, params);
+    return displaytext::show(translate, text.key, text.english, params);
 }
 
-bool add(char out[][kLineBytes], int maxRows, int& rows, std::string_view text)
+class FactValue {
+public:
+    FactValue& text(std::string_view text)
+    {
+        m_text += text;
+        return *this;
+    }
+
+    FactValue& value(std::string_view value, char color = 'f')
+    {
+        m_text += "§";
+        m_text += color;
+        m_text += value;
+        m_text += "§r";
+        return *this;
+    }
+
+    std::string take() { return std::move(m_text); }
+
+private:
+    std::string m_text;
+};
+
+std::string white(std::string_view text)
 {
-    if (out == nullptr || rows >= maxRows) return false;
-    copyUtf8(out[rows++], kLineBytes, text);
-    return true;
+    return FactValue{}.value(text).take();
 }
 
-void append(char line[kLineBytes], std::string_view text)
-{
-    const std::size_t used = std::strlen(line);
-    copyUtf8(line + used, kLineBytes - used, text);
-}
+struct Facts {
+    Collector& out;
+    Group group;
+    Translate translate;
 
-int tags(const TextValue* values, int count, char out[][kLineBytes], int maxRows)
-{
-    int rows = 0;
-    for (int i = 0; i < count; ++i)
-        if (values[i].available) add(out, maxRows, rows, values[i].value);
-    return rows;
-}
+    void add(Literal name, std::string value) const
+    {
+        out.addFact(group, tr(translate, name), std::move(value));
+    }
+
+    template <typename T>
+    void numberIf(Literal name, Value<T> value, const char* format) const
+    {
+        if (value.available) add(name, white(number(format, value.value)));
+    }
+
+    void textIf(Literal name, const TextValue& value) const
+    {
+        if (value.available) add(name, white(value.value));
+    }
+};
 
 int floorInt(double number)
 {
@@ -72,31 +104,6 @@ const char* dimensionName(int id)
     }
 }
 
-void colorBoolean(char line[kLineBytes])
-{
-    const std::size_t len = std::strlen(line);
-    constexpr const char* kTrueSuffix = ": true";
-    constexpr const char* kFalseSuffix = ": false";
-    constexpr std::size_t kTrueSuffixLen = 6;
-    constexpr std::size_t kFalseSuffixLen = 7;
-    const char* code = nullptr;
-    std::size_t wordLen = 0;
-    if (len >= kTrueSuffixLen && std::strcmp(line + len - kTrueSuffixLen, kTrueSuffix) == 0) {
-        code = "§a";
-        wordLen = 4;
-    } else if (len >= kFalseSuffixLen && std::strcmp(line + len - kFalseSuffixLen, kFalseSuffix) == 0) {
-        code = "§c";
-        wordLen = 5;
-    } else {
-        return;
-    }
-    const std::size_t insertAt = len - wordLen;
-    const std::size_t codeLen = std::strlen(code);
-    if (len + codeLen >= kLineBytes) return;
-    std::memmove(line + insertAt + codeLen, line + insertAt, wordLen + 1);
-    std::memcpy(line + insertAt, code, codeLen);
-}
-
 }
 
 Facing facingOf(double yaw)
@@ -113,16 +120,18 @@ constexpr struct {
     displaytext::Literal name;
     displaytext::Literal axis;
 } kDirections[] = {
-    {{"tsukuyomi.hud.debugScreen.south", "south"}, {"tsukuyomi.hud.debugScreen.positiveZ", "positive Z"}},
-    {{"tsukuyomi.hud.debugScreen.west", "west"}, {"tsukuyomi.hud.debugScreen.negativeX", "negative X"}},
-    {{"tsukuyomi.hud.debugScreen.north", "north"}, {"tsukuyomi.hud.debugScreen.negativeZ", "negative Z"}},
-    {{"tsukuyomi.hud.debugScreen.east", "east"}, {"tsukuyomi.hud.debugScreen.positiveX", "positive X"}},
+    {{"tsukuyomi.hud.debugScreen.south", "south"}, {"tsukuyomi.hud.debugScreen.towardsPositiveZ", "Towards positive Z"}},
+    {{"tsukuyomi.hud.debugScreen.west", "west"}, {"tsukuyomi.hud.debugScreen.towardsNegativeX", "Towards negative X"}},
+    {{"tsukuyomi.hud.debugScreen.north", "north"}, {"tsukuyomi.hud.debugScreen.towardsNegativeZ", "Towards negative Z"}},
+    {{"tsukuyomi.hud.debugScreen.east", "east"}, {"tsukuyomi.hud.debugScreen.towardsPositiveX", "Towards positive X"}},
 };
 }
 
-void formatSection(int blockX, int blockY, int blockZ, char out[kLineBytes], displaytext::Translate translate)
+std::string formatSection(int blockX, int blockY, int blockZ)
 {
-    if (out != nullptr) copyUtf8(out, kLineBytes, tr(translate, "section", "Section-relative: %s %s %s", {number("%02d", blockX & 15), number("%02d", blockY & 15), number("%02d", blockZ & 15)}));
+    char text[9]{};
+    std::snprintf(text, sizeof(text), "%02d %02d %02d", blockX & 15, blockY & 15, blockZ & 15);
+    return text;
 }
 
 double peaksAndValleys(double weirdness)
@@ -132,7 +141,6 @@ double peaksAndValleys(double weirdness)
 
 const char* biomeBuilderPeaksAndValleys(double pv)
 {
-
     if (pv < -0.85) return "Valley";
     if (pv < -0.2) return "Low";
     if (pv < 0.2) return "Mid";
@@ -187,11 +195,75 @@ bool validServerVersion(const char* value, std::size_t length)
     return true;
 }
 
-int formatBiome(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+bool regionalRaw(int difficulty, float clamped, float xmm2, float& raw)
 {
-    int n = 0;
-    if (s.biome.available) add(out, maxRows, n, tr(translate, "biome", "Biome: %s", {s.biome.value}));
-    return n;
+    if (difficulty < 0) return false;
+    if (difficulty == 0) raw = 0.0f;
+    else if (std::bit_cast<std::uint32_t>(xmm2) == std::bit_cast<std::uint32_t>(clamped)) {
+        raw = clamped * 2.0f + 2.0f;
+    } else raw = xmm2;
+    return std::isfinite(raw) && raw >= 0.0f && raw <= 10.0f;
+}
+
+const GroupInfo& groupInfo(Group group)
+{
+    static constexpr GroupInfo groups[] = {
+        {nullptr, nullptr, -1, Side::None},
+        {nullptr, nullptr, -1, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupPosition", "Position", 0, Side::Left},
+        {"tsukuyomi.hud.debugScreen.groupLight", "Light", 1, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupLookingAtBlock", "Looking At Block", 2, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupLookingAtFluid", "Looking At Fluid", 3, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupLookingAtEntity", "Looking At Entity", 4, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupMemory", "Memory", 5, Side::Right},
+        {"tsukuyomi.hud.debugScreen.groupChunkRendering", "Chunk Rendering", 6, Side::None},
+        {"tsukuyomi.hud.debugScreen.groupPerformanceImpactors", "Performance Impactors", 7, Side::Right},
+        {"tsukuyomi.hud.debugScreen.groupSystemSpecs", "System Specs", 8, Side::Right},
+        {"tsukuyomi.hud.debugScreen.groupChunkGeneration", "Chunk Generation", 9, Side::None},
+        {nullptr, nullptr, -1, Side::None},
+    };
+    static_assert(std::size(groups) == static_cast<std::size_t>(Group::Count));
+    return groups[static_cast<std::size_t>(group)];
+}
+
+void Collector::clear()
+{
+    m_priorityLines.clear();
+    for (const Group group : m_order) {
+        auto& contents = m_groups[static_cast<std::size_t>(group)];
+        contents.facts.clear();
+        contents.lines.clear();
+    }
+    m_order.clear();
+}
+
+GroupContents& Collector::getOrAdd(Group group)
+{
+    auto& contents = m_groups[static_cast<std::size_t>(group)];
+    if (contents.empty()) m_order.push_back(group);
+    return contents;
+}
+
+void Collector::addPriorityLine(std::string text)
+{
+    m_priorityLines.push_back(std::move(text));
+}
+
+void Collector::addLine(Group group, std::string text)
+{
+    getOrAdd(group).lines.push_back(std::move(text));
+}
+
+void Collector::addFact(Group group, std::string name, std::string value)
+{
+    getOrAdd(group).facts.push_back({std::move(name), std::move(value)});
+}
+
+namespace {
+
+void describeBiome(const Sample& s, Collector& out, Translate translate)
+{
+    Facts{out, Group::Position, translate}.textIf({"tsukuyomi.hud.debugScreen.factBiome", "Biome"}, s.biome);
 }
 
 std::string biomeBand(displaytext::Translate translate, std::string_view english)
@@ -205,410 +277,463 @@ std::string biomeBand(displaytext::Translate translate, std::string_view english
     return std::string(english);
 }
 
-int formatChunkGenerationStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeChunkGenerationStats(const Sample& s, Collector& out, Translate translate)
 {
-
-    if (!(s.noiseT.available && s.noiseV.available && s.noiseC.available && s.noiseE.available && s.noiseD.available
-          && s.noiseW.available))
-        return 0;
-    const double pv = peaksAndValleys(s.noiseW.value);
-    char line[kLineBytes]{};
-    copyUtf8(line, sizeof(line), tr(translate, "density", "Density"));
-    if (s.noiseN.available) append(line, tr(translate, "densityLabel", " %s: %s", {"N", number("%.3f", s.noiseN.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"T", number("%.3f", s.noiseT.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"V", number("%.3f", s.noiseV.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"C", number("%.3f", s.noiseC.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"E", number("%.3f", s.noiseE.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"D", number("%.3f", s.noiseD.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"W", number("%.3f", s.noiseW.value)}));
-    append(line, tr(translate, "densityLabel", " %s: %s", {"PV", number("%.3f", pv)}));
-    if (s.noisePS.available) append(line, tr(translate, "densityLabel", " %s: %s", {"PS", number("%.3f", s.noisePS.value)}));
-    int n = 0;
-    add(out, maxRows, n, line);
-    add(out, maxRows, n, tr(translate, "biomeBuilder", "Biome builder PV: %s C: %s E: %s T: %s H: %s", {biomeBand(translate, biomeBuilderPeaksAndValleys(pv)), biomeBand(translate, biomeBuilderContinentalness(s.noiseC.value)), number("%d", biomeBuilderErosion(s.noiseE.value)), number("%d", biomeBuilderTemperature(s.noiseT.value)), number("%d", biomeBuilderHumidity(s.noiseV.value))}));
-    return n;
+    if (!s.localServer.available || !s.localServer.value) return;
+    const Facts facts{out, Group::ChunkGeneration, translate};
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factFinalDensity", "Final Density"}, s.noiseN, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factTemperature", "Temperature"}, s.noiseT, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factVegetation", "Vegetation"}, s.noiseV, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factContinents", "Continents"}, s.noiseC, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factErosion", "Erosion"}, s.noiseE, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factDepth", "Depth"}, s.noiseD, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factRidges", "Ridges"}, s.noiseW, "%.3f");
+    const double pv = s.noiseW.available ? peaksAndValleys(s.noiseW.value) : 0.0;
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factPeaksValleys", "Peaks/Valleys"}, Value<double>{s.noiseW.available, pv}, "%.3f");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factPrelimSurface", "Prelim Surface"}, s.noisePS, "%.3f");
+    if (s.noiseW.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factBbPeaksValleys", "(BB) Peaks/Valleys"}, white(biomeBand(translate, biomeBuilderPeaksAndValleys(pv))));
+    if (s.noiseC.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factBbContinents", "(BB) Continents"}, white(biomeBand(translate, biomeBuilderContinentalness(s.noiseC.value))));
+    if (s.noiseE.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factBbErosion", "(BB) Erosion"}, white(number("%d", biomeBuilderErosion(s.noiseE.value))));
+    if (s.noiseT.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factBbTemperature", "(BB) Temperature"}, white(number("%d", biomeBuilderTemperature(s.noiseT.value))));
+    if (s.noiseV.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factBbHumidity", "(BB) Humidity"}, white(number("%d", biomeBuilderHumidity(s.noiseV.value))));
 }
 
-int formatChunkRenderStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+std::string countPair(int first, Value<int> total)
 {
-    if (!s.renderedSections.available) return 0;
-    int n = 0;
-    if (s.totalSections.available) {
-        if (!add(out, maxRows, n, tr(translate, "chunkRender", "C: %s/%s", {number("%d", s.renderedSections.value), number("%d", s.totalSections.value)}))) return 0;
-    } else if (!add(out, maxRows, n, tr(translate, "chunkRenderPartial", "C: %s", {number("%d", s.renderedSections.value)}))) return 0;
-    char* line = out[0];
-
-    if (s.viewDistance.available) {
-        const std::string spectator = (s.spectator.available && s.spectator.value != 0) ? tr(translate, "spectator", "(s) ") : "";
-        append(line, tr(translate, "viewDistance", " %sD: %s", {spectator, number("%d", s.viewDistance.value)}));
-    }
-    if (s.pendingBuild.available) append(line, tr(translate, "pendingBuild", ", pC: %s", {number("%03d", s.pendingBuild.value)}));
-    if (s.freeBuffers.available) append(line, tr(translate, "freeBuffers", ", aB: %s", {number("%02d", s.freeBuffers.value)}));
-    return n;
+    FactValue value;
+    value.value(number("%d", first));
+    if (total.available) value.text(" / ").value(number("%d", total.value));
+    return value.take();
 }
 
-int formatChunkSourceStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeChunkRenderStats(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.clientWanted.available && s.clientLive.available &&
-        s.clientEntities.available && s.clientEntitySections.available &&
-        add(out, maxRows, n, tr(translate, "chunkSource", "Chunks[C] W: %s, %s E: %s,%s", {number("%d", s.clientWanted.value), number("%d", s.clientLive.value), number("%d", s.clientEntities.value), number("%d", s.clientEntitySections.value)}))) {
-        if (s.tickingChunks.available) append(out[n - 1], "," + number("%d", s.tickingChunks.value));
-    }
+    const Facts facts{out, Group::ChunkRendering, translate};
+    if (s.renderedSections.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factChunkSections", "Chunk Sections"}, countPair(s.renderedSections.value, s.totalSections));
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factViewDistance", "View Distance"}, s.viewDistance, "%d");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factQueued", "Queued"}, s.pendingBuild, "%d");
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factAvailBuffers", "Avail Buffers"}, s.freeBuffers, "%d");
+}
 
-    if (s.serverChunks.available && add(out, maxRows, n, tr(translate, "serverSource", "Chunks[S] W: %s", {number("%d", s.serverChunks.value)}))) {
-        char* line = out[n - 1];
-        if (s.serverEntities.available && s.serverVisible.available && s.serverSections.available &&
-            s.serverWanted.available && s.serverTicking.available) {
-            append(line, tr(translate, "serverEntities", " E: %s,%s,%s,%s,%s", {number("%d", s.serverEntities.value), number("%d", s.serverVisible.value), number("%d", s.serverSections.value), number("%d", s.serverWanted.value), number("%d", s.serverTicking.value)}));
-            if (s.serverLoad.available) {
-                append(line, "," + number("%d", s.serverLoad.value));
-                if (s.serverUnload.available) append(line, "," + number("%d", s.serverUnload.value));
-            }
+void describeChunkSourceStats(const Sample& s, Collector& out, Translate translate)
+{
+    const Facts facts{out, Group::PerformanceImpactors, translate};
+    if (s.clientLive.available) {
+        const auto live = white(number("%d", s.clientLive.value));
+        const Literal name{"tsukuyomi.hud.debugScreen.factClientChunks", "Client Chunks"};
+        facts.add(name, s.clientWanted.available
+            ? tr(translate, {"tsukuyomi.hud.debugScreen.clientChunksMax", "%s loaded (%s max)"}, {live, white(number("%d", s.clientWanted.value))})
+            : tr(translate, {"tsukuyomi.hud.debugScreen.clientChunksLoaded", "%s loaded"}, {live}));
+    }
+    if (s.clientEntities.available && s.clientEntitySections.available) {
+        const auto entities = white(number("%d", s.clientEntities.value));
+        const auto sections = white(number("%d", s.clientEntitySections.value));
+        const Literal name{"tsukuyomi.hud.debugScreen.factClientEntities", "Client Entities"};
+        facts.add(name, s.tickingChunks.available
+            ? tr(translate, {"tsukuyomi.hud.debugScreen.clientEntitiesTicking", "%s in %s sections (%s ticking chunks)"},
+                 {entities, sections, white(number("%d", s.tickingChunks.value))})
+            : tr(translate, {"tsukuyomi.hud.debugScreen.clientEntitiesSections", "%s in %s sections"}, {entities, sections}));
+    }
+    if (s.serverChunks.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factServerChunks", "Server Chunks"},
+                  white(number("%d", s.serverChunks.value)) + white(tr(translate, {"tsukuyomi.hud.debugScreen.loadedSuffix", " loaded"})));
+    if (s.serverEntities.available && s.serverVisible.available && s.serverSections.available &&
+        s.serverWanted.available && s.serverTicking.available) {
+        std::string entities = number("%d", s.serverEntities.value);
+        for (int value : {s.serverVisible.value, s.serverSections.value, s.serverWanted.value, s.serverTicking.value}) {
+            entities += "," + number("%d", value);
         }
+        if (s.serverLoad.available) {
+            entities += "," + number("%d", s.serverLoad.value);
+            if (s.serverUnload.available) entities += "," + number("%d", s.serverUnload.value);
+        }
+        facts.add({"tsukuyomi.hud.debugScreen.factServerEntities", "Server Entities"}, white(entities));
     }
-    return n;
 }
 
-int formatDayCount(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeDayCount(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.dayTime.available) add(out, maxRows, n, tr(translate, "day", "Day #%s", {number("%lld", static_cast<long long>(s.dayTime.value / 24000))}));
-    return n;
+    if (s.dayTime.available)
+        Facts{out, Group::Misc, translate}.add({"tsukuyomi.hud.debugScreen.factDay", "Day"}, white(number("%lld", static_cast<long long>(s.dayTime.value / 24000))));
 }
 
-int formatEntityRenderStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeEntityRenderStats(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.renderedEntities.available) return 0;
-    int n = 0;
-    if (s.totalEntities.available) add(out, maxRows, n, tr(translate, "entity", "E: %s/%s", {number("%d", s.renderedEntities.value), number("%d", s.totalEntities.value)}));
-    else add(out, maxRows, n, tr(translate, "entityPartial", "E: %s", {number("%d", s.renderedEntities.value)}));
-    if (n && s.simulationDistance.available) append(out[0], tr(translate, "simulationDistance", ", SD: %s", {number("%d", s.simulationDistance.value)}));
-    return n;
+    const Facts facts{out, Group::Misc, translate};
+    if (s.renderedEntities.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factEntities", "Entities"}, countPair(s.renderedEntities.value, s.totalEntities));
+    facts.numberIf({"tsukuyomi.hud.debugScreen.factSimulationDistance", "Simulation Distance"}, s.simulationDistance, "%d");
 }
 
-int formatFps(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeFps(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.fps.available) return 0;
-
-    int n = 0;
-    if (!add(out, maxRows, n, tr(translate, "fps", "%s fps", {number("%d", s.fps.value)}))) return n;
+    if (!s.fps.available) return;
+    auto line = tr(translate, {"tsukuyomi.hud.debugScreen.fps", "%s fps"}, {number("%d", s.fps.value)});
     if (s.fpsLimit.available) {
-        if (s.fpsLimit.value == 0) append(out[0], tr(translate, "fpsUnlimited", " T: inf"));
-        else append(out[0], tr(translate, "fpsLimit", " T: %s", {number("%d", s.fpsLimit.value)}));
+        if (s.fpsLimit.value == 0) line += tr(translate, {"tsukuyomi.hud.debugScreen.fpsUnlimited", " T: inf"});
+        else line += tr(translate, {"tsukuyomi.hud.debugScreen.fpsLimit", " T: %s"}, {number("%d", s.fpsLimit.value)});
     }
     if (s.refreshRate.available) {
         if (std::rint(s.refreshRate.value) == s.refreshRate.value)
-            append(out[0], tr(translate, "refreshRate", " @%sHz", {number("%d", static_cast<int>(std::rint(s.refreshRate.value)))}));
-        else append(out[0], tr(translate, "refreshRateFraction", " @%sHz", {number("%.2f", s.refreshRate.value)}));
+            line += tr(translate, {"tsukuyomi.hud.debugScreen.refreshRate", " @%sHz"}, {number("%d", static_cast<int>(std::rint(s.refreshRate.value)))});
+        else
+            line += tr(translate, {"tsukuyomi.hud.debugScreen.refreshRateFraction", " @%sHz"}, {number("%.2f", s.refreshRate.value)});
     }
-    return n;
+    out.addPriorityLine(std::move(line));
 }
 
-int formatGameVersion(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate)
+void describeGameVersion(const Sample& s, Collector& out, Translate translate)
 {
-
-    if (!s.gameVersion.available || !s.modName.available) return 0;
-    int n = 0;
-    if (s.launchedVersion.available) add(out, maxRows, n, "Minecraft " + std::string(s.gameVersion.value) + " (" + std::string(s.launchedVersion.value) + "/" + std::string(s.modName.value) + ")");
-    else add(out, maxRows, n, "Minecraft " + std::string(s.gameVersion.value) + " (" + std::string(s.modName.value) + ")");
-    return n;
+    if (!s.gameVersion.available || !s.modName.available) return;
+    if (s.launchedVersion.available)
+        out.addPriorityLine(tr(translate, {"tsukuyomi.hud.debugScreen.gameVersionFull", "Minecraft %s (%s/%s)"}, {s.gameVersion.value, s.launchedVersion.value, s.modName.value}));
+    else
+        out.addPriorityLine(tr(translate, {"tsukuyomi.hud.debugScreen.gameVersionShort", "Minecraft %s (%s)"}, {s.gameVersion.value, s.modName.value}));
 }
 
-int formatGpuUtilization(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeGpuUtilization(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.gpuPercent.available) {
-        if (s.gpuPercent.value > 100) add(out, maxRows, n, tr(translate, "gpuCapped", "GPU: §c100%"));
-        else add(out, maxRows, n, tr(translate, "gpu", "GPU: %s%%", {number("%d", s.gpuPercent.value)}));
+    if (!s.gpuPercent.available) return;
+    const Facts facts{out, Group::Misc, translate};
+    const Literal name{"tsukuyomi.hud.debugScreen.factGpuUtilization", "GPU Utilization"};
+    if (s.gpuPercent.value > 100)
+        facts.add(name, FactValue{}.value(tr(translate, {"tsukuyomi.hud.debugScreen.gpuFactCapped", "100%"}), 'c').take());
+    else
+        facts.add(name, tr(translate, {"tsukuyomi.hud.debugScreen.gpuFactValue", "%s%%"}, {white(number("%d", s.gpuPercent.value))}));
+}
+
+void describeLightLevels(const Sample& s, Collector& out, Translate translate)
+{
+    if (!s.skyLight.available || !s.blockLight.available) return;
+    Facts{out, Group::Misc, translate}.add({"tsukuyomi.hud.debugScreen.factLight", "Light"},
+        tr(translate, {"tsukuyomi.hud.debugScreen.lightFactValue", "%s (%s sky, %s block)"},
+           {white(number("%d", std::max(s.skyLight.value, s.blockLight.value))),
+            white(number("%d", s.skyLight.value)), white(number("%d", s.blockLight.value))}));
+}
+
+std::string difficultyValue(float value)
+{
+    return white(number("%.2f", std::round(static_cast<double>(value) * 100.0) / 100.0));
+}
+
+void describeLocalDifficulty(const Sample& s, Collector& out, Translate translate)
+{
+    if (!s.localDifficulty.available) return;
+    auto value = difficultyValue(s.localDifficulty.value);
+    if (s.localDifficultyRaw.available) value = difficultyValue(s.localDifficultyRaw.value) + " // " + value;
+    Facts{out, Group::Misc, translate}.add({"tsukuyomi.hud.debugScreen.factLocalDifficulty", "Local Difficulty"}, std::move(value));
+}
+
+std::string triplet(std::string_view x, std::string_view y, std::string_view z, std::string_view separator)
+{
+    return FactValue{}.value(x).text(separator).value(y).text(separator).value(z).take();
+}
+
+template <typename T>
+bool haveCoordinates(Value<T> x, Value<T> y, Value<T> z)
+{
+    return x.available && y.available && z.available;
+}
+
+constexpr Literal kCoordinates{"tsukuyomi.hud.debugScreen.factCoordinates", "Coordinates"};
+constexpr Literal kType{"tsukuyomi.hud.debugScreen.factType", "Type"};
+
+void describeTargetState(const Facts& facts, Value<int> x, Value<int> y, Value<int> z,
+                         const TextValue& type, const TextValue (&states)[5])
+{
+    if (haveCoordinates(x, y, z))
+        facts.add(kCoordinates, triplet(number("%d", x.value), number("%d", y.value), number("%d", z.value), ", "));
+    facts.textIf(kType, type);
+
+    for (const auto& state : states) {
+        if (!state.available) continue;
+        const std::string_view line = state.value;
+        const auto colon = line.find(": ");
+        if (colon == std::string_view::npos || colon == 0 || colon + 2 == line.size()) continue;
+        const auto value = line.substr(colon + 2);
+        const char color = value == "true" ? 'a' : value == "false" ? 'c' : 'f';
+        facts.out.addFact(facts.group, std::string(line.substr(0, colon)), FactValue{}.value(value, color).take());
     }
-    return n;
 }
 
-int formatLightLevels(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeLookingAtBlockState(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.skyLight.available || !s.blockLight.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "light", "Client Light: %s (%s sky, %s block)", {number("%d", std::max(s.skyLight.value, s.blockLight.value)), number("%d", s.skyLight.value), number("%d", s.blockLight.value)}));
-    return n;
+    describeTargetState({out, Group::LookingAtBlock, translate}, s.blockX, s.blockY, s.blockZ, s.blockName, s.blockStates);
 }
 
-bool regionalRaw(int difficulty, float clamped, float xmm3, float& raw)
+void describeLookingAtFluidState(const Sample& s, Collector& out, Translate translate)
 {
-    if (difficulty < 0) return false;
-
-    if (difficulty == 0) raw = 0.0f;
-    else if (std::bit_cast<std::uint32_t>(xmm3) == std::bit_cast<std::uint32_t>(clamped)) {
-
-        raw = clamped * 2.0f + 2.0f;
-    } else raw = xmm3;
-    return std::isfinite(raw) && raw >= 0.0f && raw <= 10.0f;
+    describeTargetState({out, Group::LookingAtFluid, translate}, s.fluidX, s.fluidY, s.fluidZ, s.fluidName, s.fluidStates);
 }
 
-int formatLocalDifficulty(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeLookingAtEntity(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.localDifficulty.available) return 0;
-    int n = 0;
-
-    const double rounded = std::round(static_cast<double>(s.localDifficulty.value) * 100.0) / 100.0;
-    if (s.localDifficultyRaw.available) {
-        const double roundedRaw = std::round(static_cast<double>(s.localDifficultyRaw.value) * 100.0) / 100.0;
-        add(out, maxRows, n, tr(translate, "localDifficultyRaw", "Local Difficulty: %s // %s", {number("%.2f", roundedRaw), number("%.2f", rounded)}));
-    } else add(out, maxRows, n, tr(translate, "localDifficulty", "Local Difficulty: %s", {number("%.2f", rounded)}));
-    return n;
+    const Facts facts{out, Group::LookingAtEntity, translate};
+    if (haveCoordinates(s.entityX, s.entityY, s.entityZ))
+        facts.add(kCoordinates, triplet(number("%.2f", s.entityX.value), number("%.2f", s.entityY.value), number("%.2f", s.entityZ.value), ", "));
+    facts.textIf(kType, s.entityName);
 }
 
-int formatLookingAtBlockState(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void addTags(Collector& out, Group group, const TextValue (&tags)[kVariableRows])
 {
-    if (!s.blockX.available || !s.blockY.available || !s.blockZ.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "targetedBlock", "Targeted Block: %s, %s, %s", {number("%d", s.blockX.value), number("%d", s.blockY.value), number("%d", s.blockZ.value)}));
-    if (s.blockName.available) add(out, maxRows, n, s.blockName.value);
-    for (const TextValue& state : s.blockStates) {
-        if (state.available && add(out, maxRows, n, state.value)) colorBoolean(out[n - 1]);
+    for (const auto& tag : tags) {
+        if (tag.available) out.addLine(group, tag.value);
     }
-    return n;
 }
 
-int formatLookingAtBlockTags(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate)
+void describeLookingAtBlockTags(const Sample& s, Collector& out, Translate)
 {
-    return tags(s.blockTags, kVariableRows, out, maxRows);
+    addTags(out, Group::LookingAtBlock, s.blockTags);
 }
 
-int formatLookingAtEntity(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeLookingAtFluidTags(const Sample& s, Collector& out, Translate)
 {
-    if (!s.entityName.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "targetedEntity", "Targeted Entity"));
-    add(out, maxRows, n, s.entityName.value);
-    return n;
+    addTags(out, Group::LookingAtFluid, s.fluidTags);
 }
 
-int formatLookingAtEntityTags(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate)
+void describeLookingAtEntityTags(const Sample& s, Collector& out, Translate)
 {
-    return tags(s.entityTags, kVariableRows, out, maxRows);
+    addTags(out, Group::LookingAtEntity, s.entityTags);
 }
 
-int formatLookingAtFluidState(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeMemory(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.fluidX.available || !s.fluidY.available || !s.fluidZ.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "targetedFluid", "Targeted Fluid: %s, %s, %s", {number("%d", s.fluidX.value), number("%d", s.fluidY.value), number("%d", s.fluidZ.value)}));
-    if (s.fluidName.available) add(out, maxRows, n, s.fluidName.value);
-    for (const TextValue& state : s.fluidStates) {
-        if (state.available && add(out, maxRows, n, state.value)) colorBoolean(out[n - 1]);
-    }
-
-    return n;
-}
-
-int formatLookingAtFluidTags(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate)
-{
-    return tags(s.fluidTags, kVariableRows, out, maxRows);
-}
-
-int formatMemory(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
-{
-    int n = 0;
+    const Facts facts{out, Group::Memory, translate};
     if (s.memoryPercent.available && s.privateMegabytes.available && s.totalMegabytes.available)
-        add(out, maxRows, n, tr(translate, "mem", "Mem: %s%% %s/%sMiB", {number("%2d", s.memoryPercent.value), number("%03d", s.privateMegabytes.value), number("%03d", s.totalMegabytes.value)}));
+        facts.add({"tsukuyomi.hud.debugScreen.factUsed", "Used"},
+                  tr(translate, {"tsukuyomi.hud.debugScreen.memoryUsedValue", "%s%% %s/%sMiB"},
+                     {white(number("%2d", s.memoryPercent.value)), white(number("%03d", s.privateMegabytes.value)),
+                      white(number("%03d", s.totalMegabytes.value))}));
     if (s.allocatedPercent.available && s.workingSetMegabytes.available)
-        add(out, maxRows, n, tr(translate, "allocated", "Allocated: %s%% %sMiB", {number("%2d", s.allocatedPercent.value), number("%03d", s.workingSetMegabytes.value)}));
-    return n;
+        facts.add({"tsukuyomi.hud.debugScreen.factAllocated", "Allocated"},
+                  tr(translate, {"tsukuyomi.hud.debugScreen.memoryAllocatedValue", "%s%% %sMiB"},
+                     {white(number("%2d", s.allocatedPercent.value)), white(number("%03d", s.workingSetMegabytes.value))}));
 }
 
-int formatParticleRenderStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeParticleRenderStats(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.particleTotal.available) add(out, maxRows, n, tr(translate, "particle", "P: T %s", {number("%d", s.particleTotal.value)}));
-
-    return n;
+    Facts{out, Group::PerformanceImpactors, translate}.numberIf({"tsukuyomi.hud.debugScreen.factParticles", "Particles"}, s.particleTotal, "%d");
 }
 
-int formatPlayerPosition(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describePlayerPosition(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.x.available && s.y.available && s.z.available) {
-        add(out, maxRows, n, tr(translate, "xyz", "XYZ: %s / %s / %s", {number("%.3f", s.x.value), number("%.5f", s.y.value), number("%.3f", s.z.value)}));
+    const Facts facts{out, Group::Position, translate};
+    if (haveCoordinates(s.x, s.y, s.z)) {
+        facts.add({"tsukuyomi.hud.debugScreen.factXyz", "XYZ"}, triplet(number("%.3f", s.x.value), number("%.5f", s.y.value), number("%.3f", s.z.value), " / "));
         const int bx = floorInt(s.x.value), by = floorInt(s.y.value), bz = floorInt(s.z.value);
-        add(out, maxRows, n, tr(translate, "block", "Block: %s %s %s", {number("%d", bx), number("%d", by), number("%d", bz)}));
-        const int cx = floorDiv16(bx), cy = floorDiv16(by), cz = floorDiv16(bz);
-        const bool chunkAdded = add(out, maxRows, n, tr(translate, "chunk", "Chunk: %s %s %s", {number("%d", cx), number("%d", cy), number("%d", cz)}));
-        if (chunkAdded && s.dimensionId.available && s.subChunkKey.available) {
+        facts.add({"tsukuyomi.hud.debugScreen.factBlock", "Block"}, triplet(number("%d", bx), number("%d", by), number("%d", bz), " "));
+        auto chunk = triplet(number("%d", floorDiv16(bx)), number("%d", floorDiv16(by)), number("%d", floorDiv16(bz)), " ");
+        if (s.subChunkKey.available) {
+            const auto key = white(s.subChunkKey.value);
             if (s.subChunkFile.available)
-                append(out[n - 1], tr(translate, "chunkFile", " [%s in %s]", {s.subChunkKey.value, s.subChunkFile.value}));
+                chunk += tr(translate, {"tsukuyomi.hud.debugScreen.chunkFile", " [%s in %s]"}, {key, white(s.subChunkFile.value)});
             else
-                append(out[n - 1], " [" + std::string(s.subChunkKey.value) + "]");
+                chunk += " [" + key + "]";
         }
+        facts.add({"tsukuyomi.hud.debugScreen.factChunk", "Chunk"}, std::move(chunk));
     }
     if (s.yaw.available && s.pitch.available) {
-        const Facing facing = facingOf(s.yaw.value);
-        const auto& direction = kDirections[static_cast<int>(facing)];
-        add(out, maxRows, n, tr(translate, "facing", "Facing: %s (Towards %s) (%s / %s)", {
-            displaytext::show(translate, direction.name.key, direction.name.english),
-            displaytext::show(translate, direction.axis.key, direction.axis.english),
-            number("%.1f", s.yaw.value), number("%.1f", s.pitch.value)}));
+        const auto& direction = kDirections[static_cast<int>(facingOf(s.yaw.value))];
+        facts.add({"tsukuyomi.hud.debugScreen.factFacing", "Facing"},
+                  tr(translate, {"tsukuyomi.hud.debugScreen.facingFactValue", "%s (%s) (%s / %s)"},
+                     {white(tr(translate, direction.name)), white(tr(translate, direction.axis)),
+                      white(number("%.1f", s.yaw.value)), white(number("%.1f", s.pitch.value))}));
     }
     if (s.dimensionId.available) {
-        const char* dimension = dimensionName(s.dimensionId.value);
-        if (dimension != nullptr) {
-
-            if (add(out, maxRows, n, dimension) && s.forcedChunks.available)
-                append(out[n - 1], tr(translate, "forcedChunks", " FC: %s", {number("%d", s.forcedChunks.value)}));
-        }
+        if (const char* dimension = dimensionName(s.dimensionId.value))
+            facts.add({"tsukuyomi.hud.debugScreen.factDimension", "Dimension"}, white(dimension));
     }
-    return n;
+    if (s.forcedChunks.available && s.forcedChunks.value > 0)
+        facts.add({"tsukuyomi.hud.debugScreen.factForcedChunks", "Forced Chunks"}, white(number("%d", s.forcedChunks.value)));
 }
 
-int formatPlayerSectionPosition(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describePlayerSectionPosition(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.x.available || !s.y.available || !s.z.available) return 0;
-    int n = 0;
-    if (out != nullptr && maxRows > 0) {
-        formatSection(floorInt(s.x.value), floorInt(s.y.value), floorInt(s.z.value), out[0], translate);
-        n = 1;
-    }
-    return n;
+    if (haveCoordinates(s.x, s.y, s.z))
+        Facts{out, Group::Position, translate}.add({"tsukuyomi.hud.debugScreen.factSectionRelative", "Section-Relative"},
+            white(formatSection(floorInt(s.x.value), floorInt(s.y.value), floorInt(s.z.value))));
 }
 
-int formatPlayerSpeed(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describePlayerSpeed(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
-    if (s.speed.available) add(out, maxRows, n, tr(translate, "speed", "Speed: %s blocks/tick", {number("%.3f", s.speed.value)}));
-    return n;
+    if (s.speed.available)
+        Facts{out, Group::Position, translate}.add({"tsukuyomi.hud.debugScreen.factSpeed", "Speed"},
+            tr(translate, {"tsukuyomi.hud.debugScreen.speedFactValue", "%s blocks/tick"}, {white(number("%.3f", s.speed.value))}));
 }
 
-int formatSimplePerformanceImpactors(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeSimplePerformanceImpactors(const Sample& s, Collector& out, Translate translate)
 {
-    int n = 0;
+    const Facts facts{out, Group::PerformanceImpactors, translate};
     if (s.filtering.available) {
         const std::string_view value(s.filtering.value);
-        const auto filtering = value == "None" ? tr(translate, "filteringNone", "None") :
-                               value == "Texel AA" ? tr(translate, "texelAa", "Texel AA") : std::string(value);
-        add(out, maxRows, n, tr(translate, "filtering", "Filtering: %s", {filtering}));
+        const auto filtering = value == "None" ? tr(translate, {"tsukuyomi.hud.debugScreen.filteringNone", "None"}) :
+                               value == "Texel AA" ? tr(translate, {"tsukuyomi.hud.debugScreen.texelAa", "Texel AA"}) : std::string(value);
+        facts.add({"tsukuyomi.hud.debugScreen.factFiltering", "Filtering"}, white(filtering));
     }
-
     if (s.terrainRendering.available) {
-        constexpr displaytext::Literal modes[] = {
-            {"tsukuyomi.hud.debugScreen.graphicsSimple", "Simple"}, {"tsukuyomi.hud.debugScreen.graphicsFancy", "Fancy"},
-            {"tsukuyomi.hud.debugScreen.graphicsVibrant", "Vibrant Visuals"}, {"tsukuyomi.hud.debugScreen.graphicsRayTraced", "Ray Traced"}
+        constexpr Literal modes[] = {
+            {"tsukuyomi.hud.debugScreen.graphicsSimple", "Simple"},
+            {"tsukuyomi.hud.debugScreen.graphicsFancy", "Fancy"},
+            {"tsukuyomi.hud.debugScreen.graphicsVibrant", "Vibrant Visuals"},
+            {"tsukuyomi.hud.debugScreen.graphicsRayTraced", "Ray Traced"},
         };
         std::string mode = s.terrainRendering.value;
-        for (const auto& [key, english] : modes) {
-            if (mode == english) { mode = displaytext::show(translate, key, english); break; }
+        for (const auto& literal : modes) {
+            if (mode == literal.english) {
+                mode = tr(translate, literal);
+                break;
+            }
         }
-        add(out, maxRows, n, tr(translate, "terrainRendering", "Terrain Rendering: %s", {mode}));
+        facts.add({"tsukuyomi.hud.debugScreen.factTerrainRendering", "Terrain Rendering"}, white(mode));
     }
-    return n;
 }
 
-int formatSoundCache(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeSoundCache(const Sample& s, Collector& out, Translate translate)
 {
-
-    if (!s.soundCacheBuffers.available || !s.soundCacheMebibytes.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "soundCache", "Sound cache: %s buffers, %s MiB", {number("%d", s.soundCacheBuffers.value), number("%d", s.soundCacheMebibytes.value)}));
-    return n;
+    if (s.soundCacheBuffers.available && s.soundCacheMebibytes.available)
+        Facts{out, Group::Misc, translate}.add({"tsukuyomi.hud.debugScreen.factSoundCache", "Sound Cache"},
+            tr(translate, {"tsukuyomi.hud.debugScreen.soundCacheFactValue", "%s buffers, %s MiB"},
+               {white(number("%d", s.soundCacheBuffers.value)), white(number("%d", s.soundCacheMebibytes.value))}));
 }
 
-int formatSoundMood(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeSoundMood(const Sample& s, Collector& out, Translate translate)
 {
-    if (!s.staticSounds.available || !s.staticSoundCap.available) return 0;
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "sounds", "Sounds: %s/%s", {number("%d", s.staticSounds.value), number("%d", s.staticSoundCap.value)}));
-    if (!n) return 0;
-    if (s.streamingSounds.available) append(out[0], " + " + number("%d", s.streamingSounds.value));
-
-    return n;
+    if (!s.staticSounds.available || !s.staticSoundCap.available) return;
+    const auto count = white(number("%d", s.staticSounds.value));
+    const auto cap = white(number("%d", s.staticSoundCap.value));
+    auto value = s.streamingSounds.available
+        ? tr(translate, {"tsukuyomi.hud.debugScreen.soundsWithStreaming", "%s/%s static + %s streaming"},
+             {count, cap, white(number("%d", s.streamingSounds.value))})
+        : tr(translate, {"tsukuyomi.hud.debugScreen.soundsStatic", "%s/%s static"}, {count, cap});
+    Facts{out, Group::Misc, translate}.add({"tsukuyomi.hud.debugScreen.factSounds", "Sounds"}, std::move(value));
 }
 
-int formatSystemSpecs(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+bool digits(std::string_view text)
 {
-    int n = 0;
-    if (s.cpu.available) add(out, maxRows, n, tr(translate, "cpu", "CPU: %s", {s.cpu.value}));
-    if (s.display.available) add(out, maxRows, n, tr(translate, "display", "Display: %s", {s.display.value}));
-    if (s.window.available) add(out, maxRows, n, tr(translate, "window", "Window: %s", {s.window.value}));
-    if (s.graphicsCard.available) add(out, maxRows, n, s.graphicsCard.value);
-    if (s.graphicsApi.available) add(out, maxRows, n, s.graphicsApi.value);
-    return n;
+    return !text.empty() && std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
 }
 
-int formatTps(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+std::string displayValue(std::string_view text, bool window, Translate translate)
 {
+    const auto times = text.find('x');
+    const auto open = text.find(" (");
+    if (times == std::string_view::npos || open == std::string_view::npos || times >= open || !text.ends_with(')'))
+        return white(text);
+    const auto width = text.substr(0, times);
+    const auto height = text.substr(times + 1, open - times - 1);
+    auto detail = text.substr(open + 2, text.size() - open - 3);
+    if (!digits(width) || !digits(height) || detail.empty()) return white(text);
 
-    int n = 0;
+    constexpr std::string_view suffix = "x pixel density";
+    if (window) {
+        if (!detail.ends_with(suffix)) return white(text);
+        detail.remove_suffix(suffix.size());
+        const auto dot = detail.find('.');
+        if (!(dot == std::string_view::npos ? digits(detail) : digits(detail.substr(0, dot)) && digits(detail.substr(dot + 1))))
+            return white(text);
+    }
+
+    const auto format = window ? Literal{"tsukuyomi.hud.debugScreen.windowFactValue", "%sx%s (%sx pixel density)"}
+                               : Literal{"tsukuyomi.hud.debugScreen.displayFactValue", "%sx%s (%s)"};
+    return tr(translate, format, {white(width), white(height), white(detail)});
+}
+
+void describeSystemSpecs(const Sample& s, Collector& out, Translate translate)
+{
+    const Facts facts{out, Group::SystemSpecs, translate};
+    facts.textIf({"tsukuyomi.hud.debugScreen.factCpu", "CPU"}, s.cpu);
+    if (s.display.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factDisplay", "Display"}, displayValue(s.display.value, false, translate));
+    if (s.window.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factWindow", "Window"}, displayValue(s.window.value, true, translate));
+    if (s.graphicsCard.available) out.addLine(Group::SystemSpecs, s.graphicsCard.value);
+    if (s.graphicsApi.available) out.addLine(Group::SystemSpecs, s.graphicsApi.value);
+}
+
+void describeTps(const Sample& s, Collector& out, Translate translate)
+{
+    const Facts facts{out, Group::Misc, translate};
+    const Literal name{"tsukuyomi.hud.debugScreen.factServer", "Server"};
     if (s.localServer.available && s.localServer.value) {
-        if (!add(out, maxRows, n, tr(translate, "integratedServer", "Integrated server"))) return n;
-        if (s.millisecondsPerTick.available) append(out[0], tr(translate, "tickTime", " @ %s/50.0 ms", {number("%.1f", s.millisecondsPerTick.value)}));
-    } else {
-        if (!s.serverBrand.available || !add(out, maxRows, n, tr(translate, "externalServer", "\"%s\" server", {s.serverBrand.value}))) return 0;
+        auto value = white(tr(translate, {"tsukuyomi.hud.debugScreen.serverIntegrated", "Integrated"}));
+        if (s.millisecondsPerTick.available)
+            value = tr(translate, {"tsukuyomi.hud.debugScreen.serverTiming", "%s @ %s/%s ms"},
+                       {value, white(number("%.1f", s.millisecondsPerTick.value)), white("50.0")});
+        facts.add(name, std::move(value));
+    } else if (s.serverBrand.available) {
+        facts.add(name, FactValue{}.text("\"").value(s.serverBrand.value).text("\"").take());
     }
-    if (s.packetsUpPerTick.available) append(out[0], tr(translate, "packetsSent", ", %s tx", {number("%d", s.packetsUpPerTick.value)}));
-    if (s.packetsDownPerTick.available) append(out[0], tr(translate, "packetsReceived", ", %s rx", {number("%d", s.packetsDownPerTick.value)}));
-    return n;
+    if (s.packetsUpPerTick.available && s.packetsDownPerTick.available)
+        facts.add({"tsukuyomi.hud.debugScreen.factPackets", "Packets"},
+                  tr(translate, {"tsukuyomi.hud.debugScreen.packetsFactValue", "%s tx, %s rx"},
+                     {white(number("%d", s.packetsUpPerTick.value)), white(number("%d", s.packetsDownPerTick.value))}));
 }
 
-int formatFoodStats(const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+void describeFoodStats(const Sample& s, Collector& out, Translate translate)
 {
     if (!s.foodHunger.available || !s.foodSaturation.available || !s.foodExhaustion.available
-        || !std::isfinite(s.foodSaturation.value) || !std::isfinite(s.foodExhaustion.value)) return 0;
-    char sat[32]{};
-    std::snprintf(sat, sizeof sat, "%.2f", static_cast<double>(s.foodSaturation.value));
-
-    std::size_t length = std::strlen(sat);
-    while (length > 0 && sat[length - 1] == '0') sat[--length] = '\0';
-    if (length > 0 && sat[length - 1] == '.') sat[--length] = '\0';
-    int n = 0;
-    add(out, maxRows, n, tr(translate, "food", "hunger: %s, sat: %s, exh: %s/%s", {number("%d", s.foodHunger.value), sat, number("%.2f", static_cast<double>(s.foodExhaustion.value)), number("%g", static_cast<double>(appleskin::kExhaustionThreshold))}));
-    return n;
+        || !std::isfinite(s.foodSaturation.value) || !std::isfinite(s.foodExhaustion.value)) return;
+    auto sat = number("%.2f", static_cast<double>(s.foodSaturation.value));
+    while (sat.back() == '0') sat.pop_back();
+    if (sat.back() == '.') sat.pop_back();
+    out.addLine(Group::AppleSkin,
+                tr(translate, {"tsukuyomi.hud.debugScreen.food", "hunger: %s, sat: %s, exh: %s/%s"},
+                   {number("%d", s.foodHunger.value), sat, number("%.2f", static_cast<double>(s.foodExhaustion.value)),
+                    number("%g", static_cast<double>(appleskin::kExhaustionThreshold))}));
 }
 
-int formatElement(const char* id, const Sample& s, char out[][kLineBytes], int maxRows, displaytext::Translate translate)
+}
+
+void describeElement(const char* id, const Sample& s, Collector& out, Translate translate)
 {
-    if (id == nullptr) {
-        return 0;
-    }
     struct Entry {
         const char* id;
-        int (*fn)(const Sample&, char[][kLineBytes], int, displaytext::Translate);
+        void (*describe)(const Sample&, Collector&, Translate);
     };
-    static constexpr Entry kTable[] = {
-        {"biome", formatBiome},
-        {"chunk_generation_stats", formatChunkGenerationStats},
-        {"chunk_render_stats", formatChunkRenderStats},
-        {"chunk_source_stats", formatChunkSourceStats},
-        {"day_count", formatDayCount},
-        {"entity_render_stats", formatEntityRenderStats},
-        {"food_stats", formatFoodStats},
-        {"fps", formatFps},
-        {"game_version", formatGameVersion},
-        {"gpu_utilization", formatGpuUtilization},
-        {"light_levels", formatLightLevels},
-        {"local_difficulty", formatLocalDifficulty},
-        {"looking_at_block_state", formatLookingAtBlockState},
-        {"looking_at_block_tags", formatLookingAtBlockTags},
-        {"looking_at_entity", formatLookingAtEntity},
-        {"looking_at_entity_tags", formatLookingAtEntityTags},
-        {"looking_at_fluid_state", formatLookingAtFluidState},
-        {"looking_at_fluid_tags", formatLookingAtFluidTags},
-        {"memory", formatMemory},
-        {"particle_render_stats", formatParticleRenderStats},
-        {"player_position", formatPlayerPosition},
-        {"player_section_position", formatPlayerSectionPosition},
-        {"player_speed", formatPlayerSpeed},
-        {"simple_performance_impactors", formatSimplePerformanceImpactors},
-        {"sound_cache", formatSoundCache},
-        {"sound_mood", formatSoundMood},
-        {"system_specs", formatSystemSpecs},
-        {"tps", formatTps},
+    static constexpr Entry entries[] = {
+        {"biome", describeBiome},
+        {"chunk_generation_stats", describeChunkGenerationStats},
+        {"chunk_render_stats", describeChunkRenderStats},
+        {"chunk_source_stats", describeChunkSourceStats},
+        {"day_count", describeDayCount},
+        {"entity_render_stats", describeEntityRenderStats},
+        {"food_stats", describeFoodStats},
+        {"fps", describeFps},
+        {"game_version", describeGameVersion},
+        {"gpu_utilization", describeGpuUtilization},
+        {"light_levels", describeLightLevels},
+        {"local_difficulty", describeLocalDifficulty},
+        {"looking_at_block_state", describeLookingAtBlockState},
+        {"looking_at_block_tags", describeLookingAtBlockTags},
+        {"looking_at_entity", describeLookingAtEntity},
+        {"looking_at_entity_tags", describeLookingAtEntityTags},
+        {"looking_at_fluid_state", describeLookingAtFluidState},
+        {"looking_at_fluid_tags", describeLookingAtFluidTags},
+        {"memory", describeMemory},
+        {"particle_render_stats", describeParticleRenderStats},
+        {"player_position", describePlayerPosition},
+        {"player_section_position", describePlayerSectionPosition},
+        {"player_speed", describePlayerSpeed},
+        {"simple_performance_impactors", describeSimplePerformanceImpactors},
+        {"sound_cache", describeSoundCache},
+        {"sound_mood", describeSoundMood},
+        {"system_specs", describeSystemSpecs},
+        {"tps", describeTps},
     };
-    static_assert(sizeof kTable / sizeof kTable[0] == 28);
-    for (const Entry& entry : kTable) {
-        if (std::strcmp(entry.id, id) == 0) {
-            return entry.fn(s, out, maxRows, translate);
-        }
-    }
-    return 0;
+    static_assert(std::size(entries) == dbgscreen::kElementCount);
+    static_assert([] {
+        for (int i = 0; i < dbgscreen::kElementCount; ++i)
+            if (dbgscreen::indexOfElement(entries[i].id) != i) return false;
+        return true;
+    }());
+    const int index = dbgscreen::indexOfElement(id);
+    if (index >= 0) entries[index].describe(s, out, translate);
 }
 
 }

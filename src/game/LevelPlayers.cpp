@@ -46,7 +46,8 @@ bool uuidOf(const void* players, std::int64_t uniqueId, std::uint8_t out[16])
     const int count = playerlist::mem::readPlayerMap(players, raw.data(), static_cast<int>(raw.size()));
     for (int i = 0; i < count; ++i) {
         if (raw[i].actorId != uniqueId) continue;
-        if (std::all_of(std::begin(raw[i].uuid), std::end(raw[i].uuid), [](std::uint8_t b) { return b == 0; })) return false;
+        if (!raw[i].hasUuid
+            || std::all_of(std::begin(raw[i].uuid), std::end(raw[i].uuid), [](std::uint8_t b) { return b == 0; })) return false;
         std::memcpy(out, raw[i].uuid, 16);
         return true;
     }

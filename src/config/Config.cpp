@@ -5,7 +5,6 @@
 #include "core/Paths.h"
 #include "core/Strings.h"
 
-#include <Windows.h>
 #include <limits>
 #include <fstream>
 #include <algorithm>
@@ -95,17 +94,7 @@ bool Config::save()
     }
 
     std::string text = m_root.dump(4);
-    wchar_t temp[MAX_PATH]{};
-    if (!GetTempFileNameW(path.parent_path().c_str(), L"tsk", 0, temp)) {
-        log().error(L"Could not create a temporary config file");
-        return false;
-    }
-    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
-    file << text;
-    file.flush();
-    file.close();
-    if (!file || !MoveFileExW(temp, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temp);
+    if (!paths::replaceFile(path, text)) {
         log().error(L"Could not replace the config file");
         return false;
     }

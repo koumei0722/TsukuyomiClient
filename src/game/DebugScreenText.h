@@ -1,12 +1,13 @@
 #pragma once
 
-#include <cstdint>
 #include "core/DisplayText.h"
+
+#include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace tsukuyomi::dbgtext {
 
-inline constexpr int kLineBytes = 128;
 inline constexpr int kVariableRows = 7;
 
 template <typename T> struct Value {
@@ -21,7 +22,7 @@ struct TextValue {
 
 struct Sample {
     TextValue biome;
-    Value<int> renderedSections, totalSections, spectator, viewDistance, pendingBuild, freeBuffers;
+    Value<int> renderedSections, totalSections, viewDistance, pendingBuild, freeBuffers;
     Value<int> clientWanted, clientLive, clientEntities, clientEntitySections, tickingChunks;
     Value<int> serverChunks, serverWanted, serverEntities, serverVisible, serverSections;
     Value<int> serverTicking, serverLoad, serverUnload;
@@ -38,10 +39,10 @@ struct Sample {
     TextValue gameVersion, launchedVersion, modName;
     Value<int> gpuPercent;
     Value<int> skyLight, blockLight;
-    Value<int> difficultyId;
     Value<int> blockX, blockY, blockZ;
     TextValue blockName, blockStates[5], blockTags[kVariableRows];
     TextValue entityName, entityTags[kVariableRows];
+    Value<double> entityX, entityY, entityZ;
     Value<int> fluidX, fluidY, fluidZ;
     TextValue fluidName, fluidStates[5], fluidTags[kVariableRows];
     Value<int> memoryPercent, privateMegabytes, totalMegabytes;
@@ -64,7 +65,7 @@ struct Sample {
 
 enum class Facing { South, West, North, East };
 Facing facingOf(double yaw);
-void formatSection(int blockX, int blockY, int blockZ, char out[kLineBytes], displaytext::Translate translate = nullptr);
+std::string formatSection(int blockX, int blockY, int blockZ);
 
 double peaksAndValleys(double weirdness);
 const char* biomeBuilderPeaksAndValleys(double pv);
@@ -75,36 +76,51 @@ int biomeBuilderHumidity(double h);
 
 bool validServerVersion(const char* value, std::size_t length);
 
-bool regionalRaw(int difficulty, float clamped, float xmm3, float& raw);
+bool regionalRaw(int difficulty, float clamped, float xmm2, float& raw);
 
-int formatBiome(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatChunkGenerationStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatChunkRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatChunkSourceStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatDayCount(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatEntityRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatFps(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatFoodStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatGameVersion(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatGpuUtilization(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLightLevels(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLocalDifficulty(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtBlockState(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtBlockTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtEntity(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtEntityTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtFluidState(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatLookingAtFluidTags(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatMemory(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatParticleRenderStats(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatPlayerPosition(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatPlayerSectionPosition(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatPlayerSpeed(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatSimplePerformanceImpactors(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatSoundCache(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatSoundMood(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatSystemSpecs(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatTps(const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
-int formatElement(const char* id, const Sample&, char out[][kLineBytes], int maxRows, displaytext::Translate translate = nullptr);
+enum class Group : std::uint8_t {
+    Priority, Misc, Position, Light, LookingAtBlock, LookingAtFluid, LookingAtEntity,
+    Memory, ChunkRendering, PerformanceImpactors, SystemSpecs, ChunkGeneration, AppleSkin, Count
+};
+enum class Side : std::uint8_t { None, Left, Right };
+struct GroupInfo {
+    const char* titleKey;
+    const char* titleEnglish;
+    int accent;
+    Side preferred;
+};
+const GroupInfo& groupInfo(Group group);
+
+struct Fact {
+    std::string name;
+    std::string value;
+};
+
+struct GroupContents {
+    std::vector<Fact> facts;
+    std::vector<std::string> lines;
+
+    bool empty() const { return facts.empty() && lines.empty(); }
+};
+
+class Collector {
+public:
+    void clear();
+    void addPriorityLine(std::string text);
+    void addLine(Group group, std::string text);
+    void addFact(Group group, std::string name, std::string value);
+
+    const std::vector<std::string>& priorityLines() const { return m_priorityLines; }
+    const std::vector<Group>& groupOrder() const { return m_order; }
+    const GroupContents& contents(Group group) const { return m_groups[static_cast<std::size_t>(group)]; }
+
+private:
+    GroupContents& getOrAdd(Group group);
+    std::vector<std::string> m_priorityLines;
+    std::vector<Group> m_order;
+    std::array<GroupContents, static_cast<std::size_t>(Group::Count)> m_groups;
+};
+
+void describeElement(const char* id, const Sample&, Collector&, displaytext::Translate translate = nullptr);
 
 }

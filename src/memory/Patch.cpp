@@ -34,16 +34,7 @@ struct FreezeFailure {
     LONG status = 0;
 };
 FreezeFailure g_failure{};
-CRITICAL_SECTION* frozenLock()
-{
-    static CRITICAL_SECTION lock;
-    static const bool ready = [] {
-        InitializeCriticalSection(&lock);
-        return true;
-    }();
-    (void)ready;
-    return &lock;
-}
+std::size_t g_appliedCallPatches = 0;
 
 enum class Suspend { Frozen, Gone, Failed };
 using NtSuspendThreadFn = LONG(NTAPI*)(HANDLE, PULONG);
@@ -183,7 +174,6 @@ std::size_t writeMany(const Write* writes, std::size_t count)
     if (count == 0) {
         return 0;
     }
-    EnterCriticalSection(frozenLock());
     std::size_t frozen = 0;
     int freezeFailures = 0;
     for (int attempt = 0;; ++attempt) {
@@ -195,7 +185,6 @@ std::size_t writeMany(const Write* writes, std::size_t count)
                 continue;
             }
             const FreezeFailure failure = g_failure;
-            LeaveCriticalSection(frozenLock());
             notice::failOnce("Patch.freeze",
                              std::format(L"Patch: could not stop and inspect every thread ({} failed for thread {}, status {:#x}; "
                                          L"5 tries); write cancelled",
@@ -213,7 +202,6 @@ std::size_t writeMany(const Write* writes, std::size_t count)
         thawOthers(frozen);
         frozen = 0;
         if (attempt >= 100) {
-            LeaveCriticalSection(frozenLock());
             static int warned = 0;
             if (warned++ < 3) {
                 log().warn(L"Patch: a thread kept running inside the bytes to rewrite; the write was skipped");
@@ -239,7 +227,6 @@ std::size_t writeMany(const Write* writes, std::size_t count)
         ++written;
     }
     thawOthers(frozen);
-    LeaveCriticalSection(frozenLock());
     return written;
 }
 
@@ -263,10 +250,8 @@ bool writeAtomic(std::byte* address, const std::byte* source, std::size_t size)
     }
     const std::size_t offset = at - begin;
 
-    EnterCriticalSection(frozenLock());
     DWORD oldProtect = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(begin), 8, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        LeaveCriticalSection(frozenLock());
         notice::failOnce("Patch.protect", L"Patch: VirtualProtect failed; atomic write cancelled", "A memory patch was cancelled: page protection could not be changed");
         return false;
     }
@@ -284,7 +269,6 @@ bool writeAtomic(std::byte* address, const std::byte* source, std::size_t size)
     DWORD ignored = 0;
     VirtualProtect(reinterpret_cast<void*>(begin), 8, oldProtect, &ignored);
     FlushInstructionCache(GetCurrentProcess(), address, size);
-    LeaveCriticalSection(frozenLock());
     return true;
 }
 
@@ -319,14 +303,15 @@ Patch::Patch(void* address, std::vector<std::byte> patched, const char* name)
 
 Patch::~Patch()
 {
-    restore();
+    if (applied()) restore();
 }
 
 Patch::Patch(Patch&& other) noexcept
     : m_address(other.m_address)
     , m_original(std::move(other.m_original))
     , m_patched(std::move(other.m_patched))
-    , m_applied(other.m_applied)
+    , m_applied(other.applied())
+    , m_redirectsCall(other.m_redirectsCall)
     , m_lockFree(other.m_lockFree)
 {
     other.reset();
@@ -340,7 +325,8 @@ Patch& Patch::operator=(Patch&& other) noexcept
         m_address = other.m_address;
         m_original = std::move(other.m_original);
         m_patched = std::move(other.m_patched);
-        m_applied = other.m_applied;
+        m_applied = other.applied();
+        m_redirectsCall = other.m_redirectsCall;
         m_lockFree = other.m_lockFree;
 
         other.reset();
@@ -354,7 +340,23 @@ void Patch::reset()
     m_original.clear();
     m_patched.clear();
     m_applied = false;
+    m_redirectsCall = false;
     m_lockFree = false;
+}
+
+void Patch::setApplied(bool applied)
+{
+    if (m_redirectsCall && m_applied != applied) {
+        if (applied) ++g_appliedCallPatches;
+        else --g_appliedCallPatches;
+    }
+    m_applied.store(applied, std::memory_order_release);
+}
+
+bool Patch::hasAppliedCallPatches()
+{
+    const std::lock_guard lock(memory::codeWriteMutex());
+    return g_appliedCallPatches != 0;
 }
 
 bool Patch::write(const std::byte* source)
@@ -368,6 +370,7 @@ bool Patch::write(const std::byte* source)
 
 bool Patch::apply()
 {
+    const std::lock_guard lock(memory::codeWriteMutex());
     if (!valid()) {
         return false;
     }
@@ -376,6 +379,7 @@ bool Patch::apply()
     }
 
     if (m_original.empty()) {
+        if (!memory::isReadable(m_address, m_patched.size())) return false;
         m_original.assign(m_address, m_address + m_patched.size());
     }
 
@@ -383,12 +387,13 @@ bool Patch::apply()
         return false;
     }
 
-    m_applied = true;
+    setApplied(true);
     return true;
 }
 
 bool Patch::restore()
 {
+    const std::lock_guard lock(memory::codeWriteMutex());
     if (!m_applied || m_original.empty()) {
         return false;
     }
@@ -397,12 +402,13 @@ bool Patch::restore()
         return false;
     }
 
-    m_applied = false;
+    setApplied(false);
     return true;
 }
 
 bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
 {
+    const std::lock_guard lock(memory::codeWriteMutex());
     std::vector<Patch*> todo;
     std::vector<Write> writes;
     todo.reserve(patches.size());
@@ -414,11 +420,15 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
         }
         if (enabled) {
             if (patch->m_original.empty()) {
+                if (!memory::isReadable(patch->m_address, patch->m_patched.size())) {
+                    ok = false;
+                    continue;
+                }
                 patch->m_original.assign(patch->m_address, patch->m_address + patch->m_patched.size());
             }
             const auto at = reinterpret_cast<std::uintptr_t>(patch->m_address);
             if (patch->m_lockFree && (at & 63U) + patch->m_patched.size() <= 64) {
-                if (writeAtomic(patch->m_address, patch->m_patched.data(), patch->m_patched.size())) patch->m_applied = true;
+                if (writeAtomic(patch->m_address, patch->m_patched.data(), patch->m_patched.size())) patch->setApplied(true);
                 else ok = false;
                 continue;
             }
@@ -429,7 +439,7 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
             }
             const auto at = reinterpret_cast<std::uintptr_t>(patch->m_address);
             if (patch->m_lockFree && (at & 63U) + patch->m_original.size() <= 64) {
-                if (writeAtomic(patch->m_address, patch->m_original.data(), patch->m_original.size())) patch->m_applied = false;
+                if (writeAtomic(patch->m_address, patch->m_original.data(), patch->m_original.size())) patch->setApplied(false);
                 else ok = false;
                 continue;
             }
@@ -439,7 +449,7 @@ bool Patch::setAll(std::span<Patch* const> patches, bool enabled)
     }
     const std::size_t written = writeMany(writes.data(), writes.size());
     for (std::size_t i = 0; i < written; ++i) {
-        todo[i]->m_applied = enabled;
+        todo[i]->setApplied(enabled);
     }
     return ok && written == writes.size();
 }
@@ -506,14 +516,19 @@ Patch makeStubPatch(void* function, std::span<const std::byte> stub, const char*
             && static_cast<std::size_t>(runEnd - run) >= stub.size() + 4
             && candidate - (head + 2) <= 127) {
             place = candidate;
+        } else if (static_cast<std::size_t>(runEnd - run) >= 4 && runEnd + stub.size() <= limit
+                   && (reinterpret_cast<std::uintptr_t>(runEnd + stub.size()) & 15) == 0
+                   && runEnd - (head + 2) <= 127 && std::equal(stub.begin(), stub.end(), runEnd)) {
+            place = runEnd;
         }
         run = runEnd;
     }
     if (place == nullptr && (reinterpret_cast<std::uintptr_t>(head) & 15) == 0) {
         const std::size_t before = stub.size() + 4;
         const auto* const padding = head - before;
-        if (memory::isReadable(padding, before)
-            && std::all_of(padding, padding + before, [](std::byte b) { return b == std::byte{0xCC}; })) {
+        const auto isInt3 = [](std::byte b) { return b == std::byte{0xCC}; };
+        if (memory::isReadable(padding, before) && std::all_of(padding, padding + 4, isInt3)
+            && (std::all_of(padding + 4, padding + before, isInt3) || std::equal(stub.begin(), stub.end(), padding + 4))) {
             place = head - stub.size();
         }
     }
@@ -525,7 +540,7 @@ Patch makeStubPatch(void* function, std::span<const std::byte> stub, const char*
     if (!patch.valid()) {
         return patch;
     }
-    EnterCriticalSection(frozenLock());
+    const std::lock_guard lock(memory::codeWriteMutex());
     DWORD oldProtect = 0;
     bool written = false;
     if (VirtualProtect(place, stub.size(), PAGE_EXECUTE_READWRITE, &oldProtect)) {
@@ -535,7 +550,6 @@ Patch makeStubPatch(void* function, std::span<const std::byte> stub, const char*
         FlushInstructionCache(GetCurrentProcess(), place, stub.size());
         written = true;
     }
-    LeaveCriticalSection(frozenLock());
     if (!written) {
         return Patch();
     }
@@ -585,7 +599,9 @@ Patch makeIndirectCallPatch(void* callInstruction, const void* replacement, cons
     const auto disp = static_cast<std::int32_t>(cell - (call + 6));
     std::vector<std::byte> bytes(4);
     std::memcpy(bytes.data(), &disp, sizeof(disp));
-    return makeAtomicPatch(call + 2, std::move(bytes), name);
+    Patch patch = makeAtomicPatch(call + 2, std::move(bytes), name);
+    patch.m_redirectsCall = true;
+    return patch;
 }
 
 Patch makeDirectCallPatch(void* callInstruction, const void* replacement, void** originalOut, const char* name)
@@ -629,7 +645,9 @@ Patch makeDirectCallPatch(void* callInstruction, const void* replacement, void**
     const auto newRel = static_cast<std::int32_t>(stub - (call + 5));
     std::vector<std::byte> bytes(4);
     std::memcpy(bytes.data(), &newRel, sizeof(newRel));
-    return makeAtomicPatch(call + 1, std::move(bytes), name);
+    Patch patch = makeAtomicPatch(call + 1, std::move(bytes), name);
+    patch.m_redirectsCall = true;
+    return patch;
 }
 
 Patch makeSkipPatch(void* address, size_t size, const char* name)

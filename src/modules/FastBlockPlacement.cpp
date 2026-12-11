@@ -261,14 +261,8 @@ bool FastBlockPlacement::onBuildBlock(void* gameMode, void* blockPos, unsigned c
     const bool result = hooks::callBuildBlock(gameMode, blockPos, face, extra, simTick);
     if (result && buildOver >= 0) {
         startHold(gameMode, pos, face, buildOver == 1);
-    } else if (result && m_holdLogs < kMaxHoldLogs) {
-        ++m_holdLogs;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("FastBlockPlacement.failure308", std::format(L"FastBlockPlacement: could not ask whether {}, {}, {} can be built over; not starting", pos[0], pos[1], pos[2]), "FastBlockPlacement: could not ask whether the block can be built over; not starting");
-            }
-        } while (false);
+    } else if (result) {
+        notice::failOnce("FastBlockPlacement.failure308", std::format(L"FastBlockPlacement: could not ask whether {}, {}, {} can be built over; not starting", pos[0], pos[1], pos[2]), "FastBlockPlacement: could not ask whether the block can be built over; not starting");
     }
     return result;
 }
@@ -416,20 +410,14 @@ bool FastBlockPlacement::placeOnce()
         request.stillValid = [this, target, id, item] {
             void* const now = GameData::instance().gameMode();
             return enabled() && m_holdId.load(std::memory_order_acquire) == id && input::isInGameplay()
-                && !HandRestock::instance().itemMovePending()
+                && GameButtons::instance().buttonHeld(m_useButton) && !HandRestock::instance().itemMovePending()
                 && containerui::itemName(HandRestock::instance().heldStack()) == item && now != nullptr
                 && vacant(now, target.data());
         };
         if (lookplace::schedule(std::move(request))) {
             ++hold.scheduled;
-        } else if (!hold.saidRotation && m_holdLogs < kMaxHoldLogs) {
-            ++m_holdLogs;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("FastBlockPlacement.failure488", std::format(L"FastBlockPlacement: could not schedule the rotated placement at {}, {}, {}", cell[0], cell[1], cell[2]), "FastBlockPlacement: a rotated placement could not be scheduled");
-                }
-            } while (false);
+        } else if (!hold.saidRotation) {
+            notice::failOnce("FastBlockPlacement.failure488", std::format(L"FastBlockPlacement: could not schedule the rotated placement at {}, {}, {}", cell[0], cell[1], cell[2]), "FastBlockPlacement: a rotated placement could not be scheduled");
             hold.saidRotation = true;
         }
         return false;

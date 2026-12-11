@@ -4,6 +4,7 @@
 #include "core/Notice.h"
 #include "modules/FastUseItem.h"
 #include "input/GameButtons.h"
+#include "game/GameData.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
@@ -19,8 +20,16 @@
 
 namespace tsukuyomi {
 
+thread_local bool FastUseItem::m_repeating = false;
+thread_local bool FastUseItem::m_inTransaction = false;
+
 void FastUseItem::onScansReady()
 {
+    if (!available()) {
+        notice::failOnce("FastUseItem.useHooks", L"FastUseItem: extra uses require both item-use hooks.",
+                         "FastUseItem: extra uses require both item-use hooks.");
+        return;
+    }
     m_useButton = GameButtons::instance().watchButton(gamebuttonlogic::button::buildOrInteract);
 }
 
@@ -88,8 +97,9 @@ FastUseItem& FastUseItem::instance()
 
 bool FastUseItem::available() const
 {
-    return (Scanner::instance().found(Target::UseItem)
-            || Scanner::instance().found(Target::UseItemTransaction));
+    return Scanner::instance().found(Target::UseItem)
+        && Scanner::instance().found(Target::UseItemTransaction)
+        && hooks::hasUseItemHooks();
 }
 
 MenuItem FastUseItem::buildMenu()
@@ -147,6 +157,14 @@ void FastUseItem::saveConfig(tsukuyomi::Json& section) const
 
 }
 
+bool FastUseItem::ownsGameMode(const void* gameMode) const
+{
+    void* owner = nullptr;
+    return gameMode != nullptr
+        && memory::copyGuarded(static_cast<const std::uint8_t*>(gameMode) + kGameModePlayerOffset, &owner, sizeof(owner))
+        && owner != nullptr && owner == GameData::instance().player();
+}
+
 bool FastUseItem::shouldRepeat(void* gameMode) const
 {
     if (!GameButtons::instance().buttonHeld(m_useButton) || !input::isInGameplay()) {
@@ -156,8 +174,7 @@ bool FastUseItem::shouldRepeat(void* gameMode) const
         return true;
     }
     if (!Scanner::instance().found(Target::SneakingCheck)) {
-        if (!m_missingSneakingLogged) {
-            m_missingSneakingLogged = true;
+        if (!m_missingSneakingLogged.exchange(true)) {
             do {
                 static std::atomic_bool nbTold{false};
                 if (!nbTold.exchange(true)) {
@@ -168,8 +185,7 @@ bool FastUseItem::shouldRepeat(void* gameMode) const
         return false;
     }
     if (!playerSneaking(gameMode)) {
-        if (!m_notSneakingLogged) {
-            m_notSneakingLogged = true;
+        if (!m_notSneakingLogged.exchange(true)) {
             log().info(L"FastUseItem: not sneaking, so this use is not repeated (it only "
                        L"repeats while you sneak)");
         }
@@ -178,52 +194,46 @@ bool FastUseItem::shouldRepeat(void* gameMode) const
     return true;
 }
 
-int FastUseItem::onUseItem(void* gameMode, void* itemStack, int extra)
+void* FastUseItem::onUseItem(void* gameMode, void* result, void* itemStack, int extra)
 {
-    const int result = hooks::callUseItem(gameMode, itemStack, extra);
+    void* const returned = hooks::callUseItem(gameMode, result, itemStack, extra);
 
-    if (m_repeating || m_inTransaction || !enabled() || !shouldRepeat(gameMode)) {
-        return result;
+    if (m_repeating || m_inTransaction || !enabled() || !available() || !ownsGameMode(gameMode) || !shouldRepeat(gameMode)) {
+        return returned;
     }
 
     constexpr int kExtra = kUsesPerBurst - 1;
 
     m_repeating = true;
+    alignas(8) std::uint8_t scratch[32]{};
     for (int i = 0; i < kExtra; ++i) {
-        hooks::callUseItem(gameMode, itemStack, extra);
+        hooks::callUseItem(gameMode, scratch, itemStack, extra);
     }
     m_repeating = false;
 
-    return result;
+    return returned;
 }
 
 int FastUseItem::onUseItemTransaction(void* gameMode, void* itemStack, int extra)
 {
-    const bool wasInTransaction = m_inTransaction;
-    m_inTransaction = true;
+    if (!enabled() || !available() || m_inTransaction || m_repeating || !ownsGameMode(gameMode)) {
+        return hooks::callUseItemTransaction(gameMode, itemStack, extra);
+    }
+    struct TransactionScope {
+        explicit TransactionScope(bool& flag) : flag(flag) { flag = true; }
+        ~TransactionScope() { flag = false; }
+        bool& flag;
+    } transaction(m_inTransaction);
 
-    std::int32_t identity = 0;
-    const bool identified = enabled() && !m_repeating && HandRestock::instance().heldStackIdentity(itemStack, identity);
+    const bool identified = HandRestock::instance().heldStackSameItem(itemStack);
     const int result = hooks::callUseItemTransaction(gameMode, itemStack, extra);
 
-    if (m_repeating || !enabled() || !shouldRepeat(gameMode)) {
-        m_inTransaction = wasInTransaction;
-        return result;
-    }
-
+    if (!enabled() || !ownsGameMode(gameMode) || !shouldRepeat(gameMode)) return result;
     constexpr int kExtra = kUsesPerBurst - 1;
-
-    void* owner = nullptr;
-    if (memory::copyGuarded(static_cast<std::uint8_t*>(gameMode) + kGameModePlayerOffset, &owner, sizeof(owner))
-        && HandRestock::instance().knownNotLocalPlayer(owner)) {
-        m_inTransaction = wasInTransaction;
-        return result;
-    }
 
     auto* const countByte = static_cast<std::uint8_t*>(itemStack) + kItemStackCountOffset;
     std::uint8_t original = 0;
     if (!memory::copyGuarded(countByte, &original, sizeof(original))) {
-        m_inTransaction = wasInTransaction;
         return result;
     }
 
@@ -232,17 +242,14 @@ int FastUseItem::onUseItemTransaction(void* gameMode, void* itemStack, int extra
         limit = kExtra;
     }
     if (limit <= 0) {
-        m_inTransaction = wasInTransaction;
         return result;
     }
 
     const auto sameStack = [&] {
-        std::int32_t current = 0;
-        return identified && HandRestock::instance().heldStackIdentity(itemStack, current) && current == identity;
+        return identified && HandRestock::instance().heldStackSameItem(itemStack);
     };
     if (!sameStack() || !memory::isWritable(itemStack, kItemStackCountOffset + 1)) {
         notice::failOnce("FastUseItem.stackIdentity", L"FastUseItem: cannot identify the selected stack", "FastUseItem skipped extra uses because the stack could not be verified");
-        m_inTransaction = wasInTransaction;
         return result;
     }
 
@@ -251,7 +258,11 @@ int FastUseItem::onUseItemTransaction(void* gameMode, void* itemStack, int extra
     int done = 0;
     for (; done < limit; ++done) {
         const auto count = static_cast<std::uint8_t>(original - (done + 1));
-        if (!sameStack() || !memory::writeGuarded(countByte, &count, sizeof(count))) {
+        if (!sameStack()) {
+            if (HandRestock::instance().heldStack() != nullptr) faulted = true;
+            break;
+        }
+        if (!memory::writeGuarded(countByte, &count, sizeof(count))) {
             faulted = true;
             break;
         }
@@ -260,9 +271,8 @@ int FastUseItem::onUseItemTransaction(void* gameMode, void* itemStack, int extra
             break;
         }
     }
-    if (!sameStack() || !memory::writeGuarded(countByte, &original, sizeof(original))) faulted = true;
+    if (!memory::writeGuarded(countByte, &original, sizeof(original))) faulted = true;
     m_repeating = false;
-    m_inTransaction = wasInTransaction;
 
     if (faulted) {
         do {

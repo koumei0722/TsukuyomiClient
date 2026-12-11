@@ -95,7 +95,8 @@ std::optional<DecodedSection> decode(Reader& r, bool actors)
     if (version != 8 && version != 9 && version != 10) return std::nullopt;
     if (version == 9) r.u8();
     if (layers > 2 || (version == 10 && layers != 0)) return std::nullopt;
-    if (layers && !storage(r, out.base)) return std::nullopt;
+    out.hasBase = layers != 0;
+    if (out.hasBase && !storage(r, out.base)) return std::nullopt;
     if (layers > 1) {
         out.extra.emplace();
         if (!storage(r, *out.extra)) return std::nullopt;
@@ -217,7 +218,7 @@ void TerrainStore::section(Stored& c, int y, const DecodedSection& d)
         for (int z = 0; z < 16; ++z)
             for (int by = 0; by < 16; ++by) {
                 const int be = (x << 8) | (z << 4) | by, je = (by << 8) | (z << 4) | x;
-                l.base[je] = intern(d.base[be]);
+                l.base[je] = d.hasBase ? intern(d.base[be]) : 0;
                 l.extra[je] = d.extra ? intern((*d.extra)[be]) : 0;
                 blocks[je] = compose(l.base[je], l.extra[je]);
             }

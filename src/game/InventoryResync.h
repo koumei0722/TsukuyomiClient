@@ -30,6 +30,7 @@ private:
     struct Entry {
         inventoryresync::StackIdentity identity;
         bool present = false;
+        bool integerNet = false;
         std::uint16_t count = 0;
         std::int32_t net = 0;
     };
@@ -53,7 +54,9 @@ private:
     static constexpr std::size_t kEntrySize = 0x60;
     static constexpr std::ptrdiff_t kEntryItemOffset = 0x08;
     static constexpr std::ptrdiff_t kEntryCountOffset = 0x10;
+    static constexpr std::ptrdiff_t kEntryHasNetIdOffset = 0x18;
     static constexpr std::ptrdiff_t kEntryNetIdOffset = 0x20;
+    static constexpr std::ptrdiff_t kEntryNetIdKindOffset = 0x30;
     static constexpr std::size_t kStackSize = 0x98;
     static constexpr std::ptrdiff_t kStackItemOffset = 0x08;
     static constexpr std::ptrdiff_t kStackCountOffset = 0x22;

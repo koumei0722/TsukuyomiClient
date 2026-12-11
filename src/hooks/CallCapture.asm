@@ -1,7 +1,7 @@
 .code
 
-PUBLIC tsukuyomiCallCaptureXmm3
-tsukuyomiCallCaptureXmm3 proc frame
+PUBLIC tsukuyomiCallCaptureXmm2
+tsukuyomiCallCaptureXmm2 proc frame
     push rbx
     .pushreg rbx
     sub rsp, 20h
@@ -12,10 +12,10 @@ tsukuyomiCallCaptureXmm3 proc frame
     mov rcx, rdx
     mov edx, r8d
     call rax
-    movss dword ptr [rbx], xmm3
+    movss dword ptr [rbx], xmm2
     add rsp, 20h
     pop rbx
     ret
-tsukuyomiCallCaptureXmm3 endp
+tsukuyomiCallCaptureXmm2 endp
 
 end

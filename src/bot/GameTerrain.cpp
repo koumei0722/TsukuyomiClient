@@ -1,8 +1,9 @@
-#include "NetworkLayout.h"
 #include "GameTerrain.h"
+#include "game/ChunkMemory.h"
 #include "BotNet.h"
 #include "GamePacket.h"
 #include "GamePath.h"
+#include "GamePlayer.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "game/GameData.h"
@@ -46,15 +47,14 @@ std::byte* g_consume = nullptr;
 std::byte* g_finish = nullptr;
 std::atomic<bool> g_ready{false};
 
-constexpr std::size_t kDepsSize = 0x290;
-constexpr std::size_t kHandlerClientInstance = 0x58, kTickSlot = 4;
-constexpr std::size_t kGetLocalPlayerSlot = 0xf0 / 8;
+constexpr std::size_t kDepsSize = 0x2b0, kHandlerFieldsEnd = 0x4c8;
+constexpr std::size_t kTickSlot = 4;
 constexpr std::size_t kPlayerSize = 0x1200, kPlayerDimension = 0x1f0, kPlayerDimensionControl = 0x1f8, kPlayerLevel = 0x200,
-                      kPlayerPosition = 0x240, kPlayerRotation = 0x250, kPlayerConnection = 0x810;
+                      kPlayerPosition = 0x248, kPlayerRotation = 0x258, kPlayerConnection = 0x828;
 constexpr std::size_t kTrackerId = 0xc, kTrackerRadius = 0x10, kTrackerView = 0x18;
 constexpr std::uint32_t kTrackerMargin = 0x60;
-constexpr std::size_t kDimensionSource = 0x1d8, kExistingSlot = 3, kChunkState = 0xf0, kSubChunks = 0x1c8, kSubChunkSize = 0x68,
-                      kSubChunkStatus = 0x18, kSubChunkIndex = 0x61, kMaxSubChunks = 64;
+constexpr std::size_t kDimensionSource = 0x1d8, kExistingSlot = 3, kChunkState = 0xf0, kSubChunks = chunkmem::kLevelChunkSubChunks,
+                      kSubChunkSize = chunkmem::kSubChunkBytes, kSubChunkStatus = 0x18, kSubChunkIndex = 0x61, kMaxSubChunks = 64;
 constexpr std::size_t kPacketDispatcher = 0x20, kDispatchSlot = 1, kConnectionNetworkId = 0x18;
 constexpr std::size_t kSubClientBoxes = 0x1e0;
 constexpr std::size_t kJobKey = 8, kJobKey2 = 0x10, kJobDimension = 0x14, kEntrySize = 0x20, kFinishCapture = 8, kCaptureJob = 0x18;
@@ -129,6 +129,10 @@ void releaseWeak(void* control)
     auto* const base = static_cast<std::byte*>(control);
     if (_InterlockedDecrement(reinterpret_cast<volatile long*>(base + 0xc)) == 0) reinterpret_cast<void(__fastcall*)(void*)>((*static_cast<void***>(control))[1])(control);
 }
+void releaseWeakGuarded(void* control)
+{
+    __try { releaseWeak(control); } __except (memoryException(GetExceptionCode())) {}
+}
 bool releaseStrongGuarded(void* control)
 {
     __try { releaseStrong(control); return true; } __except (memoryException(GetExceptionCode())) { return false; }
@@ -173,31 +177,31 @@ bool buildHandlerGuarded(Build* b)
         alignas(16) std::byte deps[kDepsSize] = {};
         auto* const h = static_cast<std::byte*>(b->realHandler);
         const auto copy = [&](std::size_t d, std::size_t f) { at<void*>(deps, d) = at<void*>(h, f); };
-        copy(0x00, 0x80); copy(0x08, 0x88); copy(0x10, 0x90); copy(0x18, 0x98); copy(0x20, 0x78); copy(0x28, 0xa0);
+        copy(0x00, 0x88); copy(0x08, 0x90); copy(0x10, 0x98); copy(0x18, 0xa0); copy(0x20, 0x80); copy(0x28, 0xa8);
         at<void*>(deps, 0x30) = g_s.clientInstance;
-        copy(0x38, 0x60); copy(0x40, 0x68); copy(0x48, 0x70); copy(0x50, 0xa8);
+        copy(0x38, 0x68); copy(0x40, 0x70); copy(0x48, 0x78); copy(0x50, 0xb0);
         copy(0x58, 0x18); copy(0x60, 0x20); addStrong(at<void*>(deps, 0x60));
-        copy(0x68, 0x170); copy(0x70, 0x178); copy(0x78, 0x180); addStrong(at<void*>(deps, 0x70));
-        copy(0x80, 0x1a0); copy(0x88, 0x1a8); copy(0x90, 0x1b0);
-        copy(0x98, 0x1b8); copy(0xa0, 0x1c0); copy(0xa8, 0x1c8); copy(0xb0, 0x1d0);
-        copy(0x140, 0x260); copy(0x148, 0x268); addStrong(at<void*>(deps, 0x148));
-        copy(0x150, 0x270); copy(0x158, 0x278); addStrong(at<void*>(deps, 0x158));
-        copy(0x178, 0x280); copy(0x180, 0x288); addStrong(at<void*>(deps, 0x180));
-        copy(0x160, 0x188); copy(0x168, 0x190); copy(0x170, 0x198);
-        copy(0x1d8, 0x400); copy(0x1e0, 0x408); copy(0x1e8, 0x410);
-        at<std::uint32_t>(deps, 0x1f0) = at<std::uint32_t>(h, 0x3a8);
-        at<std::uint64_t>(deps, 0x210) = 15;
-        copy(0x218, 0x430);
-        copy(0x220, 0x480); copy(0x228, 0x488); copy(0x230, 0x490);
-        copy(0x238, 0x498); copy(0x240, 0x4a0); copy(0x248, 0x4a8);
+        copy(0x68, 0x180); copy(0x70, 0x188); copy(0x78, 0x190); addStrong(at<void*>(deps, 0x70));
+        copy(0x80, 0x1b0); copy(0x88, 0x1b8); copy(0x90, 0x1c0);
+        copy(0x98, 0x1c8); copy(0xa0, 0x1d0); copy(0xa8, 0x1d8); copy(0xb0, 0x1e0);
+        copy(0x140, 0x270); copy(0x148, 0x278); addStrong(at<void*>(deps, 0x148));
+        copy(0x150, 0x280); copy(0x158, 0x288); addStrong(at<void*>(deps, 0x158));
+        copy(0x160, 0x198); copy(0x168, 0x1a0); copy(0x170, 0x1a8);
+        copy(0x180, 0x2a8); copy(0x188, 0x2b0); addStrong(at<void*>(deps, 0x188));
+        copy(0x1f8, 0x418); copy(0x200, 0x420); copy(0x208, 0x428);
+        at<std::uint32_t>(deps, 0x210) = at<std::uint32_t>(h, 0x3d0);
+        at<std::uint64_t>(deps, 0x230) = 15;
+        copy(0x238, 0x448);
+        copy(0x240, 0x498); copy(0x248, 0x4a0); copy(0x250, 0x4a8);
+        copy(0x258, 0x4b0); copy(0x260, 0x4b8); copy(0x268, 0x4c0);
         g_handlerCtor(g_s.handler, deps);
         g_s.constructed = true;
         b->stage = 4;
-        for (const std::size_t f : {std::size_t{0xb0}, std::size_t{0xb8}, std::size_t{0xc0}, std::size_t{0x168}, std::size_t{0x2b0}, std::size_t{0x2b8}, std::size_t{0x2c0}})
+        for (const std::size_t f : {std::size_t{0xb8}, std::size_t{0xc0}, std::size_t{0xc8}, std::size_t{0x178}, std::size_t{0x2d8}, std::size_t{0x2e0}, std::size_t{0x2e8}})
             at<void*>(g_s.handler, f) = at<void*>(h, f);
-        addStrong(at<void*>(g_s.handler, 0xb8)); addStrong(at<void*>(g_s.handler, 0x2b8));
-        for (std::size_t f = 0xc8; f < 0xcb; ++f) at<std::uint8_t>(g_s.handler, f) = at<std::uint8_t>(h, f);
-        at<void*>(g_s.handler, 0x3f8) = g_nothingObject;
+        addStrong(at<void*>(g_s.handler, 0xc0)); addStrong(at<void*>(g_s.handler, 0x2e0));
+        for (std::size_t f = 0xd0; f < 0xd3; ++f) at<std::uint8_t>(g_s.handler, f) = at<std::uint8_t>(h, f);
+        at<void*>(g_s.handler, 0x410) = g_nothingObject;
         b->stage = 0;
         return true;
     } __except (memoryException(GetExceptionCode())) { return false; }
@@ -368,13 +372,13 @@ bool initialize()
     g_tick = reinterpret_cast<TickFn>(tick);
     g_levelDimension = reinterpret_cast<LevelDimensionFn>(levelDimension);
     g_trackerMove = reinterpret_cast<TrackerMoveFn>(move);
-    static constexpr std::uint8_t kVtableStore[] = {0x49, 0x89, 0x04, 0x24};
+    static constexpr std::uint8_t kVtableStore[] = {0x48, 0x89, 0x07};
     std::uint8_t store[sizeof kVtableStore] = {};
     std::uint8_t load[3] = {};
     std::int32_t rel = 0;
-    if (ctor && memory::copyGuarded(ctor + 0xa79, load, 3) && load[0] == 0x48 && load[1] == 0x8d && load[2] == 0x05
-        && memory::copyGuarded(ctor + 0xa80, store, sizeof store) && std::memcmp(store, kVtableStore, sizeof store) == 0 && memory::copyGuarded(ctor + 0xa7c, &rel, 4))
-        g_handlerVtable = ctor + 0xa80 + rel;
+    if (ctor && memory::copyGuarded(ctor + 0x2e, load, 3) && load[0] == 0x48 && load[1] == 0x8d && load[2] == 0x05
+        && memory::copyGuarded(ctor + 0x35, store, sizeof store) && std::memcmp(store, kVtableStore, sizeof store) == 0 && memory::copyGuarded(ctor + 0x31, &rel, 4))
+        g_handlerVtable = ctor + 0x35 + rel;
     g_entityKey = reinterpret_cast<EntityKeyFn>(relTarget(prepare, 0x16, 0xe8));
     g_trackerInit = reinterpret_cast<TrackerInitFn>(relTarget(prepare, 0x32, 0xe8));
     std::uint32_t viewField = 0;
@@ -506,17 +510,23 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
     if (g_s.player && (g_s.realHandler != handler || g_s.realPlayer != player || g_s.playerSerial != serial || g_s.level != level)) g_s = {};
     if (!g_s.constructed) {
         void* clientInstance = nullptr;
-        if (!memory::copyGuarded(static_cast<std::byte*>(handler) + kHandlerClientInstance, &clientInstance, 8) || !clientInstance
+        std::size_t handlerClientInstance = 0, getLocalPlayerSlot = 0;
+        if (!gameplayer::handlerClientLayout(handlerClientInstance, getLocalPlayerSlot)) {
+            error = "the game's network handler layout was not found"; return false;
+        }
+        if (!memory::copyGuarded(static_cast<std::byte*>(handler) + handlerClientInstance, &clientInstance, 8) || !clientInstance
             || !memory::copyGuarded(clientInstance, &vtable, 8) || !memory::inGameModule(vtable)) {
             error = "the game's client instance was not found"; return false;
         }
+        const std::size_t handlerBytes = gameplayer::handlerSize();
+        if (handlerBytes < kHandlerFieldsEnd) { error = "the size of the game's network handler was not found"; return false; }
         g_s = {};
         g_s.realHandler = handler; g_s.realPlayer = player; g_s.playerSerial = serial; g_s.level = level;
         g_s.player = static_cast<std::byte*>(_aligned_malloc(kPlayerSize, 16));
-        g_s.handler = static_cast<std::byte*>(_aligned_malloc(networklayout::kHandlerSize, 16));
+        g_s.handler = static_cast<std::byte*>(_aligned_malloc(handlerBytes, 16));
         g_s.clientInstance = static_cast<std::byte*>(_aligned_malloc(0x40, 16));
         if (!g_s.player || !g_s.handler || !g_s.clientInstance) { freeSession(); error = "out of memory"; return false; }
-        std::memset(g_s.player, 0, kPlayerSize); std::memset(g_s.handler, 0, networklayout::kHandlerSize); std::memset(g_s.clientInstance, 0, 0x40);
+        std::memset(g_s.player, 0, kPlayerSize); std::memset(g_s.handler, 0, handlerBytes); std::memset(g_s.clientInstance, 0, 0x40);
         memory::copyGuarded(player, g_s.player, 8);
         at<void*>(g_s.player, kPlayerLevel) = level;
         memory::copyGuarded(static_cast<std::byte*>(player) + kPlayerConnection, g_s.player + kPlayerConnection, 8);
@@ -533,7 +543,7 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
         };
         std::size_t slots = 0;
         for (void* slot = nullptr; slots < 2048 && memory::copyGuarded(realVtable + slots, &slot, 8) && (memory::inGameModule(slot) || inSelf(slot)); ++slots) {}
-        if (slots <= kGetLocalPlayerSlot) { freeSession(); error = "the game's client instance vtable is unexpected"; return false; }
+        if (slots <= getLocalPlayerSlot) { freeSession(); error = "the game's client instance vtable is unexpected"; return false; }
         g_s.thunks = static_cast<std::byte*>(VirtualAlloc(nullptr, slots * 32, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
         g_s.clientVtable = static_cast<void**>(_aligned_malloc(slots * 8, 16));
         if (!g_s.thunks || !g_s.clientVtable) { freeSession(); error = "out of memory"; return false; }
@@ -549,7 +559,7 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
         DWORD old = 0;
         VirtualProtect(g_s.thunks, slots * 32, PAGE_EXECUTE_READ, &old);
         FlushInstructionCache(GetCurrentProcess(), g_s.thunks, slots * 32);
-        g_s.clientVtable[kGetLocalPlayerSlot] = reinterpret_cast<void*>(&proxyPlayer);
+        g_s.clientVtable[getLocalPlayerSlot] = reinterpret_cast<void*>(&proxyPlayer);
         at<void*>(g_s.clientInstance, 0) = g_s.clientVtable;
         Build build{handler, player, dimension, center, kRadius, {}, 0};
         if (!buildHandlerGuarded(&build)) {
@@ -563,7 +573,7 @@ bool begin(const void* owner, std::int32_t dimension, protocol::Vec3 feet, std::
     g_s.position[0] = feet.x; g_s.position[1] = feet.y; g_s.position[2] = feet.z;
     Build build{handler, player, dimension, center, kRadius, {}, 0};
     if (!buildSessionGuarded(&build)) {
-        if (build.out[1]) releaseWeak(build.out[1]);
+        if (build.out[1]) releaseWeakGuarded(build.out[1]);
         if (!teardownSessionGuarded()) {
             g_ready.store(false, std::memory_order_release);
             notice::failOnce("GameTerrain.teardown", L"Bot: terrain cleanup failed", "Bot: terrain cleanup failed");

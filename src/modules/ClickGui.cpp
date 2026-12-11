@@ -1,6 +1,7 @@
 #include <format>
 #include <atomic>
 #include "core/Notice.h"
+#include "core/Client.h"
 #include "modules/ClickGui.h"
 
 #include <Windows.h>
@@ -113,14 +114,14 @@ bool navigateRaw(NavigateFn fn, void* ci) noexcept
     }
 }
 
-using RouteFn = void*(__fastcall*)(void*, int, int);
+using RouteFn = void*(__fastcall*)(void*, int, int, int, void*, int);
 RouteFn g_route = nullptr;
 thread_local bool g_inOpen = false;
 constexpr char kLightRoute[] = "/inbox-settings";
 
-void* __fastcall detourRoute(void* out, int tab, int flag)
+void* __fastcall detourRoute(void* out, int tab, int flagA, int flagB, void* text, int flagC)
 {
-    void* const result = g_route(out, tab, flag);
+    void* const result = g_route(out, tab, flagA, flagB, text, flagC);
     if (g_inOpen && out != nullptr && *(static_cast<unsigned char*>(out) + 0x20) == 1) {
         auto* const words = static_cast<std::uintptr_t*>(out);
         const std::size_t capacity = words[3];
@@ -157,12 +158,11 @@ bool ClickGui::openPage(const std::string& pageId)
     ShutdownGate::Guard gate(m_openGate);
     if (!gate) return false;
     if (MiniMap::instance().isBigMapOpen()) return true;
-    if (enabled() && available() && m_wantOpen.load()) return true;
-    if (!enabled() || !available() || isOpen()) return false;
-    if (!isPageId(pageId)) return false;
+    if (!enabled() || !available() || !isPageId(pageId)) return false;
     if (pageId == "Schematica" && writes::blocked("Schematica:page")) return false;
     std::lock_guard lock(m_mutex);
-    m_page = pageId; m_pageBack = false;
+    if (m_stopping.load() || m_state.load() != State::Closed) return false;
+    m_requestedPage = pageId;
     m_wantOpen.store(true);
     return true;
 }
@@ -376,14 +376,12 @@ void ClickGui::shutdown()
     m_stopping.store(true);
     m_openGate.close();
     m_wantOpen.store(false);
-    const auto since = GetTickCount64();
-    bool told = false;
-    while (m_screenUp.load()) {
-        if (!told && GetTickCount64() - since > 1000) {
-            notice::failOnce("ClickGui.unload", L"ClickGUI: waiting for screen closure", "Unload is waiting for ClickGUI to close");
-            told = true;
-        }
-        Sleep(1);
+    const auto deadline = GetTickCount64() + 1000;
+    while (m_screenUp.load() && GetTickCount64() < deadline) Sleep(1);
+    if (m_screenUp.load()) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("ClickGui.unload", L"ClickGUI: screen closure could not be confirmed",
+                         modtext::Text{"tsukuyomi.notice.ClickGui.unload", "ClickGUI may still be open. The DLL will stay loaded."});
     }
 }
 
@@ -395,8 +393,12 @@ void ClickGui::onUpdate()
         m_wantKeyClose.store(true);
         return;
     }
-    if (input::isInGameplay() && enabled() && available() && !isOpen()) {
-        m_wantOpen.store(true);
+    if (input::isInGameplay() && enabled() && available()) {
+        std::lock_guard lock(m_mutex);
+        if (!m_stopping.load() && !isOpen()) {
+            m_requestedPage.clear();
+            m_wantOpen.store(true);
+        }
     }
 }
 
@@ -417,11 +419,16 @@ void ClickGui::onPlayerViewUpdate()
             m_closingView.store(m_lastBootedView.load());
         } else if (m_stopping.load()) m_wantPop.store(true);
     }
-    if (opening && !popped && m_wantOpen.load() && !closingViewBusy(now) && m_wantOpen.exchange(false) && !isOpen()) {
+    if (opening && !popped && m_wantOpen.load() && !closingViewBusy(now)) {
         void* const ci = hooks::gameClientInstance();
-        if (ci != nullptr) {
-            std::string page, tab;
-            { std::lock_guard lock(m_mutex); page = m_page; }
+        std::unique_lock requestLock(m_mutex);
+        if (ci != nullptr && !m_stopping.load() && m_state.load() == State::Closed && m_wantOpen.exchange(false)) {
+            m_page = std::move(m_requestedPage);
+            m_pageBack = false;
+            m_pageState = nullptr;
+            const std::string page = m_page;
+            requestLock.unlock();
+            std::string tab;
             clickguipages::onEnterPage(page);
             refreshPage(true);
             { std::lock_guard lock(m_mutex); tab = m_pageTabs.value(page, std::string{}); }
@@ -701,17 +708,18 @@ void ClickGui::pumpEvents()
     if (events.empty()) return;
     std::vector<MenuItem> tree;
     for (const std::string& text : events) {
-        if (text == "ready") {
-            continue;
-        }
         if (text == "hudeditor") {
             HUDEditor::instance().requestOpen();
             continue;
         }
         if (text == "close") {
             m_wantPop.store(true);
-            m_state.store(State::Closed);
-            { std::lock_guard lock(m_mutex); m_page.clear(); m_pageState = nullptr; }
+            {
+                std::lock_guard lock(m_mutex);
+                m_state.store(State::Closed);
+                m_page.clear();
+                m_pageState = nullptr;
+            }
             ModuleManager::instance().saveConfig();
             continue;
         }

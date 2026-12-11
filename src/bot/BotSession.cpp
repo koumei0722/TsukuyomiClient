@@ -311,10 +311,12 @@ void BotSession::stopActions()
 {
     if (!canAct()) return;
     walkTarget_.reset(); pathWaiting_ = false; following_ = false;
-    std::erase_if(actions_, [](const PendingAction& action) { return action.kind == Action::StartUse || action.kind == Action::Stop; });
+    std::erase_if(actions_, [](const PendingAction& action) {
+        return action.kind == Action::StartUse || action.kind == Action::Stop || action.itemJob;
+    });
     actions_.push_front(PendingAction{Action::Stop});
 }
-std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t face, double reach, bool aim)
+std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t face, double reach, bool aim, bool itemJob)
 {
     if (!canAct()) return "cannot act now";
     if (face > 5) return "invalid face";
@@ -327,6 +329,7 @@ std::optional<std::string> BotSession::build(protocol::Vec3 block, std::uint8_t 
     else clicked.x = side;
     PendingAction action{Action::Build};
     action.aim = aim;
+    action.itemJob = itemJob;
     action.point = {p.x + clicked.x, p.y + clicked.y, p.z + clicked.z};
     if (distance(position_, action.point) > reach) return "the block is out of reach";
     static constexpr const char* faces[] = {"down", "up", "north", "south", "west", "east"};
@@ -533,7 +536,7 @@ void BotSession::onPacket(std::uint16_t id, protocol::Bytes body)
                 send(std::move(saved), "requestChunkRadius");
                 notes_.push_back("asked for the chunk radius with the request the game sent for this account before");
             }
-            state_ = State::Spawning; spawnIfReady();
+            state_ = State::Spawning; startedAt_.reset(); spawnIfReady();
         }
         break;
     case 0x3a:
@@ -784,7 +787,7 @@ void BotSession::onTick(std::uint64_t nowMs)
         }
         return;
     }
-    if (state_ != State::LoggingIn) return;
+    if (state_ != State::LoggingIn && state_ != State::Spawning) return;
     if (!startedAt_) startedAt_ = nowMs;
     if (nowMs < *startedAt_ || nowMs - *startedAt_ < 30000) return;
     fail("no response");

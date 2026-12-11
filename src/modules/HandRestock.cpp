@@ -208,6 +208,9 @@ void HandRestock::onScansReady()
         std::memcpy(&disp, site + 3, sizeof(disp));
         m_inventoryDisp = (disp > 0x100 && disp < 0x4000 && disp % 8 == 0) ? disp : 0;
     }
+    if (m_inventoryDisp == 0) {
+        notice::failOnce("HandRestock.inventoryField", L"HandRestock: inventory resolution stopped because the player inventory field could not be found.", "HandRestock: inventory resolution stopped because the player inventory field could not be found.");
+    }
     log().info(L"HandRestock: telling your inventory apart by {}", m_localPlayerVtable.load() != nullptr ? L"the LocalPlayer type" : L"nothing (the newest holder is used)");
 
     if (const std::byte* const at = Scanner::instance().address(Target::ItemMaxDamageSlotSite);
@@ -402,15 +405,6 @@ void HandRestock::onPlayerViewUpdate()
         return;
     }
 
-    const bool clientSide = isClientSidePlayer(inventory.playerRaw);
-    if (!m_loggedClientSide || clientSide != m_clientSideKnown) {
-        m_loggedClientSide = true;
-        m_clientSideKnown = clientSide;
-        log().info(L"HandRestock: watching the {} inventory", clientSide
-                       ? L"client-side"
-                       : L"first reachable one (could not tell the client side apart)");
-    }
-
     updateRefills(inventory);
 
     SlotView hand;
@@ -421,7 +415,7 @@ void HandRestock::onPlayerViewUpdate()
     }
 
     SlotView offhand;
-    if (inventory.offhand != nullptr && readStackAt(inventory.offhand, offhand)) {
+    if (readStackAt(inventory.offhand, offhand)) {
         watch(kSpotOffhand, inventory, offhand);
     } else {
         m_last[kSpotOffhand] = HandState{};
@@ -658,7 +652,7 @@ void HandRestock::updateRefills(const Inventory& inventory)
         }
         if (refill.contentFrame != 0 && m_viewFrames - refill.contentFrame >= kConfirmFrames && handHas) {
             refill = Refill{};
-        } else if (game.replyOverdue(refill.quietSince, kServerQuietMs)) {
+        } else if (Clock::now() >= refill.verifyBy || game.replyOverdue(refill.quietSince, kServerQuietMs)) {
             refill = Refill{};
         }
     }
@@ -697,10 +691,7 @@ void HandRestock::servePending(Spot spot)
     if (now < m_nextRefillAt[spot]) {
         return;
     }
-    if (m_refill[spot].active) {
-        m_pending[spot].giveUpAt = now + std::chrono::milliseconds(kGiveUpMs);
-        return;
-    }
+    if (m_refill[spot].active) return;
 
     const Pending pending = m_pending[spot];
 
@@ -716,9 +707,6 @@ void HandRestock::servePending(Spot spot)
 
     if (spot == kSpotHand && inventory.hand != pending.destSlot) {
         dropPending(spot, L"the selected hotbar slot changed while waiting");
-        return;
-    }
-    if (spot == kSpotOffhand && inventory.offhand == nullptr) {
         return;
     }
     if (!emptyEverywhere(spot, pending.destSlot)) {
@@ -784,7 +772,7 @@ void HandRestock::servePending(Spot spot)
     const GameData& game = GameData::instance();
     m_lastRefillMark[spot] = game.replyMark();
     m_refill[spot] = Refill{true, spot == kSpotHand ? pending.destSlot : -1, source, pending.item, pending.aux,
-                            game.replyMark(), game.inventoryContents(), 0, false};
+                            now + std::chrono::milliseconds(kGiveUpMs), m_lastRefillMark[spot], game.inventoryContents(), 0, false};
     SlotView refilled;
     const bool reread = (spot == kSpotHand)
                             ? readSlot(inventory.slots, pending.destSlot, refilled)
@@ -835,9 +823,6 @@ bool HandRestock::emptyEverywhere(Spot spot, int destSlot) const
                 return false;
             }
         } else {
-            if (inventory.offhand == nullptr) {
-                continue;
-            }
             if (!readStackAt(inventory.offhand, view)) {
                 return false;
             }
@@ -879,18 +864,16 @@ const void* HandRestock::heldStack() const
         || !readSlot(inventory.slots, inventory.hand, view) || !view.item || view.count == 0) return nullptr;
     return inventory.slots + kSlotStride * inventory.hand;
 }
-bool HandRestock::heldStackIdentity(const void* stack, std::int32_t& netId) const
+bool HandRestock::heldStackSameItem(const void* stack) const
 {
     const void* const held = heldStack();
     if (!stack || !held) return false;
     SlotView view;
     SlotView heldView;
-    if (!readStackAt(static_cast<const std::byte*>(stack), view) || view.netTag != 0 || view.netValue <= 0
-        || !readStackAt(static_cast<const std::byte*>(held), heldView)) return false;
-    if (view.item != heldView.item || view.aux != heldView.aux || heldView.netTag != 0
-        || view.netValue != heldView.netValue) return false;
-    netId = view.netValue;
-    return true;
+    if (!readStackAt(static_cast<const std::byte*>(stack), view) || !readStackAt(static_cast<const std::byte*>(held), heldView)) {
+        return false;
+    }
+    return view.item != nullptr && view.item == heldView.item && view.aux == heldView.aux;
 }
 
 HandRestock::PickResult HandRestock::selectItem(const std::string& name, unsigned allowedSlots)
@@ -954,11 +937,6 @@ int HandRestock::countItem(const Inventory& inventory, void* item, std::uint16_t
 
 int HandRestock::countUiItems(const Inventory& inventory, void* item, std::uint16_t aux) const
 {
-    if (inventory.player == nullptr) {
-        m_countFailure = L"the UI slots (no player)";
-        return -1;
-    }
-
     auto* const base = static_cast<std::byte*>(inventory.player);
     void* first = nullptr;
     void* last = nullptr;
@@ -1183,12 +1161,11 @@ bool HandRestock::resolve(void* holder, Inventory& out, bool* faulted) const
     out.hand = hand;
 
     void* player = nullptr;
-    if (!readPointerGuarded(static_cast<std::byte*>(container) + kPlayerOffset, player)
-        || !memory::plausiblePointer(player)) {
+    if (m_inventoryDisp == 0
+        || !readPointerGuarded(static_cast<std::byte*>(container) + kPlayerOffset, player)
+        || !memory::plausiblePointer(player) || holderOfPlayer(player) != holder) {
         return false;
     }
-
-    out.playerRaw = player;
 
     auto* const playerBytes = static_cast<std::byte*>(player);
     SlotView selectedView;
@@ -1202,24 +1179,9 @@ bool HandRestock::resolve(void* holder, Inventory& out, bool* faulted) const
     if (mainhandView.vtable != selectedView.vtable || offhandView.vtable != selectedView.vtable) {
         return false;
     }
-    const bool linked = m_inventoryDisp != 0 && holderOfPlayer(player) == holder;
-    const bool oneSideEmpty = (mainhandView.item == nullptr || mainhandView.count == 0)
-                              != (selectedView.item == nullptr || selectedView.count == 0);
-    if (!linked && !oneSideEmpty
-        && (mainhandView.item != selectedView.item || mainhandView.netValue != selectedView.netValue)) {
-        return false;
-    }
-
     out.player = player;
     out.offhand = playerBytes + kOffhandOffset;
     return true;
-}
-
-bool HandRestock::knownNotLocalPlayer(void* player) const
-{
-    void* vtable = nullptr;
-    void* const local = localPlayerVtable();
-    return player != nullptr && local != nullptr && readPointerGuarded(player, vtable) && vtable != nullptr && vtable != local;
 }
 
 bool HandRestock::isClientSidePlayer(void* player) const
@@ -1329,8 +1291,8 @@ bool HandRestock::resolveOwn(Own& out, bool wantServer) const
             }
             return false;
         }
-        const bool client = isClientSidePlayer(inventory.playerRaw);
-        if (!client || (expectedPlayer != nullptr && inventory.playerRaw != expectedPlayer)) {
+        const bool client = isClientSidePlayer(inventory.player);
+        if (!client || (expectedPlayer != nullptr && inventory.player != expectedPlayer)) {
             return false;
         }
         out.client = inventory;
@@ -1408,14 +1370,11 @@ bool HandRestock::resolveOwn(Own& out, bool wantServer) const
             }
             return false;
         }
-        if (inventory.container == out.client.container || isClientSidePlayer(inventory.playerRaw)) {
+        if (inventory.container == out.client.container || isClientSidePlayer(inventory.player)) {
             return false;
         }
         const GameData& game = GameData::instance();
-        if (!game.knowsServerPlayer() || !game.isServerPlayer(inventory.playerRaw)) {
-            return false;
-        }
-        if (m_inventoryDisp != 0 && holderOfPlayer(inventory.playerRaw) != holder) {
+        if (!game.knowsServerPlayer() || !game.isServerPlayer(inventory.player)) {
             return false;
         }
         std::int32_t theirs[kSlotCount] = {};
@@ -1459,13 +1418,7 @@ bool HandRestock::resolveOwn(Own& out, bool wantServer) const
 
 int HandRestock::applyLegacyRefill(const Inventory& inventory, Spot spot, int destSlot, int sourceSlot)
 {
-    void* player = inventory.player;
-    if (player == nullptr && inventory.playerRaw != nullptr && isClientSidePlayer(inventory.playerRaw)) {
-        player = inventory.playerRaw;
-    }
-    if (player == nullptr) {
-        return 0;
-    }
+    void* const player = inventory.player;
     LegacyTransaction& legacy = LegacyTransaction::instance();
     if (!legacy.available()) {
         notice::failOnce("HandRestock.legacy",
@@ -1527,12 +1480,8 @@ bool HandRestock::clientInventory(ClientInventory& out) const
     out.slots = inventory.slots;
     out.hand = inventory.hand;
     out.player = inventory.player;
-    if (out.player == nullptr && inventory.playerRaw != nullptr && isClientSidePlayer(inventory.playerRaw)) {
-        out.player = inventory.playerRaw;
-    }
-    if (out.player == nullptr) return false;
+    out.offhand = inventory.offhand;
     auto* const player = static_cast<std::byte*>(out.player);
-    out.offhand = inventory.offhand != nullptr ? inventory.offhand : player + kOffhandOffset;
     out.mainhand = player + kMainhandOffset;
     return true;
 }
@@ -1569,19 +1518,12 @@ bool HandRestock::predictRefill(const Inventory& inventory, Spot spot, int destS
                                 int sourceSlot)
 {
     if (spot == kSpotOffhand) {
-        if (inventory.offhand == nullptr) {
-            return false;
-        }
         if (!ItemStackOps::instance().swap(inventory.slots + kSlotStride * sourceSlot,
                                            inventory.offhand)) {
             return false;
         }
         notifyRefilled(inventory.container, -1, sourceSlot);
         return true;
-    }
-
-    if (m_swapSlots == nullptr) {
-        return false;
     }
 
     const void* faultPc = nullptr;
@@ -1628,9 +1570,6 @@ int HandRestock::applyRefill(Spot spot, int destSlot, int sourceSlot)
 {
     Inventory inventory;
     if (!resolveClient(inventory)) {
-        return 0;
-    }
-    if (spot == kSpotOffhand && inventory.offhand == nullptr) {
         return 0;
     }
     return applyLegacyRefill(inventory, spot, destSlot, sourceSlot);

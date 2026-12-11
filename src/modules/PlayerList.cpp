@@ -126,11 +126,27 @@ std::string PlayerList::facePathFor(const playerlist::Entry& entry)
     const std::string path = toUtf8(file.generic_wstring());
     if (m_writtenFaces.count(path) == 0) {
         std::error_code error;
-        if (!std::filesystem::exists(file, error)) {
-            const auto png = png::encodeRgba(entry.face.data(), entry.faceSide, entry.faceSide);
-            std::ofstream out(file, std::ios::binary);
-            out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
-            if (!out) {
+        const auto png = png::encodeRgba(entry.face.data(), entry.faceSide, entry.faceSide);
+        if (png.empty()) return {};
+        const char* const bytes = reinterpret_cast<const char*>(png.data());
+        const auto size = static_cast<std::streamsize>(png.size());
+        bool complete = false;
+        if (std::filesystem::file_size(file, error) == png.size() && !error) {
+            std::ifstream in(file, std::ios::binary);
+            std::string saved(png.size(), '\0');
+            complete = in.read(saved.data(), size) && saved.compare(0, saved.size(), bytes, png.size()) == 0;
+        }
+        if (!complete) {
+            auto temp = file;
+            temp += std::format(L".{}.tmp", GetCurrentProcessId());
+            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+            out.write(bytes, size);
+            out.close();
+            error.clear();
+            if (out) std::filesystem::rename(temp, file, error);
+            if (!out || error) {
+                std::error_code ignored;
+                std::filesystem::remove(temp, ignored);
                 if (!m_faceWriteLogged) {
                     m_faceWriteLogged = true;
                     do {

@@ -54,17 +54,7 @@ public:
 protected:
     void onEnabledChanged(bool enabled) override;
 
-    enum class OptionSlot {
-        Terrain = 0,
-        Entities,
-        BlockEntities,
-        Particles,
-        Sky,
-        Weather,
-        Count,
-    };
-
-    static constexpr std::size_t kOptionCount = static_cast<std::size_t>(OptionSlot::Count);
+    static constexpr std::size_t kOptionCount = 6;
 
 private:
     NoRender() = default;
@@ -82,7 +72,7 @@ private:
     std::vector<Patch> m_patches[kStageCount];
 
     bool m_byOption[kStageCount] = {};
-    static bool isOptionStage(int stage);
+    static bool requiresDedicatedPath(int stage);
 
     int m_found = 0;
 

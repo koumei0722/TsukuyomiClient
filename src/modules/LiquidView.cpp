@@ -102,6 +102,7 @@ bool paintAlpha(const void* tess, std::size_t before, std::uint8_t alpha, std::s
         const auto* const t = static_cast<const std::byte*>(tess);
         std::memcpy(&begin, t + kTessColorBegin, sizeof(begin));
         std::memcpy(&end, t + kTessColorBegin + sizeof(void*), sizeof(end));
+        if (begin == 0 && end == 0 && before == 0) return true;
         if (begin == 0 || end < begin || end - begin < before) return false;
         if (end - begin - before > (1u << 20)) return false;
         for (std::uintptr_t c = begin + before; c + 3 < end; c += 4) {
@@ -275,7 +276,7 @@ void LiquidView::installHooks(HookManager& hooks)
         return;
     }
     void* const lookup = memory::ripTarget(layerSite, 15);
-    void* const tessellate = memory::ripTarget(tessSite, 22);
+    void* const tessellate = memory::ripTarget(tessSite, 20);
     const void* const known = scanner.address(Target::BlockTessellate);
     const auto* const body = static_cast<const std::byte*>(lookup);
     std::int32_t legacyOffset = 0;
@@ -292,7 +293,7 @@ void LiquidView::installHooks(HookManager& hooks)
         return;
     }
     g_layerReturn = layerSite + 19;
-    g_tessReturn = tessSite + 26;
+    g_tessReturn = tessSite + 24;
     g_legacyOffset = legacyOffset;
     const bool a = hooks.create(lookup, reinterpret_cast<void*>(&detourLayerLookup),
                                 reinterpret_cast<void**>(&g_layerLookup), L"LiquidLayerLookup", HookGroup::Liquid);

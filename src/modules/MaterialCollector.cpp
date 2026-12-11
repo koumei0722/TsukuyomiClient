@@ -133,18 +133,9 @@ void MaterialCollector::watchConfigFile()
         std::ifstream in(path, std::ios::binary);
         in >> root;
     } catch (...) {
-        if (!m_cfgWarned) {
-            m_cfgWarned = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("MaterialCollector.notice136", L"Schematica: the config file could not be read; auto collect settings were not reloaded", "Schematica: the config file could not be read; auto collect settings were not reloaded");
-                }
-            } while (false);
-        }
+        notice::failOnce("MaterialCollector.notice136", L"Schematica: the config file could not be read; auto collect settings were not reloaded", "Schematica: the config file could not be read; auto collect settings were not reloaded");
         return;
     }
-    m_cfgWarned = false;
     const bool first = (m_cfgStamp == 0);
     m_cfgStamp = ticks;
     if (first) {
@@ -188,12 +179,7 @@ void MaterialCollector::onScreenLost()
 {
     if (m_phase == Phase::Running && m_said < kMaxLogs) {
         ++m_said;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("MaterialCollector.notice185", L"Schematica: auto collect stopped because the container screen closed", "Schematica: auto collect stopped because the container screen closed");
-            }
-        } while (false);
+        notice::failOnce("MaterialCollector.notice185", L"Schematica: auto collect stopped because the container screen closed", "Schematica: auto collect stopped because the container screen closed");
     }
     reset();
 }
@@ -232,24 +218,14 @@ void MaterialCollector::onScreenTick()
         if (m_pressed == 0 || !pendingPredictions() || overdue) {
             if (overdue && m_said < kMaxLogs) {
                 ++m_said;
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("MaterialCollector.notice224", std::format(L"Schematica: auto collect closed the screen before the server confirmed every move "
-                           L"(waited {} ms)", waited), "Schematica: auto collect closed the screen before the server confirmed every move");
-                    }
-                } while (false);
+                notice::failOnce("MaterialCollector.notice224", std::format(L"Schematica: auto collect closed the screen before the server confirmed every move "
+                    L"(waited {} ms)", waited), "Schematica: auto collect closed the screen before the server confirmed every move");
             }
             m_phase = Phase::Finished;
             if (!hooks::popTopScreen()) {
                 if (m_said < kMaxLogs) {
                     ++m_said;
-                    do {
-                        static std::atomic_bool nbTold{false};
-                        if (!nbTold.exchange(true)) {
-                            notice::failOnce("MaterialCollector.failure227", L"Schematica: auto collect could not close the container screen", "Schematica: auto collect could not close the container screen");
-                        }
-                    } while (false);
+                    notice::failOnce("MaterialCollector.failure227", L"Schematica: auto collect could not close the container screen", "Schematica: auto collect could not close the container screen");
                 }
             }
         }
@@ -382,21 +358,11 @@ void MaterialCollector::prepare()
             continue;
         }
         if (row.stackSize <= 0 && m_roundUpToStack.load()) {
-            do {
-                static std::atomic_bool nbFixedTold{false};
-                if (!nbFixedTold.exchange(true)) {
-                    notice::failOnce("MaterialCollector.stackSize", L"MaterialCollector: this collection stopped because a required stack size is unknown.", "MaterialCollector: this collection stopped because a required stack size is unknown.");
-                }
-            } while (false);
+            notice::failOnce("MaterialCollector.stackSize", L"MaterialCollector: this collection stopped because a required stack size is unknown.", "MaterialCollector: this collection stopped because a required stack size is unknown.");
             m_phase = Phase::Finished; return;
         }
         if (row.stackSize <= 0 && m_takeShulkerBoxes.load()) {
-            do {
-                static std::atomic_bool nbFixedTold{false};
-                if (!nbFixedTold.exchange(true)) {
-                    notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size.");
-                }
-            } while (false);
+            notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size.");
             m_phase = Phase::Finished; return;
         }
         want.maxStack = row.stackSize;
@@ -436,6 +402,17 @@ void MaterialCollector::run()
     }
 }
 
+MaterialCollector::CursorItem MaterialCollector::cursorItem(const void* stack)
+{
+    CursorItem item;
+    if (stack && !cui::isEmpty(stack) && cui::tagHashOf(stack, item.tag)) {
+        item.key = cui::itemKey(stack);
+        item.aux = cui::auxOf(stack);
+        item.count = cui::countOf(stack);
+    }
+    return item;
+}
+
 bool MaterialCollector::advanceOp()
 {
     while (!m_op.presses.empty()) {
@@ -446,6 +423,7 @@ bool MaterialCollector::advanceOp()
         m_op.presses.pop_front();
         const void* cursor = cui::cursorStack();
         const bool cursorEmpty = cursor == nullptr || cui::isEmpty(cursor);
+        const bool ownsCursor = m_op.grabbed.key != 0 && !cursorEmpty && cursorItem(cursor) == m_op.grabbed;
         bool ok = true;
         switch (press.when) {
         case When::Always:
@@ -454,10 +432,11 @@ bool MaterialCollector::advanceOp()
             ok = cursorEmpty;
             break;
         case When::CursorHoldsWant:
-            ok = !cursorEmpty && m_wantAt < m_wants.size() && cui::itemName(cursor) == m_wants[m_wantAt].name;
+            ok = ownsCursor;
             break;
         case When::CursorNotEmpty:
-            ok = !cursorEmpty;
+            ok = ownsCursor;
+            if (!ok && !cursorEmpty) m_op.aborted = true;
             break;
         }
         if (!ok) {
@@ -482,6 +461,13 @@ bool MaterialCollector::advanceOp()
             }
             m_op.before = cui::countOf(stack);
         }
+        if (press.when == When::CursorEmpty) {
+            if (cursorItem(cui::stackAt(press.coll, press.index)) != m_op.grabbed) {
+                m_op.aborted = true;
+                m_op.presses.clear();
+                continue;
+            }
+        }
         ++m_clicks;
         if (press.when == When::CursorNotEmpty) {
             auto canReturn = [&](int index) {
@@ -503,10 +489,13 @@ bool MaterialCollector::advanceOp()
         }
         const int cursorCount = press.when == When::CursorHoldsWant ? cui::countOf(cursor) : 0;
         const bool clicked=cui::click(press.coll, press.index, press.kind);
-        if (clicked && press.when == When::CursorHoldsWant) {
+        if (press.when == When::CursorEmpty) {
+            if (!clicked || cursorItem(cui::cursorStack()) != m_op.grabbed) m_op.grabbed = {};
+        } else if (clicked && press.when == When::CursorHoldsWant) {
             const void* rest = cui::cursorStack();
             const int left = !rest || cui::isEmpty(rest) ? 0 : cui::countOf(rest);
             m_op.placed += std::clamp(cursorCount - left, 0, 1);
+            m_op.grabbed.count = left;
         }
         ++m_pressed;
         if (press.when == When::CursorNotEmpty) {
@@ -531,12 +520,7 @@ bool MaterialCollector::advanceOp()
     }
     if (m_op.aborted && m_said < kMaxLogs) {
         ++m_said;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("MaterialCollector.notice481", L"Schematica: auto collect could not hold the stack it picked up; the partial move was cut short", "Schematica: auto collect could not hold the stack it picked up; the partial move was cut short");
-            }
-        } while (false);
+        notice::failOnce("MaterialCollector.notice481", L"Schematica: auto collect could not hold the stack it picked up; the partial move was cut short", "Schematica: auto collect could not hold the stack it picked up; the partial move was cut short");
     }
     m_op = Op{};
     return true;
@@ -547,12 +531,7 @@ bool MaterialCollector::nextOp()
     const int storage = cui::collectionSize("container_items");
     while (m_wantAt < m_wants.size()) {
         Want& want = m_wants[m_wantAt];
-        if (want.maxStack <= 0 && m_takeShulkerBoxes.load()) { do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size.");
-            }
-        } while (false); m_phase = Phase::Finished; return false; }
+        if (want.maxStack <= 0 && m_takeShulkerBoxes.load()) { notice::failOnce("MaterialCollector.boxStackSize", L"MaterialCollector: this collection stopped because box collection requires a known stack size.", "MaterialCollector: this collection stopped because box collection requires a known stack size."); m_phase = Phase::Finished; return false; }
         const long long remaining = want.target - want.taken;
         if (want.stopped || want.skipped || remaining <= 0) {
             ++m_wantAt;
@@ -651,6 +630,14 @@ bool MaterialCollector::nextOp()
                 if (plan.empty()) {
                     want.stopped = true;
                     break;
+                }
+                m_op.grabbed = cursorItem(stack);
+                if (!m_op.grabbed.key) {
+                    notice::failOnce("MaterialCollector.cursorIdentity", L"MaterialCollector: could not identify a stack for partial collection.",
+                                     modtext::Text{"tsukuyomi.notice.materialCollector.cursorIdentity",
+                                         "MaterialCollector: could not identify a stack for partial collection."});
+                    m_op = {};
+                    continue;
                 }
                 m_op.partial = true;
                 m_op.presses.push_back(Press{"container_items", i, cui::Click::Left, When::CursorEmpty});

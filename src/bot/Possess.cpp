@@ -37,7 +37,7 @@ void StateKeeper::observe(std::uint16_t id, protocol::Bytes body)
         auto& entity = entities_[actor->unique];
         runtimeToUnique_.erase(entity.runtimeId);
         entity = Entity{};
-        entity.runtimeId = actor->runtime; entity.spawnId = id; entity.spawn = text(body);
+        entity.runtimeId = actor->runtime; entity.spawnId = id;
         entity.uuid = actor->uuid; entity.name = actor->name;
         runtimeToUnique_[actor->runtime] = actor->unique;
         return;

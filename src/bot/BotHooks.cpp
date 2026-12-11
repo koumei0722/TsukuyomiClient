@@ -12,7 +12,6 @@
 #include "GameTerrain.h"
 #include "NetherNetLink.h"
 #include "PlayerInteract.h"
-#include "RakNetLink.h"
 #include "core/Logger.h"
 #include "hooks/HookManager.h"
 #include <cstddef>
@@ -24,7 +23,6 @@ namespace {
 net::ReceiveFn g_networkReceivePacket = nullptr;
 net::SendInternalFn g_sendInternal = nullptr;
 gameidentity::CtorFn g_identityCtor = nullptr;
-gamekey::SecretFn g_computeSecret = nullptr;
 gameterrain::EnqueueFn g_terrainEnqueue = nullptr;
 gameterrain::ConsumeFn g_terrainConsume = nullptr;
 gameterrain::FinishFn g_terrainFinish = nullptr;
@@ -102,10 +100,6 @@ void* __fastcall detourIdentityCtor(void* self, void* key, void* token)
 {
     return gameidentity::onConstruct(g_identityCtor, self, key, token);
 }
-void* __fastcall detourComputeSecret(void* self, void* out, const void* peer)
-{
-    return gamekey::onComputeSecret(g_computeSecret, self, out, peer);
-}
 int __fastcall detourNetworkReceivePacket(void* peer, void* out, void* context)
 {
     return net::receive(g_networkReceivePacket, peer, out, context);
@@ -117,7 +111,6 @@ void installHooks(HookManager& hooks, bool packetSendHooked)
     net::initialize();
     gameconn::initialize();
     nethernet::initialize();
-    raknet::initialize();
     const bool receiveReady = hooks.create(net::receiveTarget(), reinterpret_cast<void*>(&detourNetworkReceivePacket),
                                            reinterpret_cast<void**>(&g_networkReceivePacket), L"NetworkReceivePacket");
     net::hooksReady(receiveReady, packetSendHooked);
@@ -130,11 +123,6 @@ void installHooks(HookManager& hooks, bool packetSendHooked)
         && !hooks.create(gameidentity::ctorTarget(), reinterpret_cast<void*>(&detourIdentityCtor),
                          reinterpret_cast<void**>(&g_identityCtor), L"NetherNetIdentity"))
         (notice::failOnce("BotHooks.nbD148", L"Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable", "Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable"), log().warn(L"Bot: NetherNetIdentity hook is unavailable - switching to a bot on its own connection is unavailable"));
-    if (gamekey::initialize()
-        && !hooks.create(gamekey::secretTarget(), reinterpret_cast<void*>(&detourComputeSecret),
-                         reinterpret_cast<void**>(&g_computeSecret), L"GameKeySecret"))
-        (notice::failOnce("BotHooks.nbD153", L"Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet", "Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet"), log().warn(L"Bot: GameKeySecret hook is unavailable - switching to a bot on its own connection is unavailable on RakNet"));
-    else if (g_computeSecret) gamekey::setOriginal(g_computeSecret);
     if (gameterrain::initialize()) {
         const bool hooked = hooks.create(gameterrain::enqueueTarget(), reinterpret_cast<void*>(&detourTerrainEnqueue), reinterpret_cast<void**>(&g_terrainEnqueue), L"TerrainJobEnqueue")
             && hooks.create(gameterrain::consumeTarget(), reinterpret_cast<void*>(&detourTerrainConsume), reinterpret_cast<void**>(&g_terrainConsume), L"TerrainJobConsume")

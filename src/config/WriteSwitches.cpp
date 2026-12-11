@@ -23,6 +23,7 @@ std::vector<std::pair<std::string, bool>> g_readPatches;
 std::vector<std::string> g_off;
 bool g_fileExisted = false;
 bool g_fileBroken = false;
+std::size_t g_misplaced = 0;
 std::vector<std::string> g_invalid;
 std::atomic<bool> g_loaded{false};
 
@@ -95,7 +96,7 @@ void load()
             g_fileBroken = true;
             return;
         }
-        if (!parse(text, g_readHooks, g_readPatches, &g_invalid)) {
+        if (!parse(text, g_readHooks, g_readPatches, &g_invalid, &g_misplaced)) {
             g_fileBroken = true;
             return;
         }
@@ -213,27 +214,20 @@ void finishStartup()
                          L"hooks.json: " + toUtf16(name) + L" is not true/false; using ON without rewriting the file",
                          modtext::Text{"tsukuyomi.notice.hooksJsonInvalid", "hooks.json: %s is not true/false; using ON and preserving the file", {name}});
     }
-    if (!g_invalid.empty() || (g_fileExisted && !missing && retired == 0)) {
+    if (!g_invalid.empty() || (g_fileExisted && !missing && retired == 0 && g_misplaced == 0)) {
         return;
     }
     const std::string text = render(known);
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                                    nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        log().warn(L"hooks.json could not be written ({})", path.wstring());
-        return;
-    }
-    DWORD wrote = 0;
-    const bool ok = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &wrote, nullptr) != 0
-                    && wrote == text.size();
-    CloseHandle(file);
-    if (!ok) {
-        log().warn(L"hooks.json could not be fully written ({})", path.wstring());
+    if (!paths::replaceFile(path, text)) {
+        log().warn(L"hooks.json could not be replaced ({})", path.wstring());
         return;
     }
     log().info(L"hooks.json {} ({} names)", g_fileExisted ? L"was updated" : L"was created", table().size());
     if (retired != 0) {
         log().info(L"hooks.json: dropped {} name(s) that are no longer used", retired);
+    }
+    if (g_misplaced != 0) {
+        log().info(L"hooks.json: dropped {} name(s) from the wrong section", g_misplaced);
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "config/Config.h"
 #include "config/WriteSwitches.h"
+#include "core/Client.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "memory/Memory.h"
@@ -46,13 +47,16 @@ bool itemBlocked(std::size_t item)
 }
 
 constexpr std::ptrdiff_t kInlineJeOffset = 4;
+constexpr std::ptrdiff_t kInlineJeSize = 6;
 constexpr std::ptrdiff_t kTaskJeOffset = 6;
+constexpr std::ptrdiff_t kTaskJeSize = 2;
 
 bool layerSiteMatches(const std::byte* je, std::string_view layer)
 {
     constexpr std::size_t kWindow = 0x50;
     const auto* const b = reinterpret_cast<const unsigned char*>(je);
-    if (!memory::isReadable(b, kWindow + 7) || b[0] != 0x74) {
+
+    if (!memory::isReadable(b, kWindow + 7) || (b[0] != 0x74 && !(b[0] == 0x0F && b[1] == 0x84))) {
         return false;
     }
     for (std::size_t i = 2; i < kWindow; ++i) {
@@ -113,11 +117,11 @@ void ShowInvisible::resolveLayer(std::size_t item)
     const struct {
         Target target;
         std::ptrdiff_t jeOffset;
+        std::size_t jeSize;
         const wchar_t* path;
     } sites[] = {
-
-        {kItems[item].target, kItems[item].target == Target::InvisibleLayerLight ? 11 : kInlineJeOffset, L"inline"},
-        {kItems[item].taskTarget, kTaskJeOffset, L"task"},
+        {kItems[item].target, kInlineJeOffset, static_cast<std::size_t>(kInlineJeSize), L"inline"},
+        {kItems[item].taskTarget, kTaskJeOffset, static_cast<std::size_t>(kTaskJeSize), L"task"},
     };
     for (const auto& site : sites) {
         std::byte* const at = Scanner::instance().address(site.target);
@@ -136,7 +140,7 @@ void ShowInvisible::resolveLayer(std::size_t item)
             return;
         }
 
-        Patch patch = makeSkipPatch(at + site.jeOffset, 2, patchName(item).c_str());
+        Patch patch = makeSkipPatch(at + site.jeOffset, site.jeSize, patchName(item).c_str());
         if (!patch.valid()) {
             notice::failOnce(patchName(item) + ".patch", L"ShowInvisible: a terrain-layer item stopped because a required patch could not be created.",
                              modtext::Text{"tsukuyomi.notice.showInvisiblePatch", "ShowInvisible: a terrain-layer item stopped because a required patch could not be created.", {}});
@@ -161,7 +165,7 @@ void ShowInvisible::resolveSpectator()
     std::byte* const andAlCl = site + kSpectatorAndOffset;
     const auto* const b = reinterpret_cast<const unsigned char*>(andAlCl);
 
-    if (!memory::isReadable(b, 4) || b[0] != 0x20 || b[1] != 0xC8 || b[2] != 0x88 || b[3] != 0x85) {
+    if (!memory::isReadable(b, 4) || b[0] != 0x20 || b[1] != 0xC8 || b[2] != 0x88 || (b[3] != 0x85 && b[3] != 0x45)) {
         notice::failOnce("ShowInvisible.spectator.verify",
                          L"ShowInvisible: the spectator viewer flag did not match (no and al,cl); Spectator heads is off",
                          "ShowInvisible: Spectator heads is off (the viewer check was not found)");
@@ -200,7 +204,7 @@ void ShowInvisible::applyPatches()
     std::vector<Patch*> remove;
     for (std::size_t i = 0; i < kItemCount; ++i) {
         for (Patch& patch : m_patches[i]) {
-            (on && m_show[i] ? apply : remove).push_back(&patch);
+            (on && m_show[i].load() ? apply : remove).push_back(&patch);
         }
     }
     Patch::setAll(remove, false);
@@ -209,16 +213,26 @@ void ShowInvisible::applyPatches()
 
 void ShowInvisible::onEnabledChanged(bool )
 {
-    applyPatches();
+    m_patchesDirty.store(true);
+}
+
+void ShowInvisible::onUpdate()
+{
+
+    if (m_patchesDirty.exchange(false)) applyPatches();
 }
 
 void ShowInvisible::shutdown()
 {
-
+    bool restored = true;
     for (auto& patches : m_patches) {
         for (Patch& patch : patches) {
-            patch.restore();
+            if (patch.applied() && !patch.restore()) restored = false;
         }
+    }
+    if (!restored) {
+        log().warn(L"ShowInvisible: a patch could not be restored; the DLL stays loaded");
+        Client::instance().markUnsafeToUnload();
     }
 }
 
@@ -229,11 +243,12 @@ MenuItem ShowInvisible::buildMenu()
     children.push_back(toggleKeyItem());
     for (std::size_t i = 0; i < kItemCount; ++i) {
         MenuItem item = menu::toggle(
-            kItems[i].label, [this, i] { return m_show[i]; },
+            kItems[i].label, [this, i] { return m_show[i].load(); },
             [this, i] {
-                m_show[i] = !m_show[i];
-                applyPatches();
-                log().info(L"ShowInvisible: {} is {}", kItems[i].label, m_show[i] ? L"shown" : L"vanilla");
+                bool was = m_show[i].load();
+                while (!m_show[i].compare_exchange_weak(was, !was)) {}
+                m_patchesDirty.store(true);
+                log().info(L"ShowInvisible: {} is {}", kItems[i].label, !was ? L"shown" : L"vanilla");
             });
 
         item.available = [this, i] { return itemFound(i); };
@@ -271,7 +286,7 @@ void ShowInvisible::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     for (std::size_t i = 0; i < kItemCount; ++i) {
-        section[kItems[i].key] = m_show[i];
+        section[kItems[i].key] = m_show[i].load();
     }
 }
 

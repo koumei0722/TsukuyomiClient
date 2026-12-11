@@ -8,6 +8,7 @@
 
 #include "core/Logger.h"
 #include "core/Notice.h"
+#include "core/Client.h"
 #include "game/ContainerUi.h"
 #include "game/LookPlacement.h"
 #include "game/GameData.h"
@@ -111,13 +112,14 @@ void readTiedSilkTouch(const std::byte* slots, const float* speeds, bool* silk)
 }
 
 struct DamageParams {
+    std::uint8_t hand = 0;
     float base = 0.0f;
     bool attribute = false;
     bool item = true;
     bool enchant = true;
     bool effects = false;
 };
-static_assert(sizeof(DamageParams) == 8);
+static_assert(sizeof(DamageParams) == 12);
 
 using DamageCalcFn = float(__fastcall*)(void* attacker, void* target, const DamageParams* params);
 
@@ -363,12 +365,7 @@ bool AutoTool::speedQueryIsForeign(void* context)
     std::byte* const player = contextPlayer(context, &side);
     if (player == nullptr) {
         restoreSlot();
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("AutoTool.context", L"AutoTool: this attack will not switch tools because its player context could not be verified.", "AutoTool: this attack will not switch tools because its player context could not be verified.");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.context", L"AutoTool: this attack will not switch tools because its player context could not be verified.", "AutoTool: this attack will not switch tools because its player context could not be verified.");
         return true;
     }
     if (side != 2) {
@@ -609,12 +606,7 @@ void AutoTool::onScansReady()
     containerui::onScansReady();
     m_attackButton = GameButtons::instance().watchButton(gamebuttonlogic::button::destroyOrAttack);
     if (!available() && enabled()) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("AutoTool.failure755", L"AutoTool: required functions not found, disabling", "AutoTool: required functions not found, disabling");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.failure755", L"AutoTool: required functions not found, disabling", "AutoTool: required functions not found, disabling");
         setEnabled(false);
     }
     resolveAttack();
@@ -647,10 +639,7 @@ void AutoTool::resolveAttack()
                 && hooks::attackHooksInstalled() && !writes::blocked("AutoTool:attack");
     m_attack = api;
     if (!api.ready) {
-        static std::atomic_bool told{false};
-        if (!told.exchange(true)) {
-            notice::failOnce("AutoTool.attackUnavailable", L"AutoTool: attack tool switching is unavailable because required functions, hooks or slot fields are missing.", "AutoTool: attack tool switching is unavailable because required functions, hooks or slot fields are missing.");
-        }
+        notice::failOnce("AutoTool.attackUnavailable", L"AutoTool: attack tool switching is unavailable because required functions, hooks or slot fields are missing.", "AutoTool: attack tool switching is unavailable because required functions, hooks or slot fields are missing.");
     }
     log().info(L"AutoTool: attack switching {}", api.ready ? L"ready" : L"NOT usable");
 }
@@ -675,12 +664,7 @@ bool AutoTool::onAttack(void* gameMode, void* target, bool direct, const void* h
     int announced = -1;
     if (m_heldCount >= kMaxHeld || !readIntGuarded(static_cast<std::byte*>(player) + m_attack.announced, announced)) {
         restoreSlot();
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("AutoTool.attackState", L"AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.", "AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.attackState", L"AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.", "AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.");
         return hooks::callAttackCore(gameMode, target, direct, hitPos);
     }
     if (!direct || !attackSwitch()) {
@@ -697,12 +681,7 @@ bool AutoTool::onAttack(void* gameMode, void* target, bool direct, const void* h
                           target, damages)) {
         static std::atomic<int> told{0};
         if (told.fetch_add(1, std::memory_order_relaxed) < 3) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("AutoTool.failure840", L"AutoTool: computing the attack damage faulted; attacking without switching", "AutoTool: computing the attack damage faulted; attacking without switching");
-                }
-            } while (false);
+            notice::failOnce("AutoTool.failure840", L"AutoTool: computing the attack damage faulted; attacking without switching", "AutoTool: computing the attack damage faulted; attacking without switching");
         }
         return hooks::callAttackCore(gameMode, target, direct, hitPos);
     }
@@ -761,12 +740,7 @@ bool AutoTool::callAttackHoldingIfUnannounced(void* gameMode, void* target, bool
                         && readIntGuarded(inv + kSelectedSlotOffset, nowSlot);
     if (!readOk || m_heldCount >= kMaxHeld) {
         restoreSlot();
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("AutoTool.attackState", L"AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.", "AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.attackState", L"AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.", "AutoTool: this attack will not switch tools because the announced slot is unreadable or the held queue is full.");
         return hooks::callAttackCore(gameMode, target, direct, hitPos);
     }
     if (announced == nowSlot) {
@@ -787,12 +761,7 @@ bool AutoTool::onSendTransaction(void* player, void** transaction)
     }
     if (m_heldCount >= kMaxHeld) {
         restoreSlot();
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("AutoTool.heldOverflow", L"AutoTool: this switched attack stopped because the held transaction queue is full.", "AutoTool: this switched attack stopped because the held transaction queue is full.");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.heldOverflow", L"AutoTool: this switched attack stopped because the held transaction queue is full.", "AutoTool: this switched attack stopped because the held transaction queue is full.");
         destroyTransactionGuarded(*transaction);
         *transaction = nullptr;
         return true;
@@ -802,12 +771,7 @@ bool AutoTool::onSendTransaction(void* player, void** transaction)
     if (!readPointerGuarded(static_cast<std::byte*>(player) + m_attack.inventory, inventory) || inventory == nullptr
         || !readSlotValue(inventory, slot)) {
         restoreSlot();
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("AutoTool.transactionSlot", L"AutoTool: this switched attack stopped because its inventory slot could not be read.", "AutoTool: this switched attack stopped because its inventory slot could not be read.");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.transactionSlot", L"AutoTool: this switched attack stopped because its inventory slot could not be read.", "AutoTool: this switched attack stopped because its inventory slot could not be read.");
         destroyTransactionGuarded(*transaction);
         *transaction = nullptr;
         return true;
@@ -871,12 +835,7 @@ void AutoTool::flushHeld(bool dropAll)
         } else if (!dropAll) {
             static std::atomic<int> told{0};
             if (told.fetch_add(1, std::memory_order_relaxed) < 5) {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("AutoTool.failure990", std::format(L"AutoTool: dropped a held attack (the slot switch was not announced; {} ms)", waited), "AutoTool: dropped a held attack (the slot switch was not announced in time)");
-                    }
-                } while (false);
+                notice::failOnce("AutoTool.failure990", std::format(L"AutoTool: dropped a held attack (the slot switch was not announced; {} ms)", waited), "AutoTool: dropped a held attack (the slot switch was not announced in time)");
             }
         }
         if (tx != nullptr) {
@@ -1060,13 +1019,8 @@ float AutoTool::onGetDestroySpeed(void* rcx, void* rdx, void* r8, void* r9)
     if (!probeSlotSpeeds(itemSlot, owner.slots, savedItem, rcx, rdx, r8,
                          r9, speeds)) {
         forgetHolder(owner.holder);
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("AutoTool.notice1250", L"AutoTool: probing the hotbar faulted inside the game; "
-                   L"switch hotbar slots once to recover (the module stays on)", "AutoTool: probing the hotbar faulted inside the game; switch hotbar slots once to recover (the module stays on)");
-            }
-        } while (false);
+        notice::failOnce("AutoTool.notice1250", L"AutoTool: probing the hotbar faulted inside the game; "
+            L"switch hotbar slots once to recover (the module stays on)", "AutoTool: probing the hotbar faulted inside the game; switch hotbar slots once to recover (the module stays on)");
         return hooks::callGetDestroySpeed(rcx, rdx, r8, r9);
     }
 
@@ -1115,13 +1069,8 @@ float AutoTool::onGetDestroySpeed(void* rcx, void* rdx, void* r8, void* r9)
         if (noRoom) {
             static std::atomic<int> told{0};
             if (told.fetch_add(1, std::memory_order_relaxed) < 3) {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("AutoTool.notice1310", L"AutoTool: too many slot holders are switched at once; leaving this "
-                           L"one alone so it can always be restored", "AutoTool: too many slot holders are switched at once; leaving this one alone so it can always be restored");
-                    }
-                } while (false);
+                notice::failOnce("AutoTool.notice1310", L"AutoTool: too many slot holders are switched at once; leaving this "
+                    L"one alone so it can always be restored", "AutoTool: too many slot holders are switched at once; leaving this one alone so it can always be restored");
             }
             return speeds[currentSlot];
         }
@@ -1222,14 +1171,12 @@ void AutoTool::shutdown()
                 [](const auto& one) { return one.owner != nullptr; })) return;
     }
     m_unloadStage.store(1, std::memory_order_release);
-    const auto since = GetTickCount64();
-    bool told = false;
-    while (m_unloadStage.load(std::memory_order_acquire) != 2) {
-        if (!told && GetTickCount64() - since > 1000) {
-            notice::failOnce("AutoTool.unload", L"AutoTool: waiting to settle the selected slot", "Unload is waiting for AutoTool");
-            told = true;
-        }
-        Sleep(1);
+    const auto deadline = GetTickCount64() + 1000;
+    while (m_unloadStage.load(std::memory_order_acquire) != 2 && GetTickCount64() < deadline) Sleep(1);
+    if (m_unloadStage.load(std::memory_order_acquire) != 2) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("AutoTool.unload", L"AutoTool: the game thread did not settle the selected slot",
+                         modtext::Text{"tsukuyomi.notice.AutoTool.unload", "AutoTool still has a selected slot to restore. The DLL will stay loaded."});
     }
 }
 

@@ -12,7 +12,6 @@ namespace tsukuyomi::tradeui {
 void onScansReady();
 bool available();
 
-void onHoverInvoke(const void* bag);
 void onSecondaryInvoke(void* ctrl, const void* bag);
 
 class Listener {
@@ -28,8 +27,7 @@ const void* offerBuyA(const void* offer);
 const void* offerBuyB(const void* offer);
 const void* offerSell(const void* offer);
 
-bool hovered(int& tier, int& index, unsigned long long withinMs);
-void forgetHover();
+bool parseRow(const void* bag, int& tier, int& index);
 
 std::optional<bool> tradePossible(void* ctrl, const void* offer);
 std::optional<bool> offerSoldOut(const void* offer);

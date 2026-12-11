@@ -319,6 +319,8 @@ void FreeCamera::onScansReady()
     m_dismountButton = GameButtons::instance().watchButton(gamebuttonlogic::button::dismount);
     m_wheelLeftButton = GameButtons::instance().watchButton(gamebuttonlogic::button::inventoryLeft);
     m_wheelRightButton = GameButtons::instance().watchButton(gamebuttonlogic::button::inventoryRight);
+    m_spectatorWheelLeftButton = GameButtons::instance().watchButton(gamebuttonlogic::button::spectatorWheelLeft);
+    m_spectatorWheelRightButton = GameButtons::instance().watchButton(gamebuttonlogic::button::spectatorWheelRight);
     const auto skipIfMovss = [](std::byte* at, size_t size, const char* name, const wchar_t* what) {
         if (at == nullptr || movssStoreLength(at) != size) {
             do {
@@ -667,8 +669,8 @@ void FreeCamera::syncVehicleLook()
 void FreeCamera::updateWheel()
 {
     const auto& buttons = GameButtons::instance();
-    const std::uint64_t left = buttons.buttonPressSeq(m_wheelLeftButton);
-    const std::uint64_t right = buttons.buttonPressSeq(m_wheelRightButton);
+    const std::uint64_t left = buttons.buttonPressSeq(m_wheelLeftButton) + buttons.buttonPressSeq(m_spectatorWheelLeftButton);
+    const std::uint64_t right = buttons.buttonPressSeq(m_wheelRightButton) + buttons.buttonPressSeq(m_spectatorWheelRightButton);
     const int notches = gamebuttonlogic::wheelNotches(left, m_wheelLeftSeen, right, m_wheelRightSeen);
     m_wheelLeftSeen = left;
     m_wheelRightSeen = right;
@@ -727,6 +729,17 @@ void FreeCamera::updateLook()
         break;
     case kLookHolding:
         if (!want) {
+            bool captured;
+            {
+                std::lock_guard lock(m_lookSnapshotMutex);
+                m_lookSnapWanted.store(false, std::memory_order_release);
+                captured = m_lookSnapped.load(std::memory_order_acquire);
+                if (!captured) m_look.store(kLookIdle, std::memory_order_release);
+            }
+            if (!captured) {
+                if (!active()) freezeBody(false);
+                break;
+            }
             if (m_lookPerspective) {
                 m_patchPerspective.restore();
                 m_lookPerspective = false;
@@ -891,8 +904,9 @@ void FreeCamera::onCameraWrite(void* cameraBase, void* frame)
     if (cameraBase == nullptr) {
         return;
     }
-    if (frame != nullptr && m_ctxOffset >= 0) {
-        const int look = m_look.load(std::memory_order_acquire);
+    if (frame != nullptr && m_ctxOffset >= 0 && m_look.load(std::memory_order_acquire) != kLookIdle) {
+        std::unique_lock lock(m_lookSnapshotMutex, std::try_to_lock);
+        const int look = lock.owns_lock() ? m_look.load(std::memory_order_acquire) : kLookIdle;
         if (look == kLookHolding && m_lookSnapWanted.exchange(false, std::memory_order_acq_rel)) {
             takeLookSnapshot(frame);
             if (!m_lookSnapValid) m_lookSnapWanted.store(true, std::memory_order_release);

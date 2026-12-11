@@ -118,6 +118,7 @@ GameModeDestroyBlockFn g_gameModeDestroyBlock = nullptr;
 GameModeStartDestroyWrapperFn g_gameModeStartDestroyWrapper = nullptr;
 AbilitiesAccessFn g_abilitiesAccess = nullptr;
 PoseDecisionFn g_poseDecision = nullptr;
+InsideBlockCollectFn g_insideBlockCollect = nullptr;
 UseItemFn g_useItem = nullptr;
 UseItemTransactionFn g_useItemTransaction = nullptr;
 SetGameModeFn g_setGameMode = nullptr;
@@ -137,12 +138,11 @@ float __fastcall detourGetDestroySpeed(void* rcx, void* rdx, void* r8, void* r9)
 
 void __fastcall detourSetSelectedSlot(void* rcx, void* rdx, void* r8, void* r9)
 {
-    const void* const returnAddress = _ReturnAddress();
-
-    if (Zoom::instance().suppressHotbar(returnAddress)) {
+    if (Zoom::instance().suppressHotbar(rcx)) {
         return;
     }
-    if (FastBlockPlacement::instance().suppressHotbarSlot(static_cast<int>(reinterpret_cast<std::uintptr_t>(rdx) & 0xFFFFFFFFu))) {
+    if (FastBlockPlacement::instance().suppressHotbarSlot(static_cast<int>(reinterpret_cast<std::uintptr_t>(rdx) & 0xFFFFFFFFu))
+        && GameData::instance().player() != nullptr && AutoTool::playerOfHolder(rcx) == GameData::instance().player()) {
         return;
     }
 
@@ -218,7 +218,17 @@ void __fastcall detourPoseDecision(void* a1, void* input, void* gameType, void* 
     }
 }
 
-int __fastcall detourUseItem(void* gameMode, void* itemStack, int extra)
+void __fastcall detourInsideBlockCollect(void* closure, const void* block, const void* pos)
+{
+    if (CreativeNoClip::instance().skipsInsideBlock(closure, block)) {
+        return;
+    }
+    if (g_insideBlockCollect != nullptr) {
+        g_insideBlockCollect(closure, block, pos);
+    }
+}
+
+void* __fastcall detourUseItem(void* gameMode, void* result, void* itemStack, int extra)
 {
     if (!t_modBuild && gameMode != nullptr) {
         void* owner = nullptr;
@@ -230,14 +240,24 @@ int __fastcall detourUseItem(void* gameMode, void* itemStack, int extra)
     if (!t_modBuild) {
         bool handled = false;
         Schematica::instance().onUseItem(gameMode, handled);
-        if (handled) return 0;
+        if (handled) {
+            if (result != nullptr) {
+                *static_cast<std::int32_t*>(result) = 3;
+                *(static_cast<std::uint8_t*>(result) + 4) = 0;
+            }
+            return result;
+        }
     }
-    return FastUseItem::instance().onUseItem(gameMode, itemStack, extra);
+    return FastUseItem::instance().onUseItem(gameMode, result, itemStack, extra);
 }
 
-int __fastcall detourUseItemTransaction(void* gameMode, void* itemStack, int extra)
+namespace { thread_local void* t_transactionResult = nullptr; }
+void* __fastcall detourUseItemTransaction(void* gameMode, void* result, void* itemStack, int extra)
 {
-    return FastUseItem::instance().onUseItemTransaction(gameMode, itemStack, extra);
+    t_transactionResult = result;
+    FastUseItem::instance().onUseItemTransaction(gameMode, itemStack, extra);
+    t_transactionResult = nullptr;
+    return result;
 }
 SubChunkSetBlockFn g_subChunkSetBlock = nullptr;
 
@@ -265,7 +285,7 @@ HitAssignFn g_hitAssign = nullptr;
 namespace {
 
 struct HitSeat {
-    std::atomic<std::uintptr_t> site{0};
+    std::atomic<std::uint32_t> slot{0};
     std::atomic<void*> dst{nullptr};
     std::atomic<std::uint64_t> generation{0};
     unsigned char raw[kHitSize] = {};
@@ -279,25 +299,37 @@ void publishHitTo(HitSeat& seat, const unsigned char* p)
     seat.generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
-HitSeat* seatForSite(std::uintptr_t site)
+std::uint32_t getterSlotOf(const void* returnAddress)
+{
+    unsigned char code[32]{};
+    const auto* const end = static_cast<const unsigned char*>(returnAddress);
+    if (!memory::copyGuarded(end - sizeof(code), code, sizeof(code)) || code[27] != 0xE8) return 0;
+    for (int call = 20; call >= 27 - 6 - 14; --call) {
+        if (code[call] != 0xFF || code[call + 1] != 0x15) continue;
+        for (int load = call - 10; load >= 0 && load >= call - 13; --load) {
+            if (code[load] != 0x48 || code[load + 1] != 0x8B || (code[load + 2] & 0xC0) != 0x80 || (code[load + 2] & 7) == 4) continue;
+            std::uint32_t slot = 0;
+            std::memcpy(&slot, code + load + 3, sizeof(slot));
+            return slot != 0 && slot < 0x10000 && (slot % 8) == 0 ? slot : 0;
+        }
+    }
+    return 0;
+}
+
+HitSeat* seatForSlot(std::uint32_t slot)
 {
     for (HitSeat& seat : g_hitSeats) {
-        const std::uintptr_t mine = seat.site.load(std::memory_order_relaxed);
-        if (mine == site) {
-            return &seat;
-        }
-        if (mine == 0) {
-            seat.site.store(site, std::memory_order_relaxed);
-            return &seat;
-        }
+        std::uint32_t mine = seat.slot.load(std::memory_order_acquire);
+        if (mine == slot) return &seat;
+        if (mine == 0 && (seat.slot.compare_exchange_strong(mine, slot, std::memory_order_acq_rel) || mine == slot)) return &seat;
     }
     return nullptr;
 }
 
 HitSeat& mainSeat()
 {
-    const std::uintptr_t a = g_hitSeats[0].site.load(std::memory_order_relaxed);
-    const std::uintptr_t b = g_hitSeats[1].site.load(std::memory_order_relaxed);
+    const std::uint32_t a = g_hitSeats[0].slot.load(std::memory_order_acquire);
+    const std::uint32_t b = g_hitSeats[1].slot.load(std::memory_order_acquire);
     return (b != 0 && (a == 0 || b < a)) ? g_hitSeats[1] : g_hitSeats[0];
 }
 
@@ -308,11 +340,12 @@ HitSeat& liquidSeat()
 
 void publishHit(void* returnAddress, void* dst, const unsigned char* p)
 {
-    HitSeat* const seat = seatForSite(reinterpret_cast<std::uintptr_t>(returnAddress));
+    const std::uint32_t slot = getterSlotOf(returnAddress);
+    HitSeat* const seat = slot != 0 ? seatForSlot(slot) : nullptr;
     if (seat == nullptr) {
         return;
     }
-    seat->dst.store(dst, std::memory_order_relaxed);
+    seat->dst.store(dst, std::memory_order_release);
     publishHitTo(*seat, p);
 }
 
@@ -406,7 +439,7 @@ void* __fastcall detourHitMoveAssign(void* dst, void* src)
         return out;
     }
     for (HitSeat& seat : g_hitSeats) {
-        if (seat.site.load(std::memory_order_relaxed) != 0 && seat.dst.load(std::memory_order_relaxed) == dst) {
+        if (seat.slot.load(std::memory_order_acquire) != 0 && seat.dst.load(std::memory_order_acquire) == dst) {
             publishHitTo(seat, static_cast<unsigned char*>(dst));
             break;
         }
@@ -429,8 +462,7 @@ void __fastcall detourSetGameMode(void* self, int mode, int extra)
         }
         return;
     }
-    GameModeState::instance().onSetGameMode(mode, GetTickCount64());
-    PlayerContext::instance().onEntityContext(self);
+    if (PlayerContext::instance().onEntityContext(self)) GameModeState::instance().onSetGameMode(mode, GetTickCount64());
 
     if (g_setGameMode != nullptr) {
         g_setGameMode(self, mode, extra);
@@ -530,8 +562,8 @@ bool repickHitResult()
 
 bool readLiquidHitResult(unsigned char out[kHitResultBytes])
 {
-    if (out == nullptr || g_hitSeats[0].site.load(std::memory_order_relaxed) == 0
-        || g_hitSeats[1].site.load(std::memory_order_relaxed) == 0) {
+    if (out == nullptr || g_hitSeats[0].slot.load(std::memory_order_acquire) == 0
+        || g_hitSeats[1].slot.load(std::memory_order_acquire) == 0) {
         return false;
     }
     return readSeat(liquidSeat(), out);
@@ -568,14 +600,21 @@ bool callSendComplexTx(void* player, void** transaction)
     return true;
 }
 
-int callUseItem(void* gameMode, void* itemStack, int extra)
+void* callUseItem(void* gameMode, void* result, void* itemStack, int extra)
 {
-    return g_useItem != nullptr ? g_useItem(gameMode, itemStack, extra) : 0;
+    return g_useItem != nullptr ? g_useItem(gameMode, result, itemStack, extra) : result;
 }
 
 int callUseItemTransaction(void* gameMode, void* itemStack, int extra)
 {
-    return g_useItemTransaction != nullptr ? g_useItemTransaction(gameMode, itemStack, extra) : 0;
+    if (g_useItemTransaction == nullptr) return 0;
+    alignas(8) std::uint8_t scratch[16] = {};
+    void* const result = t_transactionResult != nullptr ? t_transactionResult : scratch;
+    t_transactionResult = nullptr;
+    g_useItemTransaction(gameMode, result, itemStack, extra);
+    int code = 0;
+    std::memcpy(&code, result, sizeof(code));
+    return code;
 }
 namespace {
 
@@ -628,11 +667,12 @@ bool redirectBuildRaw(BuildBlockFn fn, void* gameMode, std::int32_t* pos, unsign
             for (int a = 0; a < 3; ++a) point[a] = static_cast<float>(pos[a]) + click[a];
             std::memcpy(fields, &type, 4); std::memcpy(fields + 4, &side, 4);
             std::memcpy(fields + 8, pos, 12); std::memcpy(fields + 20, point, 12);
-            if (kept) std::memcpy(kept, point, sizeof(point));
+            std::memcpy(kept, point, sizeof(point));
             out = fn(gameMode, pos, face, extra, simTick);
         } __finally {
             std::memcpy(fields, saved, sizeof(saved));
-            if (kept) { std::memcpy(kept, keptSaved, sizeof(keptSaved)); *keptFlag = keptFlagSaved; }
+            std::memcpy(kept, keptSaved, sizeof(keptSaved));
+            *keptFlag = keptFlagSaved;
             t_modBuild = previous;
         }
         return true;
@@ -705,14 +745,14 @@ void noteDryWrite(void* subChunk, unsigned layer, unsigned index, const void* bl
     }
 }
 
-DryRun::DryRun(bool apply) : m_apply(apply)
+DryRun::DryRun(bool apply, bool quiet) : m_apply(apply)
 {
     unsigned long expected = 0;
     if (!g_dryThread.compare_exchange_strong(expected, GetCurrentThreadId())) return;
     const auto& scanner = Scanner::instance();
     if (!HookManager::instance().beginDryRun(scanner.address(Target::SubChunkSetBlock), scanner.address(Target::PacketSend))) {
         g_dryThread.store(0);
-        notice::failOnce("DryRun.unavailable", L"Trial placement requires active write and send hooks", "Trial placement is unavailable");
+        if (!quiet) notice::failOnce("DryRun.unavailable", L"Trial placement requires active write and send hooks", "Trial placement is unavailable");
         return;
     }
     g_dry = this; m_ok = true;

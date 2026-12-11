@@ -119,6 +119,7 @@ json serializeItem(const MenuItem& item, const std::string& path, const Translat
     case MenuItemKind::Text:
         row["k"] = "txt";
         row["v"] = utf8(item.getText ? item.getText() : item.valueText());
+        row["color"] = label.ends_with("color") || label.ends_with("Color");
         break;
     case MenuItemKind::Action:
     default:
@@ -221,7 +222,7 @@ const char* categoryOf(std::wstring_view name)
         {L"LocatorBar", "HUD"}, {L"Waypoints", "HUD"}, {L"AppleSkin", "HUD"}, {L"DeathLogger", "HUD"},
         {L"Fullbright", "Render"}, {L"NoRender", "Render"}, {L"OverworldSky", "Render"},
         {L"LightOverlay", "Render"}, {L"RedstoneSignal", "Render"}, {L"LiquidView", "Render"}, {L"BlockHighlight", "Render"}, {L"ShowInvisible", "Render"}, {L"NameTags", "Render"}, {L"AntiEffect", "Render"},
-        {L"NoIdleScreen", "Render"}, {L"BlockSelection", "Render"}, {L"BlockEntityOptimizer", "Render"},
+        {L"NoIdleScreen", "Render"}, {L"BlockOverlay", "Render"}, {L"BlockEntityOptimizer", "Render"}, {L"ForceUnicodeFont", "Render"},
     };
     for (const Row& row : kRows) {
         if (name == row.module) return row.category;

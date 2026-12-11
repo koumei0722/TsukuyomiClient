@@ -34,7 +34,7 @@ constexpr std::uint32_t kRecipeSecondary = cui::buttonId("button.recipe_secondar
 
 enum BoolKind { kBView, kBPrev, kBNext, kBBack, kBSlot, kBPlus, kBGrid, kBOn, kBCol, kBRow };
 enum TextKind { kTTitle, kTPage, kTType };
-enum ButtonKind { kBtnBack, kBtnClose, kBtnPrev, kBtnNext, kBtnNoop, kBtnPlus, kBtnPlusMax, kBtnMarks };
+enum ButtonKind { kBtnBack, kBtnClose, kBtnPrev, kBtnNext, kBtnNoop, kBtnPlus, kBtnPlusMax };
 
 using PlaceFn = void(__fastcall*)(void* ctrl, const std::string* coll, int index, bool max);
 
@@ -279,7 +279,7 @@ const void* JEI::hoveredStack()
     std::string coll;
     int index = -1;
     void* const ctrl = cui::screenController();
-    const bool over = cui::hovered(coll, index) || (cui::slotPitchPixels() <= 0 && cui::lastHovered(coll, index));
+    const bool over = cui::hovered(coll, index);
     if (ctrl == nullptr || !over || index < 0) {
         return nullptr;
     }
@@ -650,7 +650,7 @@ void JEI::placeRecipe(int slot, bool max)
 std::string JEI::displayName(const void* stack) const
 {
     std::string name;
-    if (m_hoverName == nullptr || stack == nullptr) {
+    if (m_hoverName == nullptr || stack == nullptr || cui::itemKey(stack) == 0) {
         return name;
     }
     alignas(8) std::byte str[32]{};
@@ -700,11 +700,8 @@ void JEI::onScreenCreated(void* ctrl)
     count(cui::onButtonPressed(ctrl, jei::kButtonNext, &JEI::viewButton, arg(kBtnNext, 0)));
     count(cui::onButtonPressed(ctrl, jei::kButtonNoop, &JEI::viewButton, arg(kBtnNoop, 0)));
     if (ok != tried) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
-            notice::failOnce("JEI.bindings", std::format(L"JEI: only {} of {} screen bindings were added; the recipe view may not show", ok, tried),
-                             "JEI: the recipe view could not be set up");
-        }
+        notice::failOnce("JEI.bindings", std::format(L"JEI: only {} of {} screen bindings were added; the recipe view may not show", ok, tried),
+            "JEI: the recipe view could not be set up");
     }
 }
 

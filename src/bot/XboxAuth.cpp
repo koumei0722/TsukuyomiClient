@@ -263,13 +263,29 @@ Result<PlayFabLogin> playFabLogin(IHttp& http, const XstsToken& token)
     } catch (const Json::exception&) { }
     return {std::nullopt, malformed(response, "PlayFab LoginWithXbox")};
 }
-Result<std::string> mcSessionStart(IHttp& http, const std::string& ticket, const std::string& deviceId)
+namespace {
+Json sessionLocale(const std::string& locale)
 {
+    const auto split = locale.find('_');
+    if (split == 0 || split == std::string::npos || split + 1 == locale.size()
+        || locale.find('_', split + 1) != std::string::npos) return {};
+    auto code = locale;
+    code[split] = '-';
+    return {{"language", locale.substr(0, split)}, {"languageCode", std::move(code)}, {"regionCode", locale.substr(split + 1)}};
+}
+}
+
+Result<std::string> mcSessionStart(IHttp& http, const std::string& ticket, const std::string& deviceId, const std::string& language)
+{
+    auto user = sessionLocale(language);
+    if (user.empty()) return {std::nullopt, "Invalid game_language for session/start"};
+    user["token"] = ticket;
+    user["tokenType"] = "PlayFab";
     const auto response = sendService(http, "/api/v1.0/session/start", {
         {"device", {{"applicationType", "MinecraftPE"}, {"capabilities", Json::array()}, {"gameVersion", kGameVersion},
             {"id", deviceId}, {"memory", "17179869184"}, {"platform", "Windows10"}, {"playFabTitleId", kPlayFabTitle},
             {"storePlatform", "uwp.store"}, {"type", "Windows10"}}},
-        {"user", {{"language", "en"}, {"languageCode", "en-US"}, {"regionCode", "US"}, {"token", ticket}, {"tokenType", "PlayFab"}}}});
+        {"user", std::move(user)}});
     auto parsed = parseResponse(response, "session/start");
     if (!parsed.value) return {std::nullopt, parsed.error};
     try {
@@ -364,11 +380,15 @@ struct Chain {
         if (login.value && cache) { cache->playFab = *login.value; cache->playFabUntilUnix = nowUnix() + kPlayFabCacheSec; }
         return login;
     }
-    Result<std::string> mcToken(const std::string& ticket)
+    Result<std::string> mcToken(const std::string& ticket, const std::string& language)
     {
-        if (cache && !cache->mcToken.empty() && fresh(cache->mcUntilUnix)) return {cache->mcToken, {}};
-        auto token = mcSessionStart(http, ticket, account.mcDeviceId);
-        if (token.value && cache) { cache->mcToken = *token.value; cache->mcUntilUnix = nowUnix() + kMcTokenCacheSec; }
+        if (cache && cache->mcLanguage == language && !cache->mcToken.empty() && fresh(cache->mcUntilUnix)) return {cache->mcToken, {}};
+        auto token = mcSessionStart(http, ticket, account.mcDeviceId, language);
+        if (token.value && cache) {
+            cache->mcToken = *token.value;
+            cache->mcLanguage = language;
+            cache->mcUntilUnix = nowUnix() + kMcTokenCacheSec;
+        }
         return token;
     }
 };
@@ -384,7 +404,7 @@ Result<std::string> xboxLiveAuthorizationOnce(IHttp& http, StoredAccount& accoun
     if (!xbl.value) return {std::nullopt, xbl.error};
     return {"XBL3.0 x=" + xbl.value->userHash + ";" + xbl.value->token, {}};
 }
-Result<LoginMaterial> prepareLoginOnce(IHttp& http, StoredAccount& account, std::span<const std::uint8_t> foreignSpki, bool xboxLive, AuthCache* cache)
+Result<LoginMaterial> prepareLoginOnce(IHttp& http, StoredAccount& account, const std::string& language, std::span<const std::uint8_t> foreignSpki, bool xboxLive, AuthCache* cache)
 {
     Chain chain{http, account, cache, std::nullopt};
     auto msa = chain.msa();
@@ -397,7 +417,7 @@ Result<LoginMaterial> prepareLoginOnce(IHttp& http, StoredAccount& account, std:
     if (!pf.value) return {std::nullopt, pf.error};
     auto playfab = chain.playFab(*pf.value);
     if (!playfab.value) return {std::nullopt, playfab.error};
-    auto mc = chain.mcToken(playfab.value->sessionTicket);
+    auto mc = chain.mcToken(playfab.value->sessionTicket, language);
     if (!mc.value) return {std::nullopt, mc.error};
     LoginMaterial material{std::move(*loginKey), {}, account.xuid, account.name, playfab.value->playFabId, {}};
     if (foreignSpki.empty()) {
@@ -427,13 +447,13 @@ Result<std::string> xboxLiveAuthorization(IHttp& http, StoredAccount& account, A
     }
     return result;
 }
-Result<LoginMaterial> prepareLogin(IHttp& http, StoredAccount& account, std::span<const std::uint8_t> foreignSpki, bool xboxLive, AuthCache* cache)
+Result<LoginMaterial> prepareLogin(IHttp& http, StoredAccount& account, const std::string& language, std::span<const std::uint8_t> foreignSpki, bool xboxLive, AuthCache* cache)
 {
     const bool reused = cache && !cache->empty();
-    auto result = prepareLoginOnce(http, account, foreignSpki, xboxLive, cache);
+    auto result = prepareLoginOnce(http, account, language, foreignSpki, xboxLive, cache);
     if (!result.value && reused && !rateLimited(result.error)) {
         *cache = {};
-        result = prepareLoginOnce(http, account, foreignSpki, xboxLive, cache);
+        result = prepareLoginOnce(http, account, language, foreignSpki, xboxLive, cache);
     }
     return result;
 }

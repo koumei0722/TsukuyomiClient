@@ -49,9 +49,12 @@ struct HostSync {
     bool on = false;
     bool onlyWhileFlying = true;
     int retryTicks = 0;
+    bool local = false;
+    int settleTicks = 0;
 };
 HostSync g_hostSync;
 constexpr int kHostRetryTicks = 40;
+constexpr int kHostSettleTicks = 60;
 
 bool hostHandlesTk()
 {
@@ -78,7 +81,12 @@ void syncWithHost(CreativeNoClip& module)
         g_hostSync = {};
         g_hostSync.world = world;
     }
-    if (!hostHandlesTk()) return;
+    if (GameData::instance().integratedServer()) g_hostSync.local = true;
+    if (g_hostSync.settleTicks < kHostSettleTicks) {
+        ++g_hostSync.settleTicks;
+        return;
+    }
+    if (g_hostSync.local || !hostHandlesTk()) return;
     const bool on = module.enabled();
     const bool onlyWhileFlying = module.onlyWhileFlying();
     if (!g_hostSync.known && !on) {

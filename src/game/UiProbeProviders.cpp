@@ -1,5 +1,6 @@
 #include <bit>
 #include "game/ModText.h"
+#include "game/GameString.h"
 #include "game/UiProbeInternal.h"
 
 namespace tsukuyomi::uiprobe {
@@ -149,8 +150,8 @@ alignas(16) unsigned char g_guiScaleCustomElement[kOptionStride]{};
 std::atomic<std::uintptr_t> g_guiScaleLabelObject{0};
 
 struct OptionSpan {
-    std::uintptr_t count;
     const void* first;
+    std::uintptr_t count;
 };
 
 const OwnOptionSet* ownOptionSetFor(int index);
@@ -185,12 +186,18 @@ void* __fastcall ownOptionLabelText(void* self, void* out)
     if (out == nullptr) {
         return out;
     }
-    std::memset(out, 0, 0x20);
+    if (!memory::isWritable(out, 0x20)) return out;
+    writeSsoString(static_cast<char*>(out), "", 0);
     const bool custom = self != nullptr && reinterpret_cast<std::uintptr_t>(self) == g_guiScaleLabelObject.load();
     const wchar_t* const wide = custom ? nullptr : ownOptionLabelTextFor(self);
     const std::string text = custom ? modtext::text("tsukuyomi.page.settings.custom", "Custom") :
                              wide != nullptr ? toUtf8(wide) : std::string{};
-    writeSsoString(static_cast<char*>(out), text.c_str(), utf8PrefixSize(text, kSsoCapacity));
+    if (text.size() <= kSsoCapacity) {
+        writeSsoString(static_cast<char*>(out), text.c_str(), text.size());
+    } else if (!gamestring::assign(out, text)) {
+        notice::failOnce("UiProbe.optionLabelText", L"UiProbe: could not allocate a settings option label",
+                         modtext::Text{"tsukuyomi.notice.UiProbe.optionLabelText", "Could not display a settings option label."});
+    }
     return out;
 }
 
@@ -685,7 +692,7 @@ bool buildOwnOptionSetByGame(OwnOptionSet& set, const MenuItem& item)
         set.labelObject[n] = label;
         if (label == 0 || !memory::isWritable(reinterpret_cast<void*>(label), 0x48)
             || !prepareOwnOptionLabelVtable(reinterpret_cast<const void*>(label))) {
-            notice::failOnce("UiProbe.optionLabel", L"UiProbe: option label vtable replacement failed; option row omitted", "An option row was omitted: its label could not be built");
+            notice::failOnce("UiProbe.optionLabel", L"UiProbe: option label vtable replacement failed; option row omitted", modtext::Text{"tsukuyomi.notice.UiProbe.optionLabel", "An option row was omitted: its label could not be built"});
             return false;
         }
         {
@@ -703,28 +710,16 @@ bool buildOwnOptionSet(int index, const MenuItem& item)
     }
     const size_t slot = g_ownOptionSetCount.load();
     if (slot >= kMaxOptionSets) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
-            {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) notice::failOnce("UiProbe.NotEnoughOptionContainersLimitItemAndLater", std::format(L"UiProbe: not enough option containers (limit {}) - item {} \"{}\" and later choices are not shown",
-                       kMaxOptionSets, index, item.labelText()), "Settings rows are incomplete: not enough option containers");
-            }
-        }
+        notice::failOnce("UiProbe.NotEnoughOptionContainersLimitItemAndLater", std::format(L"UiProbe: not enough option containers (limit {}) - item {} \"{}\" and later choices are not shown",
+                         kMaxOptionSets, index, item.labelText()), "Settings rows are incomplete: not enough option containers");
         return false;
     }
     OwnOptionSet& set = g_ownOptionSets[slot];
     set.item = index;
     set.count = (std::min)(item.choices.size(), kMaxChoices);
     if (item.choices.size() > kMaxChoices) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
-            {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) notice::failOnce("UiProbe.HasOptionsButOnlyFitRaiseKmaxchoices", std::format(L"UiProbe: \"{}\" has {} options but only {} fit (raise kMaxChoices)",
-                       item.labelText(), item.choices.size(), kMaxChoices), "Settings rows are incomplete: an option has too many choices");
-            }
-        }
+        notice::failOnce("UiProbe.HasOptionsButOnlyFitRaiseKmaxchoices", std::format(L"UiProbe: \"{}\" has {} options but only {} fit (raise kMaxChoices)",
+                         item.labelText(), item.choices.size(), kMaxChoices), "Settings rows are incomplete: an option has too many choices");
     }
 
     if (buildOwnOptionSetByGame(set, item)) {
@@ -739,11 +734,7 @@ bool appendCustomGuiScaleOption(std::uintptr_t& count, const void*& first)
 {
     if (count == 0 || first == nullptr) return false;
     if (count > kMaxChoices) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("UiProbe.VanillaChoicesExceedTheCopyCapacity", std::format(L"CustomGuiScale: {} vanilla choices exceed the copy capacity {}", count, kMaxChoices), "Settings rows are incomplete: too many vanilla choices to copy");
-        }
+        notice::failOnce("UiProbe.VanillaChoicesExceedTheCopyCapacity", std::format(L"CustomGuiScale: {} vanilla choices exceed the copy capacity {}", count, kMaxChoices), "Settings rows are incomplete: too many vanilla choices to copy");
         return false;
     }
     if (!memory::isReadable(first, count * kOptionStride)) return false;

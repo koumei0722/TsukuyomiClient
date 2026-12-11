@@ -11,7 +11,7 @@ std::string readConnectionUrl(const void* client)
 {
     if (!memory::plausiblePointer(client)) return {};
     std::uintptr_t words[4]{};
-    if (!memory::copyGuarded(static_cast<const std::byte*>(client) + 0x720, words, sizeof(words))) return {};
+    if (!memory::copyGuarded(static_cast<const std::byte*>(client) + 0x748, words, sizeof(words))) return {};
     const auto size = words[2], capacity = words[3];
     if (size < 10 || size > 512 || size > capacity || capacity < 15) return {};
     std::string url(size, '\0');
@@ -29,14 +29,16 @@ void* connectionHandler(void* session, const void* transfer, const void* startGa
     if (!memory::isReadable(field, sizeof(handler)) || !memory::copyGuarded(field, &handler, sizeof(handler))
         || !memory::plausiblePointer(handler) || !memory::isReadable(handler, sizeof(void*))) return nullptr;
     const std::byte* table = nullptr;
-    constexpr std::size_t kTransferSlot = 138, kStartGameSlot = 243;
-    if (!memory::copyGuarded(handler, &table, sizeof(table)) || !memory::inGameModule(table)
-        || !memory::isReadable(table, (kStartGameSlot + 1) * sizeof(void*))) return nullptr;
-    const void* transferSlot = nullptr;
-    const void* startGameSlot = nullptr;
-    if (!memory::copyGuarded(table + kTransferSlot * sizeof(void*), &transferSlot, sizeof(transferSlot))
-        || !memory::copyGuarded(table + kStartGameSlot * sizeof(void*), &startGameSlot, sizeof(startGameSlot))
-        || transferSlot != transfer || startGameSlot != startGame) return nullptr;
+    if (!memory::copyGuarded(handler, &table, sizeof(table)) || !memory::inGameModule(table)) return nullptr;
+    constexpr std::size_t kMaxSlots = 512;
+    bool sawTransfer = false, sawStartGame = false;
+    for (std::size_t slot = 0; slot < kMaxSlots && !(sawTransfer && sawStartGame); ++slot) {
+        const void* entry = nullptr;
+        if (!memory::copyGuarded(table + slot * sizeof(void*), &entry, sizeof(entry))) break;
+        sawTransfer = sawTransfer || entry == transfer;
+        sawStartGame = sawStartGame || entry == startGame;
+    }
+    if (!sawTransfer || !sawStartGame) return nullptr;
     return handler;
 }
 

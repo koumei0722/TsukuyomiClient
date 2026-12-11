@@ -101,6 +101,7 @@ private:
     std::mutex m_eventMutex;
     std::vector<std::string> m_events;
     std::vector<clickgui::Event> m_viewEvents;
+    std::string m_requestedPage;
     std::string m_page;
     bool m_pageBack = false;
     tsukuyomi::Json m_pageState;

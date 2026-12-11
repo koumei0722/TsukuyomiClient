@@ -161,7 +161,7 @@ void Waypoints::syncWorld()
     if (m_inWorld && identity.entry == m_worldEntry && !m_worldKey.empty()) integrated = m_integrated;
     const bool sameEntry = m_inWorld && identity.entry == m_worldEntry;
     if (!sameEntry) { m_identityResolveAt = now + 2000; m_worldIndex.reset(); }
-    if (integrated && !identity.received) m_worldIndex.update(now, identity.entry);
+    if (integrated && (!identity.received || identity.levelId.empty())) m_worldIndex.update(now, identity.entry);
     auto key = sameEntry && !m_worldKey.empty() ? m_worldKey
         : worldidentity::worldKey(identity.received, integrated, identity.levelId, identity.name,
             toUtf8(m_worldIndex.folderName()), integrated ? std::string{} : rejoin::readConnectionUrl(hooks::gameClientInstance()));
@@ -351,19 +351,6 @@ void Waypoints::pageAction(int op)
         } while (false); return; }
     } else if (op >= 100 && op < 116) {
         std::size_t count = 0; const auto* colors = waypoints::palette(count); m_draft.rgb = colors[op - 100].rgb;
-    } else if (op >= 1000) {
-        const bool remove = op >= 2000;
-        const auto n = static_cast<std::size_t>(op - (remove ? 2000 : 1000));
-        const auto rows = dimensionRowsLocked();
-        if (remove && static_cast<std::size_t>(op - 1000) < rows.size()) {
-            notice::failOnce("Waypoints.ambiguous", L"Waypoints: the selected action is ambiguous.", "Waypoint unchanged: ambiguous menu action.");
-            return;
-        }
-        if (n < rows.size()) {
-            if (remove) m_list.erase(m_list.begin() + static_cast<std::ptrdiff_t>(rows[n]));
-            else m_list[rows[n]].visible = !m_list[rows[n]].visible;
-            changedLocked();
-        }
     }
     publishTagsLocked();
 }

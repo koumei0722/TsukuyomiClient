@@ -34,8 +34,8 @@ void writeBool(int slot, bool value)
 std::atomic<int> g_bindLogs{0};
 constexpr int kMaxBindLogs = 4;
 
-constexpr std::ptrdiff_t kOffhandOffset = 0xDB8;
-constexpr std::ptrdiff_t kMainhandOffset = 0xE50;
+constexpr std::ptrdiff_t kOffhandOffset = 0xDD0;
+constexpr std::ptrdiff_t kMainhandOffset = 0xE68;
 constexpr std::ptrdiff_t kStackItemOffset = 0x08;
 constexpr std::ptrdiff_t kStackCountOffset = 0x22;
 
@@ -102,14 +102,9 @@ OffhandSlot& OffhandSlot::instance()
 void OffhandSlot::onScansReady()
 {
     if (!cui::bindingsAvailable() || cui::persistentBool(0) == nullptr) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("OffhandSlot.notice122", std::format(L"OffhandSlot: NOT usable (bindings {} / value storage {})",
-                   cui::bindingsAvailable() ? L"ready" : L"missing",
-                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "OffhandSlot: unavailable because UI bindings or value storage are missing.");
-            }
-        } while (false);
+        notice::failOnce("OffhandSlot.notice122", std::format(L"OffhandSlot: NOT usable (bindings {} / value storage {})",
+            cui::bindingsAvailable() ? L"ready" : L"missing",
+            cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "OffhandSlot: unavailable because UI bindings or value storage are missing.");
         return;
     }
     if (isWriteBlocked()) {
@@ -199,12 +194,7 @@ void OffhandSlot::onUpdate()
         && !g_neverAskedWarned.load(std::memory_order_relaxed) && wanted() && offhandHasItem()
         && GetTickCount64() - g_hudCreatedAt.load(std::memory_order_relaxed) > 10000) {
         g_neverAskedWarned.store(true, std::memory_order_relaxed);
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("OffhandSlot.failure219", L"OffhandSlot: the HUD never asked for offhand_items in 10 s; the offhand slot stays empty", "OffhandSlot: the HUD never asked for offhand_items in 10 s; the offhand slot stays empty");
-            }
-        } while (false);
+        notice::failOnce("OffhandSlot.failure219", L"OffhandSlot: the HUD never asked for offhand_items in 10 s; the offhand slot stays empty", "OffhandSlot: the HUD never asked for offhand_items in 10 s; the offhand slot stays empty");
     }
 }
 
@@ -237,20 +227,10 @@ void OffhandSlot::onHudCreated(void* ctrl)
     const bool bound = cui::bindPersistentBool(ctrl, invhud::kBindOffhand, kSlotOffhand);
     if (g_bindLogs.fetch_add(1, std::memory_order_relaxed) < kMaxBindLogs) {
         if (!bound) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("OffhandSlot.failure256", L"OffhandSlot: could not bind the slot to the HUD controller", "OffhandSlot: could not bind the slot to the HUD controller");
-                }
-            } while (false);
+            notice::failOnce("OffhandSlot.failure256", L"OffhandSlot: could not bind the slot to the HUD controller", "OffhandSlot: could not bind the slot to the HUD controller");
         }
         if (mc == nullptr) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("OffhandSlot.failure259", L"OffhandSlot: the HUD container manager is unknown; the offhand slot stays empty", "OffhandSlot: the HUD container manager is unknown; the offhand slot stays empty");
-                }
-            } while (false);
+            notice::failOnce("OffhandSlot.failure259", L"OffhandSlot: the HUD container manager is unknown; the offhand slot stays empty", "OffhandSlot: the HUD container manager is unknown; the offhand slot stays empty");
         }
     }
 }

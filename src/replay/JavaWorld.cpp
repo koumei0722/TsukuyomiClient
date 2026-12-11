@@ -73,7 +73,7 @@ int JavaWorld::idForUnique(std::int64_t unique) const {
 }
 java::ItemStack JavaWorld::item(const bedrock::ItemInstance& source) const {
     java::ItemStack out; if (source.empty()) return out;
-    const auto itemName = jeworld::bedrockItemName(source.networkId);
+    const auto itemName = world_.itemName(source.networkId);
     const int id = jeworld::javaItem(itemName, source.metadata);
     if (id <= 0) {
         if (issues_) issues_->record("unknown item", itemName.empty() ? std::to_string(source.networkId) : std::string(itemName));

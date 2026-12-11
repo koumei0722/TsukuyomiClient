@@ -91,13 +91,20 @@ std::vector<LayoutKey> layoutOf(const std::vector<Placement>& placements);
 
 struct CellSet {
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+    enum class CellKind : std::uint8_t { Solid, Air, Void, Invalid };
     struct Source {
         Placement placed;
         Box box, baseBox;
         std::size_t offset = 0, copyCount = 1;
         int owner = -1;
         std::vector<std::size_t> earlier;
-        std::vector<std::uint8_t> air;
+        std::vector<CellKind> kinds;
+        CellKind kindOf(std::int32_t entry) const
+        {
+            if (entry < 0) return CellKind::Air;
+            const auto index = static_cast<std::size_t>(entry);
+            return index < kinds.size() ? kinds[index] : CellKind::Invalid;
+        }
     };
     std::vector<Source> sources;
     std::unordered_map<CellPos, std::vector<std::uint32_t>, CellPosHash> sourcesByChunk;
@@ -142,7 +149,8 @@ struct CellSet {
                            const std::atomic<bool>* cancel);
 private:
     static Box chunkIntersection(const Box& b, std::int32_t cx, std::int32_t cy, std::int32_t cz);
-    static std::size_t localAt(const Source& source, std::int32_t x, std::int32_t y, std::int32_t z);
+    static std::size_t localAt(const Source& source, std::int32_t x, std::int32_t y, std::int32_t z,
+                               bool includeInvalid = false);
 };
 
 Box unionBox(const std::vector<Box>& boxes);

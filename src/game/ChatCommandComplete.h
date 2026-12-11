@@ -13,7 +13,7 @@ struct CompletionEnum {
     std::vector<std::string> values;
 };
 
-enum class ParamType { Enum, Json, Int, Float, String, Player, SoftEnum, Position, BlockPosition };
+enum class ParamType { Enum, Json, Int, Float, String, Player, SoftEnum, Position, BlockPosition, BlockStates };
 
 struct CompletionParam {
     std::string name;

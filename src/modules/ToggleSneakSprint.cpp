@@ -56,6 +56,9 @@ MenuItem ToggleSneakSprint::buildMenu()
     children.push_back(menu::toggle(
         L"Toggle sprint", [this] { return m_sprint.load(std::memory_order_relaxed); },
         [this] { m_sprint.store(!m_sprint.load(std::memory_order_relaxed), std::memory_order_relaxed); }));
+    children.push_back(menu::toggle(
+        L"Always sprint", [this] { return m_alwaysSprint.load(std::memory_order_relaxed); },
+        [this] { m_alwaysSprint.store(!m_alwaysSprint.load(std::memory_order_relaxed), std::memory_order_relaxed); }));
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
     item.isOn = [this] { return enabled(); };
@@ -67,6 +70,7 @@ void ToggleSneakSprint::loadConfig(const tsukuyomi::Json& section)
     Module::loadConfig(section);
     m_sneak.store(Config::getBool(section, "toggleSneak", true), std::memory_order_relaxed);
     m_sprint.store(Config::getBool(section, "toggleSprint", true), std::memory_order_relaxed);
+    m_alwaysSprint.store(Config::getBool(section, "alwaysSprint", false), std::memory_order_relaxed);
 }
 
 void ToggleSneakSprint::saveConfig(tsukuyomi::Json& section) const
@@ -74,6 +78,7 @@ void ToggleSneakSprint::saveConfig(tsukuyomi::Json& section) const
     Module::saveConfig(section);
     section["toggleSneak"] = m_sneak.load(std::memory_order_relaxed);
     section["toggleSprint"] = m_sprint.load(std::memory_order_relaxed);
+    section["alwaysSprint"] = m_alwaysSprint.load(std::memory_order_relaxed);
 }
 
 void ToggleSneakSprint::setKeyCallReturn(const void* returnAddress)
@@ -98,16 +103,17 @@ void ToggleSneakSprint::onInputGatherBefore(void* out, const void* returnAddress
     const bool on = enabled();
     const bool sneak = on && m_sneak.load(std::memory_order_relaxed);
     const bool sprint = on && m_sprint.load(std::memory_order_relaxed);
+    const bool alwaysSprint = on && m_alwaysSprint.load(std::memory_order_relaxed);
     const std::uint64_t sent = lookplace::inputsSent();
     const bool force = input::sneakHoldWanted(sent);
     input::noteSneakForced(force, sent);
     const bool forcedBefore = m_forced;
     m_forced = force;
-    if (!sneak && !sprint && !force && !forcedBefore && !m_state.sneakLatched() && !m_state.sprintLatched()) {
+    if (!sneak && !sprint && !alwaysSprint && !force && !forcedBefore && !m_state.sneakLatched() && !m_state.sprintLatched()) {
         m_state.passThrough(raw);
         return;
     }
-    const std::uint32_t bits = m_state.apply(raw, sneak, sprint, force);
+    const std::uint32_t bits = m_state.apply(raw, sneak, sprint, force, alwaysSprint);
     if (bits != raw) {
         writeBits(out, bits);
     }

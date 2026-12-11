@@ -3,8 +3,15 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace tsukuyomi::memory {
+
+inline std::mutex& codeWriteMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
 
 constexpr bool plausiblePointer(std::uintptr_t value)
 {
@@ -16,6 +23,19 @@ constexpr bool plausiblePointer(std::uintptr_t value)
 inline bool plausiblePointer(const void* value)
 {
     return plausiblePointer(reinterpret_cast<std::uintptr_t>(value));
+}
+
+constexpr bool plausibleDataPointer(std::uintptr_t value, std::uintptr_t alignment)
+{
+    constexpr std::uintptr_t kLowest = 0x10000;
+    constexpr std::uintptr_t kUserLimit = 0x0000800000000000ULL;
+    return value >= kLowest && value < kUserLimit && (value & (alignment - 1)) == 0;
+}
+
+template <class T>
+inline bool plausibleDataPointer(const T* value)
+{
+    return plausibleDataPointer(reinterpret_cast<std::uintptr_t>(value), alignof(T));
 }
 
 bool copyGuarded(const void* src, void* out, std::size_t size);

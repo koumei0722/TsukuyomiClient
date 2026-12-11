@@ -1,8 +1,9 @@
-#include "modules/BlockSelection.h"
+#include "modules/BlockOverlay.h"
 
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
+#include "core/Client.h"
 #include "core/Strings.h"
 #include "game/BlockHighlightLogic.h"
 #include "game/GameScreen.h"
@@ -15,6 +16,7 @@
 #include "modules/AirPlace.h"
 #include "modules/FullBlockHitbox.h"
 #include "render/BoxRenderer.h"
+#include "render/OutlineStroke.h"
 #include "render/MeshKit.h"
 #include "render/TessellatorLayout.h"
 
@@ -71,7 +73,7 @@ std::atomic<bool> g_beLogged{false};
 bool g_swapping = false;
 const float* g_outlineRgba = nullptr;
 const float* g_overlayRgba = nullptr;
-int g_draw = BlockSelection::kGame;
+int g_draw = BlockOverlay::kGame;
 std::uint8_t g_entryFlag = 0;
 
 std::atomic<bool> g_broken{false};
@@ -137,7 +139,7 @@ bool findSlots(void* lrp)
         }
         g_beSlotsFound = true;
     } else if (!g_beLogged.exchange(true)) {
-        log().warn(L"BlockSelection: the block entity selection materials were not found in LevelRendererPlayer ({} / {})",
+        log().warn(L"BlockOverlay: the block entity selection materials were not found in LevelRendererPlayer ({} / {})",
                    beFound[0], beFound[1]);
     }
     for (const bool one : found) {
@@ -166,7 +168,7 @@ const meshkit::Material* ensureMaterial(std::size_t which)
     if (!g_materialTried[which]) {
         g_materialTried[which] = true;
         if (!meshkit::makeMaterial(meshkit::g_matGroup, kMaterialNames[which], g_materials[which])) {
-            log().warn(L"BlockSelection: the {} material could not be made (group {})", toUtf16(kMaterialNames[which]),
+            log().warn(L"BlockOverlay: the {} material could not be made (group {})", toUtf16(kMaterialNames[which]),
                        meshkit::g_matGroup != nullptr);
         }
     }
@@ -176,9 +178,9 @@ const meshkit::Material* ensureMaterial(std::size_t which)
 void tellBroken(const wchar_t* why)
 {
     if (!g_broken.exchange(true)) {
-        notice::failOnce("BlockSelection.broken",
-                         std::wstring(L"BlockSelection: ") + why + L"; the selection is drawn as usual",
-                         "BlockSelection is not working: the selection materials were not found");
+        notice::failOnce("BlockOverlay.broken",
+                         std::wstring(L"BlockOverlay: ") + why + L"; the selection is drawn as usual",
+                         "BlockOverlay is not working: the selection materials were not found");
     }
 }
 
@@ -275,19 +277,46 @@ std::uint64_t __fastcall overlayTessellate(void* tessellator, void* tess, const 
 
 using ThickEdgeFn = void(__fastcall*)(void* closure, const float* p0, const float* p1);
 ThickEdgeFn g_thickEdge = nullptr;
-constexpr std::ptrdiff_t kEdgeWidth = 0x18;
+using VertexFn = void(__fastcall*)(void* tess, float x, float y, float z);
+VertexFn g_vertex = nullptr;
+constexpr std::ptrdiff_t kEdgeTess = 0, kEdgeView = 0x08, kEdgeEye = 0x10, kEdgeWidth = 0x18;
 constexpr unsigned char kEdgeReadsWidth[] = {0x48, 0x8B, 0x41, static_cast<unsigned char>(kEdgeWidth), 0xF3, 0x0F, 0x10, 0x00};
-float g_thickWidth = 0.0F;
+float g_thickPixels = 0.0F;
+outlinestroke::Camera g_thickCamera;
 
 void __fastcall thickEdge(void* closure, const float* p0, const float* p1)
 {
-    float* width = nullptr;
-    if (g_thickWidth > 0.0F && closure != nullptr
-        && memory::copyGuarded(static_cast<const std::byte*>(closure) + kEdgeWidth, &width, sizeof(width))
-        && width != nullptr) {
-        *width = g_thickWidth;
+    void* tess = nullptr;
+    const float* viewAt = nullptr;
+    const float* eyeAt = nullptr;
+    float view[3]{}, eye[3]{}, a[3]{}, b[3]{};
+    const auto* const base = static_cast<const std::byte*>(closure);
+    if (!(g_thickPixels > 0.0F) || base == nullptr || !memory::copyGuarded(base + kEdgeTess, &tess, sizeof(tess))
+        || !memory::copyGuarded(base + kEdgeView, &viewAt, sizeof(viewAt))
+        || !memory::copyGuarded(base + kEdgeEye, &eyeAt, sizeof(eyeAt)) || tess == nullptr
+        || !memory::copyGuarded(viewAt, view, sizeof(view)) || !memory::copyGuarded(eyeAt, eye, sizeof(eye))
+        || !memory::copyGuarded(p0, a, sizeof(a)) || !memory::copyGuarded(p1, b, sizeof(b))) {
+        g_thickEdge(closure, p0, p1);
+        return;
     }
-    g_thickEdge(closure, p0, p1);
+    double from[3]{}, to[3]{};
+    for (int k = 0; k < 3; ++k) {
+        from[k] = static_cast<double>(a[k]) - eye[k];
+        to[k] = static_cast<double>(b[k]) - eye[k];
+    }
+    double quads[outlinestroke::kMaxQuads][4][3]{};
+    const int count = outlinestroke::build(g_thickCamera, from, to, g_thickPixels, quads);
+    const double edge[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+    const double side[3] = {edge[1] * view[2] - edge[2] * view[1], edge[2] * view[0] - edge[0] * view[2],
+                            edge[0] * view[1] - edge[1] * view[0]};
+    const bool reversed = count > 0 && !outlinestroke::sameSide(g_thickCamera, quads[0][0], quads[0][1], from, side);
+    for (int quad = 0; quad < count; ++quad) {
+        for (int i = 0; i < 4; ++i) {
+            const auto& corner = quads[quad][reversed ? 3 - i : i];
+            g_vertex(tess, static_cast<float>(eye[0] + corner[0]), static_cast<float>(eye[1] + corner[1]),
+                     static_cast<float>(eye[2] + corner[2]));
+        }
+    }
 }
 
 Patch g_thickModePatch;
@@ -311,33 +340,28 @@ void setThickBranch(bool want)
     g_thickApplied = want;
 }
 
-float thickWidthFor(float px)
+bool readThickCamera()
 {
     float eye[3]{};
     float vp[16]{};
     float screenWidth = 0.0F;
     float screenHeight = 0.0F;
-    if (!boxes::cameraSnapshot(eye, vp) || !gamescreen::pixelSize(screenWidth, screenHeight) || screenHeight < 64.0F) {
-        return 0.0F;
-    }
-    const double yScale = std::sqrt(static_cast<double>(vp[1]) * vp[1] + static_cast<double>(vp[5]) * vp[5]
-                                    + static_cast<double>(vp[9]) * vp[9]);
-    if (!std::isfinite(yScale) || yScale < 0.05 || yScale > 100.0) return 0.0F;
-    return static_cast<float>(px / (yScale * screenHeight));
+    return boxes::cameraSnapshot(eye, vp) && gamescreen::pixelSize(screenWidth, screenHeight)
+        && outlinestroke::makeCamera(vp, screenWidth, screenHeight, g_thickCamera);
 }
 
 void prepareThick(float px)
 {
-    const bool wanted = px > 1.0F && g_thickEdge != nullptr && g_thickModePatch.valid() && g_thickBranchPatch.valid();
-    g_thickWidth = wanted ? thickWidthFor(px) : 0.0F;
-    if (g_thickWidth > 0.0F || !wanted) {
+    const bool wanted = px > 1.0F && g_thickEdge != nullptr && g_vertex != nullptr && g_thickModePatch.valid() && g_thickBranchPatch.valid();
+    g_thickPixels = wanted && readThickCamera() ? px : 0.0F;
+    if (g_thickPixels > 0.0F || !wanted) {
         g_thickScaleMisses = 0;
     } else if (++g_thickScaleMisses == 600) {
-        notice::failOnce("BlockSelection.width",
-                         L"BlockSelection: the camera or the screen size could not be read; the outline is drawn at the game width",
-                         "BlockSelection: Outline width is not applied (the screen size could not be read)");
+        notice::failOnce("BlockOverlay.width",
+                         L"BlockOverlay: the camera or the screen size could not be read; the outline is drawn at the game width",
+                         "BlockOverlay: Outline width is not applied (the screen size could not be read)");
     }
-    setThickBranch(g_thickWidth > 0.0F);
+    setThickBranch(g_thickPixels > 0.0F);
 }
 
 using OutlineDrawFn = void(__fastcall*)(void* lrp, void* ctx, const void* block, void* region, const void* pos);
@@ -346,15 +370,49 @@ using OverlayDrawFn = void(__fastcall*)(void* lrp, void* ctx, void* region, cons
 OutlineDrawFn g_drawOutline = nullptr;
 OverlayDrawFn g_drawOverlay = nullptr;
 
-std::atomic<bool> g_gameOutline{false};
+struct OutlineOption {
+    std::int32_t clientField = 0;
+    std::int32_t optionsSlot = 0;
+    std::int32_t lookupSlot = 0;
+    std::int32_t id = 0;
+    std::int32_t overrideField = 0;
+    std::uint8_t valueField = 0;
+};
+OutlineOption g_outlineOption;
+bool readOutlineOption(void* lrp, bool& outline)
+{
+    const auto& option = g_outlineOption;
+    if (lrp == nullptr || option.clientField == 0) return false;
+    __try {
+        void* const client = *reinterpret_cast<void**>(static_cast<std::byte*>(lrp) + option.clientField);
+        auto** const clientTable = *static_cast<void***>(client);
+        using GetOptions = void*(__fastcall*)(void*);
+        void* const options = reinterpret_cast<GetOptions>(clientTable[option.optionsSlot / sizeof(void*)])(client);
+        auto** const optionsTable = *static_cast<void***>(options);
+        using Lookup = void(__fastcall*)(void*, void**, int);
+        void* found = nullptr;
+        reinterpret_cast<Lookup>(optionsTable[option.lookupSlot / sizeof(void*)])(options, &found, option.id);
+        if (found == nullptr) return false;
+        auto* current = static_cast<const std::byte*>(found);
+        for (;;) {
+            const auto* holder = *reinterpret_cast<const std::byte* const*>(current + 8);
+            const auto* next = *reinterpret_cast<const std::byte* const*>(holder + option.overrideField);
+            if (next == nullptr) break;
+            current = next;
+        }
+        outline = static_cast<std::uint8_t>(current[option.valueField]) == 1;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 void __fastcall outlineSite(void* lrp, void* ctx, const void* block, void* region, const void* pos)
 {
-    if (g_draw == BlockSelection::kGame) g_gameOutline.store(true, std::memory_order_relaxed);
-    if (g_draw == BlockSelection::kOverlay || g_draw == BlockSelection::kBoth) {
+    if (g_draw == BlockOverlay::kOverlay || g_draw == BlockOverlay::kBoth) {
         g_drawOverlay(lrp, ctx, region, block, pos, 1, g_entryFlag);
     }
-    if (g_draw != BlockSelection::kOverlay) {
+    if (g_draw != BlockOverlay::kOverlay) {
         g_drawOutline(lrp, ctx, block, region, pos);
     }
 }
@@ -362,11 +420,10 @@ void __fastcall outlineSite(void* lrp, void* ctx, const void* block, void* regio
 void __fastcall overlaySite(void* lrp, void* ctx, void* region, const void* block, const void* pos, std::uint8_t one,
                             std::uint8_t flag)
 {
-    if (g_draw == BlockSelection::kGame) g_gameOutline.store(false, std::memory_order_relaxed);
-    if (g_draw != BlockSelection::kOutline) {
+    if (g_draw != BlockOverlay::kOutline) {
         g_drawOverlay(lrp, ctx, region, block, pos, one, flag);
     }
-    if (g_draw == BlockSelection::kOutline || g_draw == BlockSelection::kBoth) {
+    if (g_draw == BlockOverlay::kOutline || g_draw == BlockOverlay::kBoth) {
         g_drawOutline(lrp, ctx, block, region, pos);
     }
 }
@@ -375,24 +432,29 @@ bool drawSubstitute(void* lrp, void* renderCtx, void* region, const void* pos, s
                     int draw)
 {
     if (g_drawOutline == nullptr || g_drawOverlay == nullptr) return false;
-    if (draw == BlockSelection::kGame) {
-        draw = g_gameOutline.load(std::memory_order_relaxed) ? BlockSelection::kOutline : BlockSelection::kOverlay;
+    if (draw == BlockOverlay::kGame) {
+        bool outline = false;
+        if (!readOutlineOption(lrp, outline)) {
+            notice::failOnce("BlockOverlay.outlineSelection", L"BlockOverlay: the selection could not be drawn because Outline Selection could not be read.", "BlockOverlay: the selection could not be drawn because Outline Selection could not be read.");
+            return false;
+        }
+        draw = outline ? BlockOverlay::kOutline : BlockOverlay::kOverlay;
     }
     __try {
-        if (draw == BlockSelection::kOverlay || draw == BlockSelection::kBoth) {
+        if (draw == BlockOverlay::kOverlay || draw == BlockOverlay::kBoth) {
             g_drawOverlay(lrp, renderCtx, region, substitute, pos, 1, flag);
         }
-        if (draw != BlockSelection::kOverlay) g_drawOutline(lrp, renderCtx, substitute, region, pos);
+        if (draw != BlockOverlay::kOverlay) g_drawOutline(lrp, renderCtx, substitute, region, pos);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-void drawSelection(const BlockSelection::Look& look, void* lrp, void* renderCtx, void* region, void* pos,
+void drawSelection(const BlockOverlay::Look& look, void* lrp, void* renderCtx, void* region, void* pos,
                    std::uint64_t flag, const void* substitute)
 {
-    g_draw = g_drawOutline != nullptr && g_drawOverlay != nullptr ? look.draw : BlockSelection::kGame;
+    g_draw = g_drawOutline != nullptr && g_drawOverlay != nullptr ? look.draw : BlockOverlay::kGame;
     g_entryFlag = static_cast<std::uint8_t>(flag);
     prepareThick(look.width);
 
@@ -413,7 +475,7 @@ void drawSelection(const BlockSelection::Look& look, void* lrp, void* renderCtx,
                 std::memcpy(base + g_slots[i], &material->ptr, sizeof(material->ptr));
             }
             g_outlineRgba = look.custom ? look.outline : nullptr;
-            g_overlayRgba = look.custom ? look.overlay : BlockSelection::kOverlayRgba;
+            g_overlayRgba = look.custom ? look.overlay : BlockOverlay::kOverlayRgba;
             g_allFaces = look.through;
             g_swapping = true;
         }
@@ -421,7 +483,7 @@ void drawSelection(const BlockSelection::Look& look, void* lrp, void* renderCtx,
     if (substitute == nullptr) {
         g_original(lrp, renderCtx, region, pos, flag);
     } else if (!drawSubstitute(lrp, renderCtx, region, pos, static_cast<std::uint8_t>(flag), substitute,
-                               g_drawOutline != nullptr && g_drawOverlay != nullptr ? look.draw : BlockSelection::kGame)) {
+                               g_drawOutline != nullptr && g_drawOverlay != nullptr ? look.draw : BlockOverlay::kGame)) {
         if (AirPlace::instance().outlineBlockAt(pos) != nullptr) {
             AirPlace::instance().noteOutlineBroken();
         } else {
@@ -430,10 +492,10 @@ void drawSelection(const BlockSelection::Look& look, void* lrp, void* renderCtx,
     }
     g_swapping = false;
     g_allFaces = false;
-    g_thickWidth = 0.0F;
+    g_thickPixels = 0.0F;
     g_outlineRgba = nullptr;
     g_overlayRgba = nullptr;
-    g_draw = BlockSelection::kGame;
+    g_draw = BlockOverlay::kGame;
     for (std::size_t i = first; i < kSlotCount; ++i) {
         std::memcpy(base + g_slots[i], &saved[i], sizeof(saved[i]));
     }
@@ -466,7 +528,7 @@ std::atomic<bool> g_shuttingDown{false};
 
 void __fastcall detourHitSelectDraw(void* lrp, void* renderCtx, void* region, void* pos, std::uint64_t flag)
 {
-    BlockSelection& module = BlockSelection::instance();
+    BlockOverlay& module = BlockOverlay::instance();
     const void* substitute = nullptr;
     if (lrp != nullptr && renderCtx != nullptr) {
         substitute = AirPlace::instance().outlineBlockAt(pos);
@@ -475,7 +537,7 @@ void __fastcall detourHitSelectDraw(void* lrp, void* renderCtx, void* region, vo
     if (!module.enabled() || lrp == nullptr || renderCtx == nullptr || g_shuttingDown.load(std::memory_order_acquire)) {
         g_pending.has = false;
         if (substitute != nullptr && !g_shuttingDown.load(std::memory_order_acquire)) {
-            drawSelection(BlockSelection::Look{false, false, BlockSelection::kGame, {}, {}}, lrp, renderCtx, region, pos,
+            drawSelection(BlockOverlay::Look{false, false, BlockOverlay::kGame, {}, {}}, lrp, renderCtx, region, pos,
                           flag, substitute);
             return;
         }
@@ -483,12 +545,12 @@ void __fastcall detourHitSelectDraw(void* lrp, void* renderCtx, void* region, vo
         g_original(lrp, renderCtx, region, pos, flag);
         return;
     }
-    const BlockSelection::Look look = module.look();
+    const BlockOverlay::Look look = module.look();
     findSlots(lrp);
     if (look.through && g_ctxCtor != nullptr && g_ctxDtor != nullptr && !g_lateBroken.load(std::memory_order_relaxed)) {
         if (g_pending.has && ++g_pendingMisses >= 3) {
             g_lateBroken.store(true);
-            log().warn(L"BlockSelection: the name tag stage did not take the selection; it is drawn at the cursor stage "
+            log().warn(L"BlockOverlay: the name tag stage did not take the selection; it is drawn at the cursor stage "
                        L"(entities can cover it)");
         } else {
             void* fields[3]{};
@@ -518,8 +580,8 @@ BeSubmitFn g_beSubmit = nullptr;
 void __fastcall detourBeSubmit(void* a1, void* a2, void* a3, void* a4, void* a5, const void* material, void* a7)
 {
     if (material != nullptr && g_beSlotsFound && (material == g_beSlotAt[0] || material == g_beSlotAt[1])
-        && !g_shuttingDown.load(std::memory_order_acquire) && BlockSelection::instance().enabled()
-        && BlockSelection::instance().look().draw == BlockSelection::kOutline && g_drawOutline != nullptr) {
+        && !g_shuttingDown.load(std::memory_order_acquire) && BlockOverlay::instance().enabled()
+        && BlockOverlay::instance().look().draw == BlockOverlay::kOutline && g_drawOutline != nullptr) {
         return;
     }
     g_beSubmit(a1, a2, a3, a4, a5, material, a7);
@@ -676,13 +738,13 @@ constexpr const char* kDrawConfigNames[] = {"game", "outline", "overlay", "both"
 
 }
 
-BlockSelection& BlockSelection::instance()
+BlockOverlay& BlockOverlay::instance()
 {
-    static BlockSelection module;
+    static BlockOverlay module;
     return module;
 }
 
-void BlockSelection::drawLate(void* lrp, void* screen)
+void BlockOverlay::drawLate(void* lrp, void* screen)
 {
     if (!g_pending.has || g_pending.lrp != lrp || screen == nullptr) {
         return;
@@ -694,20 +756,20 @@ void BlockSelection::drawLate(void* lrp, void* screen)
         return;
     }
     if (!g_lateLogged.exchange(true)) {
-        log().info(L"BlockSelection: the selection is drawn at the name tag stage (the screen context {} the cursor stage's)",
+        log().info(L"BlockOverlay: the selection is drawn at the name tag stage (the screen context {} the cursor stage's)",
                    screen == pending.screen ? L"is" : L"differs from");
     }
     alignas(16) unsigned char ctx[kRenderCtxSize]{};
     if (!constructRenderCtx(ctx, screen, pending)) {
         g_lateBroken.store(true);
-        log().warn(L"BlockSelection: making the selection render context faulted; it is drawn at the cursor stage");
+        log().warn(L"BlockOverlay: making the selection render context faulted; it is drawn at the cursor stage");
         return;
     }
     drawSelection(instance().look(), lrp, ctx, pending.region, pending.pos, pending.flag, pending.substitute);
     g_ctxDtor(ctx);
 }
 
-BlockSelection::Look BlockSelection::look() const
+BlockOverlay::Look BlockOverlay::look() const
 {
     Look out;
     out.through = m_through.load(std::memory_order_acquire);
@@ -727,7 +789,7 @@ BlockSelection::Look BlockSelection::look() const
     return out;
 }
 
-MenuItem BlockSelection::buildMenu()
+MenuItem BlockOverlay::buildMenu()
 {
     std::vector<MenuItem> children;
     children.push_back(enabledItem());
@@ -746,7 +808,7 @@ MenuItem BlockSelection::buildMenu()
     MenuItem width = menu::number(
         L"Outline width", [this] { return m_outlineWidth.load(); },
         [this](float value) {
-            if (std::isfinite(value)) m_outlineWidth.store(std::clamp(std::round(value * 2.0F) / 2.0F, 1.0F, kMaxOutlineWidth));
+            if (std::isfinite(value)) m_outlineWidth.store(std::clamp(value, 1.0F, kMaxOutlineWidth));
         },
         false, 1.0F, kMaxOutlineWidth);
     width.available = [this] { return m_widthReady.load(); };
@@ -797,7 +859,7 @@ MenuItem BlockSelection::buildMenu()
     return item;
 }
 
-void BlockSelection::loadConfig(const tsukuyomi::Json& section)
+void BlockOverlay::loadConfig(const tsukuyomi::Json& section)
 {
     Module::loadConfig(section);
     m_through.store(Config::getBool(section, "throughBlocks", true));
@@ -827,7 +889,7 @@ void BlockSelection::loadConfig(const tsukuyomi::Json& section)
     m_outlineWidth.store(std::isfinite(width) ? std::clamp(width, 1.0F, kMaxOutlineWidth) : kDefaultOutlineWidth);
 }
 
-void BlockSelection::saveConfig(tsukuyomi::Json& section) const
+void BlockOverlay::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["throughBlocks"] = m_through.load();
@@ -842,16 +904,35 @@ void BlockSelection::saveConfig(tsukuyomi::Json& section) const
     section["outlineWidth"] = m_outlineWidth.load();
 }
 
-void BlockSelection::installHook(HookManager& hooks)
+void BlockOverlay::installHook(HookManager& hooks)
 {
     const Scanner& scanner = Scanner::instance();
     std::byte* const entry = scanner.address(Target::HitSelectDraw);
     std::byte* const outline = scanner.address(Target::BlockOutlineDraw);
     if (entry == nullptr) {
-        notice::failOnce("BlockSelection.signature",
-                         L"BlockSelection: unavailable because its required signature was not found.",
-                         "BlockSelection: unavailable because its required signature was not found.");
+        notice::failOnce("BlockOverlay.signature",
+                         L"BlockOverlay: unavailable because its required signature was not found.",
+                         "BlockOverlay: unavailable because its required signature was not found.");
         return;
+    }
+    constexpr unsigned char kOptionChain[] = {0x48, 0x8B, 0x49, 0x08, 0x48, 0x8B, 0x89};
+    constexpr unsigned char kValueCompare[] = {0x80, 0x78};
+    if (memory::isReadable(entry, 0xB7) && hasBytes(entry + 0xA3, kOptionChain)
+        && hasBytes(entry + 0xB3, kValueCompare)) {
+        OutlineOption option;
+        std::memcpy(&option.clientField, entry + 0x5B, sizeof(option.clientField));
+        std::memcpy(&option.optionsSlot, entry + 0x65, sizeof(option.optionsSlot));
+        std::memcpy(&option.lookupSlot, entry + 0x75, sizeof(option.lookupSlot));
+        std::memcpy(&option.id, entry + 0x83, sizeof(option.id));
+        std::memcpy(&option.overrideField, entry + 0xAA, sizeof(option.overrideField));
+        option.valueField = static_cast<std::uint8_t>(entry[0xB5]);
+        if (option.clientField > 0 && option.clientField % 8 == 0
+            && option.optionsSlot > 0 && option.optionsSlot % 8 == 0
+            && option.lookupSlot > 0 && option.lookupSlot % 8 == 0
+            && option.id > 0 && option.overrideField > 0 && option.overrideField % 8 == 0
+            && option.valueField > 0 && entry[0xB6] == std::byte{1}) {
+            g_outlineOption = option;
+        }
     }
     const std::vector<CallSite> calls = directCalls(entry);
     std::byte* overlay = nullptr;
@@ -868,9 +949,9 @@ void BlockSelection::installHook(HookManager& hooks)
         }
     }
     if (outlineCall == nullptr) {
-        notice::failOnce("BlockSelection.verify",
-                         L"BlockSelection: the selection entry does not call the block outline draw; it is off",
-                         "BlockSelection is off: the selection drawing was not found");
+        notice::failOnce("BlockOverlay.verify",
+                         L"BlockOverlay: the selection entry does not call the block outline draw; it is off",
+                         "BlockOverlay is off: the selection drawing was not found");
         return;
     }
     const std::byte* const tessEnd = scanner.address(Target::TessellatorEnd);
@@ -899,9 +980,9 @@ void BlockSelection::installHook(HookManager& hooks)
     void* itemOriginal = nullptr;
     if (renderSites == 1 && itemSites == 1) {
         m_overlayPatch = makeDirectCallPatch(renderSite, reinterpret_cast<const void*>(&overlayRender), &renderOriginal,
-                                             "BlockSelection.overlayColor");
+                                             "BlockOverlay.overlayColor");
         m_overlayItemPatch = makeDirectCallPatch(itemSite, reinterpret_cast<const void*>(&overlayItem), &itemOriginal,
-                                                 "BlockSelection.overlayItemColor");
+                                                 "BlockOverlay.overlayItemColor");
         g_overlayRender = reinterpret_cast<OverlayRenderFn>(renderOriginal);
         g_overlayItem = reinterpret_cast<OverlayItemFn>(itemOriginal);
         if (renderOriginal == nullptr || itemOriginal == nullptr || !applyPair(m_overlayPatch, m_overlayItemPatch)) {
@@ -911,11 +992,11 @@ void BlockSelection::installHook(HookManager& hooks)
     }
     m_overlayColored.store(g_overlayRender != nullptr && g_overlayItem != nullptr);
     if (!m_overlayColored.load()) {
-        notice::failOnce("BlockSelection.overlay",
-                         std::format(L"BlockSelection: the overlay draw calls were not found (immediate {} / "
+        notice::failOnce("BlockOverlay.overlay",
+                         std::format(L"BlockOverlay: the overlay draw calls were not found (immediate {} / "
                                      L"deferred {}); the overlay keeps its look and colors cannot be changed",
                                      renderSites, itemSites),
-                         "BlockSelection: the overlay keeps its look (only the outline is changed)");
+                         "BlockOverlay: the overlay keeps its look (only the outline is changed)");
     }
 
     {
@@ -942,7 +1023,7 @@ void BlockSelection::installHook(HookManager& hooks)
             void* original = nullptr;
             m_overlayFacesPatch = makeDirectCallPatch(tessCalls[0] + kTessCallAt,
                                                       reinterpret_cast<const void*>(&overlayTessellate), &original,
-                                                      "BlockSelection.overlayAllFaces");
+                                                      "BlockOverlay.overlayAllFaces");
             g_tessRegion = disp;
             g_overlayTessellate = reinterpret_cast<OverlayTessellateFn>(original);
             if (original == nullptr || !m_overlayFacesPatch.valid() || !m_overlayFacesPatch.apply()) {
@@ -952,13 +1033,13 @@ void BlockSelection::installHook(HookManager& hooks)
             }
         }
         if (g_overlayTessellate == nullptr) {
-            notice::failOnce("BlockSelection.faces",
-                             std::format(L"BlockSelection: the overlay shape call was not found (region stores {} / "
+            notice::failOnce("BlockOverlay.faces",
+                             std::format(L"BlockOverlay: the overlay shape call was not found (region stores {} / "
                                          L"calls {}); faces hidden by neighbours are not drawn through blocks",
                                          stores, tessCalls.size()),
-                             "BlockSelection: hidden faces of the overlay are not drawn through blocks");
+                             "BlockOverlay: hidden faces of the overlay are not drawn through blocks");
         } else {
-            log().info(L"BlockSelection: the overlay draws hidden faces through blocks");
+            log().info(L"BlockOverlay: the overlay draws hidden faces through blocks");
         }
     }
 
@@ -973,7 +1054,7 @@ void BlockSelection::installHook(HookManager& hooks)
     if (outlineRenderSites == 1) {
         void* original = nullptr;
         m_outlinePatch = makeDirectCallPatch(outlineRenderSite, reinterpret_cast<const void*>(&outlineRender), &original,
-                                             "BlockSelection.outlineColor");
+                                             "BlockOverlay.outlineColor");
         g_outlineRender = reinterpret_cast<RenderMeshFn>(original);
         if (original == nullptr || !m_outlinePatch.valid() || !m_outlinePatch.apply()) {
             m_outlinePatch.restore();
@@ -982,10 +1063,10 @@ void BlockSelection::installHook(HookManager& hooks)
     }
     m_outlineColored.store(g_outlineRender != nullptr);
     if (!m_outlineColored.load()) {
-        notice::failOnce("BlockSelection.outline",
-                         std::format(L"BlockSelection: the outline draw call was not found ({}); colors cannot be changed",
+        notice::failOnce("BlockOverlay.outline",
+                         std::format(L"BlockOverlay: the outline draw call was not found ({}); colors cannot be changed",
                                      outlineRenderSites),
-                         "BlockSelection: colors cannot be changed");
+                         "BlockOverlay: colors cannot be changed");
     }
 
     {
@@ -1029,10 +1110,20 @@ void BlockSelection::installHook(HookManager& hooks)
                 }
             }
         }
-        if (edge != nullptr && shapes == 1) {
+        if (edge != nullptr) {
+            const std::vector<CallSite> edgeInner = directCalls(edge);
+            for (const CallSite& call : edgeInner) {
+                if (std::count_if(edgeInner.begin(), edgeInner.end(),
+                                  [&call](const CallSite& other) { return other.target == call.target; }) == 3) {
+                    g_vertex = reinterpret_cast<VertexFn>(call.target);
+                    break;
+                }
+            }
+        }
+        if (edge != nullptr && g_vertex != nullptr && shapes == 1) {
             const auto toBranch = static_cast<unsigned char>(branchJne - (modeJne + 2));
-            g_thickModePatch = makeAtomicPatch(modeJne, {std::byte{0xEB}, std::byte{toBranch}}, "BlockSelection.thickMode");
-            g_thickBranchPatch = makeAtomicPatch(branchJne, {std::byte{0x3E}, std::byte{0xE9}}, "BlockSelection.thickBranch");
+            g_thickModePatch = makeAtomicPatch(modeJne, {std::byte{0xEB}, std::byte{toBranch}}, "BlockOverlay.thickMode");
+            g_thickBranchPatch = makeAtomicPatch(branchJne, {std::byte{0x3E}, std::byte{0xE9}}, "BlockOverlay.thickBranch");
             if (g_thickModePatch.valid() && g_thickBranchPatch.valid()
                 && hooks.create(edge, reinterpret_cast<void*>(&thickEdge), reinterpret_cast<void**>(&g_thickEdge),
                                 L"BlockOutlineEdge")) {
@@ -1044,13 +1135,13 @@ void BlockSelection::installHook(HookManager& hooks)
             }
         }
         if (!m_widthReady.load()) {
-            notice::failOnce("BlockSelection.thick",
-                             std::format(L"BlockSelection: the thick outline branch was not found (edge {} / branches {}); "
+            notice::failOnce("BlockOverlay.thick",
+                             std::format(L"BlockOverlay: the thick outline branch was not found (edge {} / vertex {} / branches {}); "
                                          L"Outline width is unavailable",
-                                         edge != nullptr, shapes),
-                             "BlockSelection: Outline width is unavailable");
+                                         edge != nullptr, g_vertex != nullptr, shapes),
+                             "BlockOverlay: Outline width is unavailable");
         } else {
-            log().info(L"BlockSelection: found the thick outline branch");
+            log().info(L"BlockOverlay: found the thick outline branch");
         }
     }
 
@@ -1058,9 +1149,9 @@ void BlockSelection::installHook(HookManager& hooks)
         void* outlineOriginal = nullptr;
         void* overlayOriginal = nullptr;
         m_drawOutlinePatch = makeDirectCallPatch(outlineCall, reinterpret_cast<const void*>(&outlineSite),
-                                                 &outlineOriginal, "BlockSelection.drawOutline");
+                                                 &outlineOriginal, "BlockOverlay.drawOutline");
         m_drawOverlayPatch = makeDirectCallPatch(overlayCall, reinterpret_cast<const void*>(&overlaySite),
-                                                 &overlayOriginal, "BlockSelection.drawOverlay");
+                                                 &overlayOriginal, "BlockOverlay.drawOverlay");
         g_drawOutline = reinterpret_cast<OutlineDrawFn>(outlineOriginal);
         g_drawOverlay = reinterpret_cast<OverlayDrawFn>(overlayOriginal);
         if (outlineOriginal == nullptr || overlayOriginal == nullptr
@@ -1071,10 +1162,10 @@ void BlockSelection::installHook(HookManager& hooks)
     }
     m_drawPatched.store(g_drawOutline != nullptr && g_drawOverlay != nullptr);
     if (!m_drawPatched.load()) {
-        notice::failOnce("BlockSelection.draw",
-                         L"BlockSelection: the outline / overlay calls in the selection entry were not found; "
+        notice::failOnce("BlockOverlay.draw",
+                         L"BlockOverlay: the outline / overlay calls in the selection entry were not found; "
                          L"Draw follows the game setting",
-                         "BlockSelection: Draw follows the game setting");
+                         "BlockOverlay: Draw follows the game setting");
     }
 
     if (std::byte* const site = scanner.address(Target::SelectionCursorSite)) {
@@ -1091,18 +1182,18 @@ void BlockSelection::installHook(HookManager& hooks)
         }
     }
     if (g_ctxCtor == nullptr) {
-        notice::failOnce("BlockSelection.late",
-                         L"BlockSelection: the selection render context was not found; entities can cover the selection",
-                         "BlockSelection: entities can cover the selection");
+        notice::failOnce("BlockOverlay.late",
+                         L"BlockOverlay: the selection render context was not found; entities can cover the selection",
+                         "BlockOverlay: entities can cover the selection");
     }
 
     if (std::byte* const submit = scanner.address(Target::BlockActorMeshSubmit)) {
         hooks.create(submit, reinterpret_cast<void*>(&detourBeSubmit), reinterpret_cast<void**>(&g_beSubmit),
                      L"BlockActorMeshSubmit");
     } else {
-        notice::failOnce("BlockSelection.blockEntity",
-                         L"BlockSelection: the block entity mesh submit was not found; chests keep their overlay with Draw Outline",
-                         "BlockSelection: chests keep their overlay with Draw Outline");
+        notice::failOnce("BlockOverlay.blockEntity",
+                         L"BlockOverlay: the block entity mesh submit was not found; chests keep their overlay with Draw Outline",
+                         "BlockOverlay: chests keep their overlay with Draw Outline");
     }
 
     if (hooks.create(entry, reinterpret_cast<void*>(&detourHitSelectDraw), reinterpret_cast<void**>(&g_original),
@@ -1111,17 +1202,20 @@ void BlockSelection::installHook(HookManager& hooks)
     }
 }
 
-void BlockSelection::shutdown()
+void BlockOverlay::shutdown()
 {
     g_shuttingDown.store(true, std::memory_order_release);
-    m_drawOutlinePatch.restore();
-    m_drawOverlayPatch.restore();
-    m_outlinePatch.restore();
-    m_overlayPatch.restore();
-    m_overlayItemPatch.restore();
-    m_overlayFacesPatch.restore();
-    g_thickModePatch.restore();
-    g_thickBranchPatch.restore();
+    Patch* const patches[] = {&m_drawOutlinePatch, &m_drawOverlayPatch, &m_outlinePatch, &m_overlayPatch,
+                              &m_overlayItemPatch, &m_overlayFacesPatch, &g_thickModePatch, &g_thickBranchPatch};
+    bool restored = true;
+    for (Patch* patch : patches) {
+        if (patch->applied() && !patch->restore()) restored = false;
+    }
+    if (!restored) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("BlockOverlay.unload", L"BlockOverlay: the selection patches could not all be restored",
+                         modtext::Text{"tsukuyomi.notice.BlockOverlay.unload", "A selection patch is still in use. The DLL will stay loaded."});
+    }
 }
 
 }

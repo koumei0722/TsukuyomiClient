@@ -28,6 +28,7 @@ private:
     std::atomic<const void*> m_keyCallReturn{nullptr};
     std::atomic<bool> m_sneak{true};
     std::atomic<bool> m_sprint{true};
+    std::atomic<bool> m_alwaysSprint{false};
 
     toggleinput::ToggleInput m_state;
     bool m_forced = false;

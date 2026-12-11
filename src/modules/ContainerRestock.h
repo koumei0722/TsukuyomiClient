@@ -31,7 +31,7 @@ public:
     void onPlayerViewUpdate();
 
     bool willRun(const void* ctrl) const;
-    void deferClose() { m_closeRequested = true; }
+    void deferClose();
 
     bool onSlotButton(std::uint32_t, int, const std::string&, int) override { return false; }
     void onScreenTick() override;
@@ -43,6 +43,7 @@ private:
 
     enum ScreenMode { kClose = 0, kKeepOpen = 1 };
     std::atomic<int> m_screenMode{kClose};
+    std::atomic<bool> m_shulkerOnly{false};
     bool closeAfter() const { return m_screenMode.load(std::memory_order_relaxed) == kClose; }
 
     enum class Phase { Idle, Waiting, Running, Closing, Finished };
@@ -56,16 +57,19 @@ private:
     int m_pressed = 0;
 
     using SlotRef = std::pair<std::string, int>;
-    enum class When { Always, CursorEmpty, CursorHoldsSource, CursorNotEmpty };
+    enum class When { CursorEmpty, CursorHoldsSource, CursorNotEmpty };
     struct Press {
         SlotRef slot;
         containerui::Click kind = containerui::Click::Left;
-        When when = When::Always;
+        When when;
     };
     struct Op {
         bool active = false;
         int source = -1;
         std::string name;
+        int aux = 0;
+        std::uint64_t tagHash = 0;
+        int carry = 0;
         std::vector<SlotRef> targets;
         std::vector<int> before;
         std::deque<Press> presses;
@@ -78,6 +82,8 @@ private:
 
     void reset();
     void prepare();
+    bool isShulkerBox(unsigned long long age);
+    void skip();
     void run();
     bool advanceOp();
     bool nextOp();

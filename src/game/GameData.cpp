@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace tsukuyomi {
 
@@ -242,8 +243,9 @@ void GameData::setPlayer(void* player)
 
 void GameData::adoptPlayer(void* player)
 {
+    const std::lock_guard lock(m_playerAltMutex);
     if (m_player.exchange(player, std::memory_order_acq_rel) != player) {
-        m_playerAlt.store(nullptr, std::memory_order_release);
+        m_playerAlt = nullptr;
     }
     m_playerSerial.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -343,12 +345,9 @@ bool gdReadPointer(const void* at, void*& out)
     }
 }
 
-void* gdComponentAddress(const void* self, std::uint32_t typeId, std::size_t stride)
+void* gdComponentIn(std::uintptr_t registry, std::uint32_t id, std::uint32_t typeId, std::size_t stride)
 {
     __try {
-        const auto* const base = static_cast<const char*>(self);
-        const std::uintptr_t registry = *reinterpret_cast<const std::uintptr_t*>(base + 0x10);
-        const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(base + 0x18);
         if (registry == 0) {
             return nullptr;
         }
@@ -407,6 +406,29 @@ void* gdComponentAddress(const void* self, std::uint32_t typeId, std::size_t str
     }
 }
 
+void* gdComponentAddress(const void* self, std::uint32_t typeId, std::size_t stride)
+{
+    __try {
+        const auto* const base = static_cast<const char*>(self);
+        const std::uintptr_t registry = *reinterpret_cast<const std::uintptr_t*>(base + 0x10);
+        const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(base + 0x18);
+        return gdComponentIn(registry, id, typeId, stride);
+    } __except (gdAccessViolationFilter(GetExceptionCode())) {
+        return nullptr;
+    }
+}
+
+void* gdActorOfEntity(std::uintptr_t registry, std::uint32_t id)
+{
+    constexpr std::uint32_t kActorOwnerTypeId = 0x85B93800u;
+    __try {
+        const void* const owner = gdComponentIn(registry, id, kActorOwnerTypeId, sizeof(void*));
+        return owner != nullptr ? *static_cast<void* const*>(owner) : nullptr;
+    } __except (gdAccessViolationFilter(GetExceptionCode())) {
+        return nullptr;
+    }
+}
+
 bool gdCopyComponent(const void* self, std::uint32_t typeId, std::size_t stride, void* out)
 {
     __try {
@@ -423,6 +445,11 @@ bool gdCopyComponent(const void* self, std::uint32_t typeId, std::size_t stride,
 void* GameData::componentAddress(const void* actor, std::uint32_t typeId, std::size_t stride)
 {
     return gdComponentAddress(actor, typeId, stride);
+}
+
+void* GameData::actorOfEntity(const void* registry, std::uint32_t id)
+{
+    return gdActorOfEntity(reinterpret_cast<std::uintptr_t>(registry), id);
 }
 
 bool GameData::copyComponent(const void* actor, std::uint32_t typeId, std::size_t stride, void* out)
@@ -603,7 +630,7 @@ bool GameData::previousPosOf(const void* player, float& outX, float& outY, float
     return readPlayerVec3(player, kPlayerPreviousPositionOffset, outX, outY, outZ);
 }
 
-bool GameData::setPlayerAlt(void* player)
+bool GameData::setPlayerAlt(void* player, std::uint64_t expectedSerial)
 {
     std::int64_t host = 0, candidate = 0;
     if (!isServerPlayer(player) || !serverplayers::ownId(host)
@@ -619,12 +646,15 @@ bool GameData::setPlayerAlt(void* player)
     float py = 0.0f;
     float pz = 0.0f;
     if (!rawPlayerPos(px, py, pz)) return false;
+    void* previous = nullptr;
     {
+        const std::lock_guard lock(m_playerAltMutex);
+        if (playerSerial() != expectedSerial) return false;
         const double distance = std::hypot(x - px, y - py, z - pz);
         if (distance > kAltMaxDistance) {
             return false;
         }
-        void* const current = m_playerAlt.load(std::memory_order_acquire);
+        void* const current = m_playerAlt;
         float cx = 0.0f;
         float cy = 0.0f;
         float cz = 0.0f;
@@ -632,8 +662,9 @@ bool GameData::setPlayerAlt(void* player)
             && std::hypot(cx - px, cy - py, cz - pz) < distance) {
             return false;
         }
+        previous = std::exchange(m_playerAlt, player);
     }
-    if (m_playerAlt.exchange(player, std::memory_order_acq_rel) != player
+    if (previous != player
         && m_playerAltLogs.fetch_add(1, std::memory_order_relaxed) < 6) {
         log().info(L"GameData: the server-side player of this local world is at {:#x}",
                    reinterpret_cast<std::uintptr_t>(player));
@@ -643,12 +674,13 @@ bool GameData::setPlayerAlt(void* player)
 
 void* GameData::playerAlt() const
 {
-    void* current = m_playerAlt.load(std::memory_order_acquire);
+    const std::lock_guard lock(m_playerAltMutex);
+    void* const current = m_playerAlt;
     if (current == nullptr) {
         return nullptr;
     }
     if (!isServerPlayer(current)) {
-        m_playerAlt.compare_exchange_strong(current, nullptr, std::memory_order_acq_rel);
+        m_playerAlt = nullptr;
         return nullptr;
     }
     return current;

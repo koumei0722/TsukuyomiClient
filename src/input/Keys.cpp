@@ -136,7 +136,7 @@ std::wstring comboName(std::span<const int> combo)
         if (!text.empty()) {
             text += L" + ";
         }
-        text += name(key);
+        text += key == VK_OEM_PLUS ? L"PLUS" : name(key);
     }
     return text;
 }
@@ -179,7 +179,7 @@ int keyFromToken(const std::wstring& t)
         {L"MOUSE5", VK_XBUTTON2},   {L"LMB", VK_LBUTTON},      {L"RMB", VK_RBUTTON},
         {L"MMB", VK_MBUTTON},       {L"BUTTON_1", VK_LBUTTON}, {L"BUTTON_2", VK_RBUTTON},
         {L"BUTTON_3", VK_MBUTTON},  {L"BUTTON_4", VK_XBUTTON1}, {L"BUTTON_5", VK_XBUTTON2},
-        {L"-", VK_OEM_MINUS},       {L"MINUS", VK_OEM_MINUS},  {L"PLUS", VK_OEM_PLUS},
+        {L"-", VK_OEM_MINUS},       {L"MINUS", VK_OEM_MINUS},  {L"PLUS", VK_OEM_PLUS}, {L"+", VK_OEM_PLUS},
         {L",", VK_OEM_COMMA},       {L".", VK_OEM_PERIOD},     {L"PAUSE", VK_PAUSE},
         {L"PRINTSCREEN", VK_SNAPSHOT}, {L"SCROLLLOCK", VK_SCROLL}, {L"NUMLOCK", VK_NUMLOCK},
         {L"MENU", VK_APPS},         {L"WIN", VK_LWIN},         {L"NUM*", VK_MULTIPLY},
@@ -244,9 +244,9 @@ bool parseCombo(const std::wstring& text, std::vector<int>& out)
     std::vector<int> combo;
     size_t start = 0;
     while (start <= all.size()) {
+        while (start < all.size() && iswspace(all[start])) ++start;
         size_t plus = all.find(L'+', start);
-        if (plus != std::wstring::npos && plus >= 3 && all.compare(plus - 3, 3, L"NUM") == 0
-            && (plus == 3 || all[plus - 4] == L' ' || all[plus - 4] == L'+')) {
+        if (plus == start || (plus != std::wstring::npos && plus - start == 3 && all.compare(start, 3, L"NUM") == 0)) {
             plus = all.find(L'+', plus + 1);
         }
         const std::wstring token = upperTrimmed(all.substr(start, plus == std::wstring::npos ? std::wstring::npos : plus - start));

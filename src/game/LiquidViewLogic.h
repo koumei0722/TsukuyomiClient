@@ -20,10 +20,4 @@ int depthOf(const std::vector<structure::StateValue>& states);
 
 inline bool isSource(int depth) { return depth == 0; }
 
-struct SourceCell {
-    std::int32_t x = 0, y = 0, z = 0;
-    std::uint8_t color = 0;
-    bool operator==(const SourceCell&) const = default;
-};
-
 }

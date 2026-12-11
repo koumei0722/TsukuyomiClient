@@ -34,10 +34,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         tsukuyomi::writes::load();
 
         if (tsukuyomi::oreui::installEarlyFileHook()) {
-            tsukuyomi::oreui::buildPatchedBundle();
             tsukuyomi::oreui::buildPatchedStartScreen();
         }
-
     }
     return TRUE;
 }

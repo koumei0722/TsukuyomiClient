@@ -26,6 +26,7 @@ std::vector<std::string> savedAccountNames();
 std::string readUserGamertag();
 std::vector<std::string> completionNames();
 void noteAccountCompletion();
+struct StoredAccount;
 class BotManager {
 public:
     static BotManager& instance();
@@ -57,6 +58,9 @@ private:
                     guest::Login seat = {}; std::vector<page::Skin> skins = {};
                     std::string image = {};
                     modtext::Text message = {}; };
+    void announceAccounts(const std::vector<StoredAccount>& accounts);
+    struct AccountAnnouncement { void* connection; std::uint64_t login; std::vector<std::string> values; };
+    std::optional<AccountAnnouncement> accountAnnouncement_;
     void worker();
     void run(const Job&);
     struct Extra;
@@ -115,12 +119,10 @@ private:
     bool mainPlayerReplaced();
     struct Extra {
         ExtraConnection connection;
-        ExtraConnection::Target target;
         std::uint64_t hostNetherNetId = 0;
         std::array<Slot, net::kSubCount> slots;
         const std::string& name() const { return slots[0].name; }
         possess::StateKeeper keeper;
-        std::optional<std::int32_t> dimension;
         bool user = false;
         std::string address;
         guest::Host guestHost;
@@ -165,6 +167,7 @@ private:
     void servePaths();
     std::vector<std::string> terrainExtra_;
     std::uint64_t terrainUsedAt_ = 0;
+    bool terrainReleasePending_ = false;
     std::uint64_t itemTerrainSince_ = 0;
     std::set<std::pair<std::int32_t, std::int32_t>> terrainHanded_;
     const void* terrainHandedOwner_ = nullptr;
@@ -306,15 +309,19 @@ private:
     std::vector<CommandResult> commandResults_;
     void collectCommandOutputs(Slot& slot);
     void flushCommandOutputs();
-    void guiRecord(modtext::Text line, bool error, std::optional<chat::OutputLine> output = {});
+    void refreshCommandOutputLanguage();
+    void guiRecord(modtext::Text line, bool error, std::optional<chat::OutputLine> output = {},
+                   std::optional<std::string> translated = {});
     void guiPrint(const modtext::Text& line);
     struct GuiMessage {
         std::uint64_t id;
         modtext::Text line;
         bool error;
         std::optional<chat::OutputLine> output;
+        std::optional<std::string> translated;
     };
     std::vector<GuiMessage> guiLog_;
+    std::string guiLogLanguage_;
     std::uint64_t guiLogSerial_ = 0, guiAccountsAt_ = 0;
     bool guiAccountsRead_ = false;
     std::vector<std::string> guiAccounts_;

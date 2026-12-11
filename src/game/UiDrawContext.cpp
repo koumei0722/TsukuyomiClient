@@ -143,6 +143,34 @@ void* fontGuarded(void* client, void* handle)
     }
 }
 
+FontTableLayout fontTableLayout()
+{
+    FontTableLayout out;
+    if (g_fontHandle.table >= 0 && g_fontHandle.tableBegin >= 0 && g_fontHandle.tableEnd > g_fontHandle.tableBegin) {
+        out.begin = g_fontHandle.tableBegin;
+        out.end = g_fontHandle.tableEnd;
+    }
+    return out;
+}
+
+void* fontRepositoryGuarded(void* client)
+{
+    if (client == nullptr || g_api.clientFontSlot < 0 || g_api.fontHandleDtor == nullptr || g_fontHandle.table < 0) {
+        return nullptr;
+    }
+    alignas(16) std::byte handle[0x80]{};
+    void* repository = nullptr;
+    __try {
+        void** const vt = *static_cast<void***>(client);
+        reinterpret_cast<GetFontHandleFn>(vt[g_api.clientFontSlot / 8])(client, handle);
+        repository = *reinterpret_cast<void**>(handle + g_fontHandle.table);
+        g_api.fontHandleDtor(handle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+    return repository;
+}
+
 bool fontHandleDtorGuarded(void* handle)
 {
     __try {
@@ -200,20 +228,20 @@ bool checkContext(void* ctx)
         g_ctx.drawText = reinterpret_cast<DrawTextFn>(slots[6]);
     }
     if (startsWith(slots[7], "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC", 15)
-        && findInFunction(static_cast<std::byte*>(slots[7]), "4C 89 C7 F3 0F 11 8D ? ? ? ? 48 89 8D ? ? ? ? 48 8B 41 10")
+        && findInFunction(static_cast<std::byte*>(slots[7]), "4C 89 ? F3 0F 11 8D ? ? ? ? 48 89 8D ? ? ? ? 48 8B 41 10")
                != nullptr) {
         g_ctx.flushText = reinterpret_cast<FlushTextFn>(slots[7]);
     }
     if (startsWith(slots[8],
-                   "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 48 8D AC 24 80 00 00 00 44 0F 29 4D 20 "
-                   "44 0F 29 45 10 0F 29 7D 00 0F 29 75 F0 48 C7 45 E8 FE FF FF FF 4D 89 CE 4D 89 C4 48 89 55 D0 48 89 CF "
-                   "4C 8B AD A8 00 00 00 48 8B B5 A0 00 00 00 0F B6 85 B0 00 00 00",
+                   "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? 00 00 48 8D AC 24 80 00 00 00 44 0F 29 4D 20 "
+                   "44 0F 29 45 10 0F 29 7D 00 0F 29 75 F0 48 C7 45 E8 FE FF FF FF ? 89 ? ? 89 ? 48 89 55 ? 48 89 ? "
+                   "? 8B ? A8 00 00 00 ? 8B ? A0 00 00 00 0F B6 85 B0 00 00 00",
                    87)) {
         g_ctx.drawImage = reinterpret_cast<DrawImageFn>(slots[8]);
     }
     if (startsWith(slots[10],
                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 80 00 00 00 0F 29 B5 ? ? ? ? "
-                   "48 C7 85 ? ? ? ? FE FF FF FF 4C 8B B1 ? ? ? ? 48 8B 99 ? ? ? ? 49 39 DE 0F 84",
+                   "48 C7 85 ? ? ? ? FE FF FF FF ? 8B ? ? ? ? ? ? 8B ? ? ? ? ? ? 39 ? 0F 84",
                    64)) {
         auto* const at = static_cast<std::byte*>(slots[10]);
         const int begin = readDisp32(at + 0x30), end = readDisp32(at + 0x37);
@@ -304,9 +332,10 @@ bool flushImagesGuarded(void* ctx, float alpha)
         std::uint64_t hash = 0;
         char text[16]{};
         std::uint64_t size = 0, capacity = 15;
+        std::uint64_t kind = 0;
         const void* lastMatch = nullptr;
     } material;
-    static_assert(sizeof(EmptyHashedString) == 0x30);
+    static_assert(sizeof(EmptyHashedString) == 0x38);
     constexpr float white[4] = {1, 1, 1, 1};
     __try {
         g_ctx.flushImages(ctx, white, alpha, &material);
@@ -365,15 +394,19 @@ void resolve()
         const int base = static_cast<std::uint8_t>(at[10]);
         FontHandleLayout layout;
         layout.flag = static_cast<std::uint8_t>(at[23]) - base;
-        std::byte* const pick = findInFunction(render, "48 8B 4D ? 48 3B 0D ? ? ? ? 74 ? 4C 8B 45 ? 49 8B 40 ? 4D 8B 40 ? 49 29 C0 49 C1 F8 04");
-        std::byte* const fallback = findInFunction(render, "48 C1 E1 04 48 01 C8 EB ? 48 8D 45 ? 48 8B 08");
-        if (pick != nullptr && fallback != nullptr) {
+        std::byte* const pick = findInFunction(render, "48 8B 45 ? 48 3B 05 ? ? ? ? 74 ? 48 8B 4D ? 48 8B 51 ? 48 2B 51 ? 48 C1 FA 04");
+        std::byte* const fallback = findInFunction(render, "48 C1 E0 04 48 03 41 ? EB ? 48 8D 45 ? 48 8B 08");
+        if (pick != nullptr && fallback != nullptr
+            && (static_cast<std::uint8_t>(pick[20]) + 8 == static_cast<std::uint8_t>(pick[24])
+                || static_cast<std::uint8_t>(pick[24]) + 8 == static_cast<std::uint8_t>(pick[20]))) {
+            const int first = static_cast<std::uint8_t>(pick[20]);
+            const int second = static_cast<std::uint8_t>(pick[24]);
             layout.index = static_cast<std::uint8_t>(pick[3]) - base;
             layout.invalidIndex = reinterpret_cast<const std::uint64_t*>(pick + 11 + readDisp32(pick + 7));
             layout.table = static_cast<std::uint8_t>(pick[16]) - base;
-            layout.tableBegin = static_cast<std::uint8_t>(pick[20]);
-            layout.tableEnd = static_cast<std::uint8_t>(pick[24]);
-            layout.fallback = static_cast<std::uint8_t>(fallback[12]) - base;
+            layout.tableBegin = first < second ? first : second;
+            layout.tableEnd = first < second ? second : first;
+            layout.fallback = static_cast<std::uint8_t>(fallback[13]) - base;
         }
         const bool fits = layout.flag >= 0 && layout.index >= 0 && layout.table >= 0 && layout.fallback >= 0
                           && layout.flag + 8 <= 0x80 && layout.index + 8 <= 0x80 && layout.table + 8 <= 0x80
@@ -389,9 +422,7 @@ void resolve()
     }
     api.textFieldsOk = findInFunction(render, "48 8B 47 40 48 83 7F 48 10 72 ? 48 8B 7F 30") != nullptr;
     std::byte* const fillSite = scanner.address(Target::ShaderColorFillSite);
-    std::byte* const tintSite = scanner.address(Target::GlintTintSite);
-    if (fillSite != nullptr && tintSite != nullptr && memory::isReadable(fillSite, 14) && memory::isReadable(tintSite, 8)
-        && tintSite[7] == fillSite[3] && fillSite[13] == std::byte{1}) {
+    if (fillSite != nullptr && memory::isReadable(fillSite, 14) && fillSite[13] == std::byte{1}) {
         api.shaderColor = static_cast<std::uint8_t>(fillSite[3]);
         api.shaderColorDirty = static_cast<std::uint8_t>(fillSite[12]);
     }

@@ -45,8 +45,8 @@ constexpr std::uint32_t kEquipmentTypeId = 0xB06141A9u;
 constexpr std::size_t kMaxEquipStride = 0x40;
 constexpr std::size_t kArmorSlots = 4;
 
-constexpr std::ptrdiff_t kOffhandOffset = 0xDB8;
-constexpr std::ptrdiff_t kMainhandOffset = 0xE50;
+constexpr std::ptrdiff_t kOffhandOffset = 0xDD0;
+constexpr std::ptrdiff_t kMainhandOffset = 0xE68;
 
 constexpr std::ptrdiff_t kInvContainerOffset = 0xB8;
 constexpr std::ptrdiff_t kInvSlotsOffset = 0x198;
@@ -118,8 +118,6 @@ bool durabilityOf(const void* stack, std::int32_t slot, void* damageValue, int& 
 
 std::atomic<int> g_bindLogs{0};
 constexpr int kMaxBindLogs = 4;
-std::atomic<bool> g_armorMissingLogged{false};
-std::atomic<bool> g_handsMismatchLogged{false};
 std::atomic<unsigned long long> g_asks{0};
 
 std::atomic<void*> g_hudMc{nullptr};
@@ -140,15 +138,10 @@ bool ArmorHUD::available() const
 void ArmorHUD::onScansReady()
 {
     if (!cui::bindingsAvailable() || !cui::floatBindingsAvailable() || cui::persistentBool(0) == nullptr) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("ArmorHUD.notice167", std::format(L"ArmorHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
-                   cui::bindingsAvailable() ? L"ready" : L"missing",
-                   cui::floatBindingsAvailable() ? L"ready" : L"missing",
-                   cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "ArmorHUD: unavailable because UI bindings or value storage are missing.");
-            }
-        } while (false);
+        notice::failOnce("ArmorHUD.notice167", std::format(L"ArmorHUD: NOT usable (bindings {} / float bindings {} / value storage {})",
+            cui::bindingsAvailable() ? L"ready" : L"missing",
+            cui::floatBindingsAvailable() ? L"ready" : L"missing",
+            cui::persistentBool(0) != nullptr ? L"ready" : L"missing"), "ArmorHUD: unavailable because UI bindings or value storage are missing.");
         return;
     }
     Scanner& scanner = Scanner::instance();
@@ -192,20 +185,10 @@ void ArmorHUD::onScansReady()
 
     log().info(L"ArmorHUD: durability {}", m_maxDamageSlot != 0 && m_damageValue != nullptr ? L"ready" : L"missing");
     if (m_inventoryField == 0) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("ArmorHUD.failure222", L"ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable", "ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable");
-            }
-        } while (false);
+        notice::failOnce("ArmorHUD.failure222", L"ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable", "ArmorHUD: the player inventory cannot be located; ArmorHUD is unavailable");
     }
     if (m_equipStride == 0 || m_itemsOffset == 0) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("ArmorHUD.failure226", L"ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable", "ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable");
-            }
-        } while (false);
+        notice::failOnce("ArmorHUD.failure226", L"ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable", "ArmorHUD: the armor container cannot be located; ArmorHUD is unavailable");
     }
 
     if (m_inventoryField == 0 || m_equipStride == 0 || m_itemsOffset == 0) return;
@@ -306,25 +289,16 @@ const void* ArmorHUD::stackOf(int index) const
     if (!memory::copyGuarded(base + kOffhandOffset, &hands[0], sizeof(void*))
         || !memory::copyGuarded(base + kMainhandOffset, &hands[1], sizeof(void*))
         || hands[0] == nullptr || hands[0] != hands[1]) {
-        if (!g_handsMismatchLogged.exchange(true, std::memory_order_relaxed)) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("ArmorHUD.failure335", L"ArmorHUD: cannot read the hands of the player; nothing is shown", "ArmorHUD: cannot read the hands of the player; nothing is shown");
-                }
-            } while (false);
-        }
+        notice::failOnce("ArmorHUD.failure335", L"ArmorHUD: cannot read the hands of the player; nothing is shown", "ArmorHUD: cannot read the hands of the player; nothing is shown");
         return nullptr;
     }
     void* const stackVtable = hands[0];
     if (index == ah::kMainhand) {
         const void* stack = selectedStack(base, stackVtable);
-        if (!stack) { m_readFailed.store(true); do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("ArmorHUD.mainhand", L"ArmorHUD: stopped because the main-hand stack could not be read.", "ArmorHUD: stopped because the main-hand stack could not be read.");
-            }
-        } while (false); }
+        if (!stack) {
+            m_readFailed.store(true);
+            notice::failOnce("ArmorHUD.mainhand", L"ArmorHUD: stopped because the main-hand stack could not be read.", "ArmorHUD: stopped because the main-hand stack could not be read.");
+        }
         return stack;
     }
     if (index == ah::kOffhand) {
@@ -413,23 +387,13 @@ void ArmorHUD::onPlayerViewUpdate()
                 container = nullptr;
             }
         }
-        if (container == nullptr && !g_armorMissingLogged.exchange(true, std::memory_order_relaxed)) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("ArmorHUD.failure434", L"ArmorHUD: the player has no readable armor container; ArmorHUD is stopped", "ArmorHUD: the player has no readable armor container; ArmorHUD is stopped");
-                }
-            } while (false);
+        if (container == nullptr) {
+            notice::failOnce("ArmorHUD.failure434", L"ArmorHUD: the player has no readable armor container; ArmorHUD is stopped", "ArmorHUD: the player has no readable armor container; ArmorHUD is stopped");
         }
     }
     if (wanted() && memory::plausiblePointer(player) && container == nullptr) {
         m_readFailed.store(true);
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("ArmorHUD.armor", L"ArmorHUD: stopped because the armor container could not be read.", "ArmorHUD: stopped because the armor container could not be read.");
-            }
-        } while (false);
+        notice::failOnce("ArmorHUD.armor", L"ArmorHUD: stopped because the armor container could not be read.", "ArmorHUD: stopped because the armor container could not be read.");
         publish(); return;
     }
     m_armorOwner.store(player, std::memory_order_release);
@@ -439,12 +403,7 @@ void ArmorHUD::onPlayerViewUpdate()
         for (int i = 0; i < ah::kItems; ++i) {
             if (stackOf(i) == nullptr) {
                 m_readFailed.store(true);
-                do {
-                    static std::atomic_bool nbFixedTold{false};
-                    if (!nbFixedTold.exchange(true)) {
-                        notice::failOnce("ArmorHUD.equipment", L"ArmorHUD: stopped because an equipment stack could not be read.", "ArmorHUD: stopped because an equipment stack could not be read.");
-                    }
-                } while (false);
+                notice::failOnce("ArmorHUD.equipment", L"ArmorHUD: stopped because an equipment stack could not be read.", "ArmorHUD: stopped because an equipment stack could not be read.");
                 publish(); return;
             }
         }
@@ -520,20 +479,10 @@ void ArmorHUD::onHudCreated(void* ctrl)
         if (ok == kWanted) {
             log().info(L"ArmorHUD: bound {} values to the HUD controller", ok);
         } else {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("ArmorHUD.failure518", std::format(L"ArmorHUD: bound only {} of {} values to the HUD controller", ok, kWanted), "ArmorHUD: some values could not be bound to the HUD controller");
-                }
-            } while (false);
+            notice::failOnce("ArmorHUD.failure518", std::format(L"ArmorHUD: bound only {} of {} values to the HUD controller", ok, kWanted), "ArmorHUD: some values could not be bound to the HUD controller");
         }
         if (mc == nullptr) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("ArmorHUD.failure521", L"ArmorHUD: the HUD container manager is unknown; the items stay empty", "ArmorHUD: the HUD container manager is unknown; the items stay empty");
-                }
-            } while (false);
+            notice::failOnce("ArmorHUD.failure521", L"ArmorHUD: the HUD container manager is unknown; the items stay empty", "ArmorHUD: the HUD container manager is unknown; the items stay empty");
         }
     }
 }

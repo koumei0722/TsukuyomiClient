@@ -60,7 +60,6 @@ private:
     void readSettings(const tsukuyomi::Json& section);
     long long m_cfgStamp = 0;
     unsigned long long m_cfgCheckMs = 0;
-    bool m_cfgWarned = false;
 
     enum class Phase { Idle, Waiting, Running, Closing, Finished };
     Phase m_phase = Phase::Idle;
@@ -99,6 +98,15 @@ private:
         containerui::Click kind = containerui::Click::Left;
         When when = When::Always;
     };
+    struct CursorItem {
+        std::uintptr_t key = 0;
+        std::uint64_t tag = 0;
+        int aux = 0;
+        int count = 0;
+        bool operator==(const CursorItem&) const = default;
+    };
+    static CursorItem cursorItem(const void* stack);
+
     struct Op {
         bool active = false;
         bool box = false;
@@ -108,6 +116,7 @@ private:
         int placed = 0;
         bool partial = false;
         int before = 0;
+        CursorItem grabbed;
         std::deque<Press> presses;
         bool aborted = false;
     };

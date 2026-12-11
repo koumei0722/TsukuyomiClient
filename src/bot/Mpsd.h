@@ -16,6 +16,6 @@ std::optional<std::string> nonceFor(const tsukuyomi::Json& session, const std::s
 
 struct ActiveMember { std::string connection, subscription; };
 Result<std::string> joinAndGetNonce(IHttp&, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId,
-    const std::function<bool(std::chrono::milliseconds)>& wait, const ActiveMember* active = nullptr);
+    const std::function<bool(std::chrono::milliseconds)>& wait, const ActiveMember& active);
 Result<bool> leave(IHttp&, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId);
 }

@@ -32,7 +32,7 @@ struct DryWrite {
 };
 class DryRun {
 public:
-    explicit DryRun(bool apply);
+    explicit DryRun(bool apply, bool quiet = false);
     ~DryRun();
     DryRun(const DryRun&) = delete;
     DryRun& operator=(const DryRun&) = delete;
@@ -57,7 +57,8 @@ bool callGameModeDestroyBlock(void* gameMode, const void* pos, std::uint8_t face
 bool hasGameModeContinueDestroyBlock();
 bool hasGameModeDestroyBlock();
 
-int callUseItem(void* gameMode, void* itemStack, int extra);
+void* callUseItem(void* gameMode, void* result, void* itemStack, int extra);
+bool hasUseItemHooks();
 
 int callUseItemTransaction(void* gameMode, void* itemStack, int extra);
 
@@ -78,7 +79,7 @@ bool popTopScreen();
 int sceneStackCount();
 
 bool offstackScreenHeld();
-void closeOffstackScreen();
+bool closeOffstackScreen();
 void serviceOffstackRelease();
 bool tickOffstackScreen();
 void releaseOffstackScreen(const wchar_t* why);

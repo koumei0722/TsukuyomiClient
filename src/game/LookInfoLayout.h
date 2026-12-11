@@ -13,6 +13,7 @@ inline constexpr int kMobWidths[] = {48, 36, 28, 22, 17, 13, 10, 8, 6, 4, 3, 2};
 inline constexpr int kMobVariants = static_cast<int>(sizeof(kMobWidths) / sizeof(kMobWidths[0]));
 inline constexpr float kMobTarget = 30.0f;
 inline constexpr int kMobFoot = 3;
+inline constexpr float kPlayerEyeLift = 1.62f;
 
 inline constexpr int kDefaultAnchor = 1;
 inline constexpr int kDefaultOffsetX = 0;
@@ -31,7 +32,9 @@ inline constexpr int kIconSlot = kFirstBool + 8;
 inline constexpr int kIdSlot = kFirstBool + 10, kCategorySlot = kFirstBool + 11, kHealthSlot = kFirstBool + 12;
 inline constexpr int kExtraSlot = kFirstBool + 13;
 inline constexpr int kMobVariantSlot = kFirstBool + 14;
-inline constexpr int kBoolCount = 14 + kMobVariants;
+inline constexpr int kMobPlayerSlot = kMobVariantSlot + kMobVariants;
+inline constexpr int kMobOtherSlot = kMobPlayerSlot + 1;
+inline constexpr int kBoolCount = 16 + kMobVariants;
 inline constexpr int kOffsetXSlot = kFirstFloat, kOffsetYSlot = kFirstFloat + 1;
 inline constexpr int kFloatCount = 2;
 inline constexpr int kNameText = kFirstText, kIdText = kFirstText + 1, kCategoryText = kFirstText + 2;
@@ -59,6 +62,9 @@ inline constexpr const char* kBindEntityId = "#tk_li_eid";
 inline constexpr const char* kBindExtra = "#tk_li_ex";
 
 std::string mobVariantBinding(int variant);
+inline constexpr const char* kBindMobPlayer = "#tk_li_mp";
+inline constexpr const char* kBindMobOther = "#tk_li_mo";
+int mobOffsetY(int width, bool player);
 
 std::string layoutJson();
 

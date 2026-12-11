@@ -193,7 +193,7 @@ void worldedit::addTkCompletion(chatcommand::TkCommandSpec& spec, std::uint32_t 
     const auto block = [&](const char* label) {
         return CompletionParam{label, blockIndex.value_or(0), false, blockIndex ? ParamType::Enum : ParamType::String};
     };
-    const CompletionParam states{"states", 0, true, ParamType::String};
+    const CompletionParam states{"states", 0, true, ParamType::BlockStates};
     auto& overloads = spec.overloads;
     overloads.push_back({we, simple});
     overloads.push_back({we, clear});
@@ -713,7 +713,7 @@ Reply WorldEdit::moveSelection(const std::string& action, const Box& box, std::s
     } else {
         for (const auto& tile : splitFill(box)) job.commands.push_back(fillCommand(tile, {"minecraft:air", {}}));
         job.loadStart = job.commands.size();
-        for (std::size_t i = 0; i < tiles.size(); ++i) job.recovery.push_back({tiles[i], names[i]});
+        for (std::size_t i = 0; i < tiles.size(); ++i) job.recovery.emplace_back(Tile{tiles[i], names[i]});
         const auto step = unit(dir);
         place({std::int64_t(step[0]) * *amount, std::int64_t(step[1]) * *amount, std::int64_t(step[2]) * *amount});
         job.moveTo = shift(box, *amount, dir);
@@ -988,14 +988,20 @@ void WorldEdit::readReplies(Job& job)
             ++job.failed;
             if (job.firstFailure.empty()) job.firstFailure = failureText(*output);
             if (index == 0 && job.end == JobEnd::Finished) job.end = JobEnd::FirstCommandFailed;
-        } else if (index >= job.cleanupStart && index - job.cleanupStart < job.oldNames.size()) {
-            std::erase(m_savedNames, job.oldNames[index - job.cleanupStart]);
+        } else if (index >= job.cleanupStart) {
+            const auto deleted = index - job.cleanupStart;
+            if (deleted < job.oldNames.size()) std::erase(m_savedNames, job.oldNames[deleted]);
+            if (deleted < job.recovery.size()) job.recovery[deleted].reset();
         } else if (job.draft && index < job.saveEnd) {
             m_savedNames.push_back(job.draft->tiles[index].name);
         }
         if (job.draft && job.received == job.saveEnd && !job.failed) {
             m_clipboard = std::move(*job.draft);
             job.draft.reset();
+        }
+        if (job.moveTo && job.received == job.cleanupStart && !job.failed) {
+            setSelection(*job.moveTo);
+            job.moveTo.reset();
         }
         job.waitFrom = GameData::instance().replyMark();
     }
@@ -1013,7 +1019,7 @@ void WorldEdit::stepJob()
         if (!waiting) finishJob(job.end);
         return;
     }
-    if (job.saveEnd && (job.failed || job.unconfirmed)) {
+    if (job.saveEnd && (job.unconfirmed || (job.failed && job.sent <= job.cleanupStart))) {
         finishJob(JobEnd::StructureUnconfirmed);
         return;
     }
@@ -1078,16 +1084,18 @@ void WorldEdit::finishJob(JobEnd end)
     if (unknown) suffix.push_back({"tsukuyomi.chat.worldEdit.unconfirmedCount", ", %s unconfirmed", {std::to_string(unknown)}});
     if (job.unconfirmed) suffix.push_back({"tsukuyomi.chat.worldEdit.repliesUnavailable", ". Command replies unavailable; results are unconfirmed"});
     if (!job.firstFailure.empty()) suffix.push_back({"tsukuyomi.chat.worldEdit.firstFailure", ". First failure: %s", {job.firstFailure}});
-    if (!job.recovery.empty() && job.sent > job.saveEnd && (job.received < job.cleanupStart || job.failed || job.unconfirmed)) {
+    if (job.sent > job.saveEnd) {
         std::string recovery;
         for (const auto& tile : job.recovery) {
-            const auto& p = tile.box.lo;
-            recovery += "\n" + loadCommand(tile.name, {p[0], p[1], p[2]}, {});
+            if (!tile) continue;
+            const auto& p = tile->box.lo;
+            recovery += "\n" + loadCommand(tile->name, {p[0], p[1], p[2]}, {});
         }
-        log().warn(L"WorldEdit recovery:{}", toUtf16(recovery));
-        suffix.push_back({"tsukuyomi.chat.worldEdit.recoveryCommands", ". Recovery commands for the original positions are in the log"});
+        if (!recovery.empty()) {
+            log().warn(L"WorldEdit recovery:{}", toUtf16(recovery));
+            suffix.push_back({"tsukuyomi.chat.worldEdit.recoveryCommands", ". Recovery commands for the original positions are in the log"});
+        }
     }
-    if (end == JobEnd::Finished && job.moveTo && !job.unconfirmed && job.failed == 0) setSelection(*job.moveTo);
     bot::net::setCommandOutputTap(false);
     m_job.reset();
     auto english = message.english();

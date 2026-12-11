@@ -143,8 +143,8 @@ void ItemScroller::storeRecipeFromGrid(bool clearIfEmpty)
         m_recipes[static_cast<size_t>(m_selectedRecipe)] = rec;
         m_recipesDirty = true;
     }
-    log().info(L"ItemScroller: stored recipe {} = {} x{} (nbt {:016x}{})", m_selectedRecipe + 1,
-               toUtf16(rec.result.name), rec.resultCount, rec.result.tag, rec.result.tagKnown ? L"" : L" unknown");
+    log().info(L"ItemScroller: stored recipe {} = {} x{} (nbt {:016x})", m_selectedRecipe + 1,
+               toUtf16(rec.result.name), rec.resultCount, rec.result.tag);
     enqueueClearGrid();
 }
 
@@ -755,6 +755,11 @@ void ItemScroller::massCraftTick()
         return;
     }
     if (m_craftPendingTimedOut) return;
+    if (!recipeFitsGrid(selectedRecipe(), static_cast<int>(gridSlots().size()))) {
+        m_mcActiveWas = false;
+        endMassCraftSession();
+        return;
+    }
     if (!m_mcActiveWas) {
         m_mcActiveWas = true;
     }

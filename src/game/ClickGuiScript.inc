@@ -1,10 +1,13 @@
 R"JS(
+
 (function () {
   var E = window.engine;
   if (!E || !document.head || window.__tkGuiDone) return;
   window.__tkGuiDone = true;
 
   var state = window.__tkGuiInit;
+)JS"
+R"JS(
   function T(k, en) { return (state && state.tx && state.tx[k]) || en; }
   var gui, style, accStyle;
   var syncRows = {}, syncMods = {};
@@ -15,6 +18,8 @@ R"JS(
   var closing = false;
   var restored = false;
   var typing = null;
+)JS"
+R"JS(
   var leftAt = 0;
 
   function send(s) { try { E.TriggerEvent('tk:' + s); } catch (e) {} }
@@ -82,7 +87,8 @@ R"JS(
       '.scr-i{transition:transform 130ms ease-out;}',
       '.a-col{position:absolute;width:15vw;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,0.5);opacity:0;transform:translateY(-1.2vh);transition:transform 90ms ease-out,opacity 90ms ease-out;}',
       '#tk-gui.in .a-col{opacity:1;transform:translateY(0);}',
-      '.a-col>.scr{border-radius:0 0 8px 8px;}',
+)JS"
+R"JS(      '.a-col>.scr{border-radius:0 0 8px 8px;}',
       '.a-head{display:flex;flex-direction:row;align-items:center;height:4.2vh;padding-left:0.9vw;color:#ffffff;font-size:2vh;border-radius:8px 8px 0 0;}',
       '.a-mod{display:flex;flex-direction:row;align-items:center;justify-content:space-between;height:3.5vh;padding:0 0.7vw 0 0.9vw;color:' + dim + ';font-size:1.7vh;transition:background-color 130ms ease-out,color 130ms ease-out,padding-left 130ms ease-out;}',
       '.a-mod:hover{background-color:' + soft + ';padding-left:1.2vw;}',
@@ -144,6 +150,7 @@ R"JS(
   }
 )JS"
 R"JS(
+
   function bindFold(fold, inner) {
     var isOpen = false;
     function set(open) {
@@ -189,8 +196,12 @@ R"JS(
     return clamp;
   }
 
+)JS"
+R"JS(
   function narrow() { return state.layout === 0 && !state.page; }
 
+)JS"
+R"JS(
   function choiceSlider(it) {
     var row = el('i-row i-tall'), head = el('i-head'), vt = el('', '');
     if (it.a === false) row.classList.add('off');
@@ -226,6 +237,8 @@ R"JS(
     return row;
   }
 
+)JS"
+R"JS(
   function label(text) {
     if (!text || /\s/.test(text) || text.length < 16 || !/[a-z][A-Z]/.test(text)) return el('i-l', text);
     var box = el('i-l i-split');
@@ -233,6 +246,8 @@ R"JS(
     return box;
   }
 
+)JS"
+R"JS(
   function itemRow(it) {
     var key = ctx + it.id, row = itemRowOf(it), sync = syncRows[key];
     if (sync) syncRows[key] = function (n) { row.classList.toggle('off', n.a === false); sync(n); };
@@ -240,6 +255,8 @@ R"JS(
     return row;
   }
 
+)JS"
+R"JS(
   var fitRows = [];
   function fitLater(row) {
     fitRows.push(row);
@@ -279,7 +296,8 @@ R"JS(
     if (it.k === 'cyc' && it.cs && it.sl) return choiceSlider(it);
     if (it.k === 'cyc') {
       row = el('i-row'); row.appendChild(label(it.l)); na(row);
-      if (it.cs && narrow()) {
+)JS"
+R"JS(      if (it.cs && narrow()) {
         var cb = el('btn cyc-b'), cv = el('', '');
         cb.appendChild(cv);
         it.cs.forEach(function (c) { cb.appendChild(el('cyc-s', c)); });
@@ -375,7 +393,7 @@ R"JS(
     if (it.k === 'txt') {
       row = el('i-row' + (narrow() ? ' i-stack' : '')); row.appendChild(label(it.l)); na(row);
       var rt = el('r-row'), swatch = null;
-      if (/color$/i.test(it.l)) { swatch = el('swatch'); rt.appendChild(swatch); }
+      if (it.color) { swatch = el('swatch'); rt.appendChild(swatch); }
       var input = document.createElement('input');
       input.type = 'text'; input.className = 'txt'; input.value = it.v;
       input.addEventListener('mousedown', function (e) { e.stopPropagation(); typing = input; });
@@ -408,6 +426,7 @@ R"JS(
   }
 )JS"
 R"JS(
+
   function modSub(mod) {
     var fold = el('fold'), inner = el(''), myCtx = ctx, built = false;
     function fill() {
@@ -426,7 +445,8 @@ R"JS(
     if (open) { fill(); fold.classList.add('auto'); setFold.mark(); }
     return {
       fold: fold, empty: mod.items.length === 0, open: open,
-      toggle: function () { open = !open; openMods[key] = open; if (open) fill(); setFold(open); return open; }
+      toggle: function () { open = !open; openMods[key] = open; if (open) fill(); setFold(open); return open; },
+      update: function (latest) { if (!built && mod.items.length) mod = latest; }
     };
   }
 
@@ -470,6 +490,8 @@ R"JS(
       c.mods.forEach(function (m) {
         var row = el('a-mod' + (m.on ? ' on' : '') + (m.a === false ? ' na' : ''));
         row.appendChild(el('', m.t || m.name));
+)JS"
+R"JS(
         var chev = el('chev', m.items.length && !m.open ? '>' : '');
         row.appendChild(chev);
         var sub = modSub(m.open ? {id: m.id, name: m.name, items: []} : m);
@@ -484,7 +506,7 @@ R"JS(
           else if (m.open) send('hudeditor');
           else toggleMod(m, row);
         });
-        syncMods[ctx + m.id] = function (n) { m = n; row.classList.toggle('on', !!n.on); row.classList.toggle('na', n.a === false); };
+        syncMods[ctx + m.id] = function (n) { m = n; sub.update(n); row.classList.toggle('on', !!n.on); row.classList.toggle('na', n.a === false); };
         lst.appendChild(row); lst.appendChild(sub.fold);
       });
       scr.appendChild(lst); col.appendChild(scr);
@@ -500,6 +522,8 @@ R"JS(
     var body = el(''); body.id = 'b-body';
     side.appendChild(title); side.appendChild(mark);
     var pages = [], tabs = [], fills = [], cur = -1;
+)JS"
+R"JS(
     var editor = null;
     var cats = state.cats.map(function (c) {
       return { name: c.name, t: c.t, mods: c.mods.filter(function (m) { if (m.open) editor = m; return !m.open; }) };
@@ -532,7 +556,8 @@ R"JS(
       if (!c.mods.length) lst.appendChild(el('b-empty', T('noFavorites', 'No favorites yet. Turn on Favorite in a module.')));
       c.mods.forEach(function (m) {
         var card = el('b-card');
-        var row = el('b-mod' + (m.a === false ? ' na' : ''));
+)JS"
+R"JS(        var row = el('b-mod' + (m.a === false ? ' na' : ''));
         var left = el('b-left');
         left.appendChild(el('chev', m.items.length ? '>' : ''));
         left.appendChild(el('', m.t || m.name));
@@ -553,7 +578,7 @@ R"JS(
           row.classList.toggle('open', sub.toggle());
           setTimeout(clamp, 240);
         });
-        syncMods[ctx + m.id] = function (n) { m = n; sw.classList.toggle('on', !!n.on); row.classList.toggle('na', n.a === false); };
+        syncMods[ctx + m.id] = function (n) { m = n; sub.update(n); sw.classList.toggle('on', !!n.on); row.classList.toggle('na', n.a === false); };
         card.appendChild(row); card.appendChild(sub.fold);
         lst.appendChild(card);
       });
@@ -592,6 +617,7 @@ R"JS(
 
 )JS"
 R"JS(
+
   var syncPage = null;
   function pageShape(r) {
     if (r.k === 'grid') return r.k + r.items.map(pageShape).join('|');
@@ -670,6 +696,8 @@ R"JS(
       input.addEventListener('mousedown', function (e) { e.stopPropagation(); typing = input; });
       input.addEventListener('blur', function () { commit(); if (typing === input) typing = null; leftAt = Date.now(); });
       input.addEventListener('change', commit);
+)JS"
+R"JS(
       input.__tkEnter = function () {
         if (!r.go) { if (typing === input) leaveField(); return; }
         commit(); send('x:' + enc(r.go + ':')); input.value = ''; r.v = '';
@@ -695,7 +723,8 @@ R"JS(
     win.id = 'b-win'; side.id = 'b-side'; body.id = 'b-body';
     var title = el('', p.title); title.id = 'b-title'; side.appendChild(title);
     var sub = el('pg-sub', p.sub); side.appendChild(sub);
-    var pv = null, pvImg = null, pvLabel = null;
+)JS"
+R"JS(    var pv = null, pvImg = null, pvLabel = null;
     if (p.preview) {
       pv = el('pg-pv'); var pvBox = el('pg-pv-box'); pvImg = el('pg-pv-img', null, 'img'); pvLabel = el('pg-pv-l');
       pvImg.style.display = 'none'; pvBox.appendChild(pvImg); pv.appendChild(pvBox); pv.appendChild(pvLabel); side.appendChild(pv);
@@ -760,6 +789,7 @@ R"JS(
   }
 )JS"
 R"JS(
+
   function build() {
     while (gui.firstChild) gui.removeChild(gui.firstChild);
     syncRows = {}; syncMods = {}; syncPage = null;
@@ -775,6 +805,8 @@ R"JS(
     }).join();
   }
 
+)JS"
+R"JS(
   function liveCss(acc, pan, op) {
     var hov = mix(acc, '#ffffff', 0.18), under = mix(pan, '#000000', 0.3);
     return [
@@ -796,6 +828,8 @@ R"JS(
     ].join('');
   }
 
+)JS"
+R"JS(
   function hslHex(h, s, l) {
     var c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
     var r = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
@@ -806,6 +840,8 @@ R"JS(
     }
     return o;
   }
+)JS"
+R"JS(
   function liveTheme() {
     var t = state.theme, op = t.opacity / 100;
     if (!t.rainbow) return liveCss(t.accent, t.panel, op);
@@ -816,6 +852,8 @@ R"JS(
   function rainbowTick() {
     if (closing || restored || !state.theme.rainbow) { rainbowRunning = false; return; }
     var now = Date.now();
+)JS"
+R"JS(
     if (now - rainbowAt >= 40) { rainbowAt = now; accStyle.textContent = liveTheme(); }
     requestAnimationFrame(rainbowTick);
   }
@@ -878,14 +916,22 @@ R"JS(
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('keyup', onKeyUp, true);
       gui.remove();
+)JS"
+R"JS(
       requestAnimationFrame(function () { if (!restored) send('close'); });
     }, 50);
   }
   window.__tkGuiClose = close;
+)JS"
+R"JS(
   window.__tkGuiKeyClose = function () { if (!typing && !listening) close(); };
+)JS"
+R"JS(
   function onSubmitted() { if (typing && typing.__tkEnter) typing.__tkEnter(); }
   function onDismissed() { if (typing) leaveField(); }
   try { E.on('core:keyboard:submitted', onSubmitted); E.on('core:keyboard:dismissed', onDismissed); } catch (e) { send('l:' + enc('keyboard events: ' + e)); }
+)JS"
+R"JS(
   window.__tkGuiRestore = function (held) {
     closing = true;
     restored = true;
@@ -953,7 +999,11 @@ R"JS(
   accStyle.id = 'tk-gui-accent';
   document.head.appendChild(accStyle);
   applyTheme();
+)JS"
+R"JS(
   gui = el('in'); gui.id = 'tk-gui';
+)JS"
+R"JS(
   var loc = window.__tkGuiLocale || '';
   var jp = 'Noto Sans JP', tc = 'Noto Sans TC', sc = 'Noto Sans SC', kr = 'Noto Sans KR', ar = 'Noto Sans AR', latin = 'Noto Sans';
   var order = loc.indexOf('ja') === 0 ? [jp, tc, sc, kr, latin] : loc === 'zh_TW' ? [tc, sc, jp, kr, latin] :
@@ -961,7 +1011,8 @@ R"JS(
     loc.indexOf('ar_') === 0 ? [ar, latin, kr, tc, sc, jp] : [latin, sc, tc, jp, kr, ar];
   gui.style.setProperty('--localeSpecificNotoSansFonts',
     order.concat(['Noto Sans Mongolian', 'Noto Sans Syriac', 'Noto Sans TamilSupplement']).join(','));
-  if (!document.body) {
+)JS"
+R"JS(  if (!document.body) {
     var body = document.createElement('body'), rootDiv = document.createElement('div');
     rootDiv.id = 'root';
     body.appendChild(rootDiv);
@@ -975,6 +1026,5 @@ R"JS(
     if (typing && e.target !== typing) leaveField();
   }
   document.addEventListener('mousedown', onMouseDown, true);
-  send('ready');
 })();
 )JS"

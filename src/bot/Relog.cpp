@@ -18,15 +18,28 @@ std::optional<ServerAddress> parseServerAddress(std::string_view text)
     const auto colon = text.rfind(':');
     if (colon == std::string_view::npos || colon == 0) return std::nullopt;
     auto host = text.substr(0, colon);
-    if (const auto first = host.find(':'); first != std::string_view::npos && host.substr(0, first).find('.') != std::string_view::npos)
+    const auto readPort = [](std::string_view value) -> std::optional<std::uint16_t> {
+        if (value.empty()) return std::nullopt;
+        unsigned port = 0;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), port);
+        if (error != std::errc{} || end != value.data() + value.size() || port == 0 || port > 0xffff) return std::nullopt;
+        return static_cast<std::uint16_t>(port);
+    };
+    const auto port = readPort(text.substr(colon + 1));
+    if (!port) return std::nullopt;
+    if (host.front() == '[') {
+        const auto bracket = host.find(']');
+        if (bracket == std::string_view::npos) return std::nullopt;
+        const auto suffix = host.substr(bracket + 1);
+        if (!suffix.empty() && (suffix.front() != ':' || !readPort(suffix.substr(1)))) return std::nullopt;
+        host = host.substr(1, bracket - 1);
+    } else if (const auto first = host.find(':'); first != std::string_view::npos
+        && host.find(':', first + 1) == std::string_view::npos) {
+        if (!readPort(host.substr(first + 1))) return std::nullopt;
         host = host.substr(0, first);
-    const auto portText = text.substr(colon + 1);
-    unsigned port = 0;
-    const auto [end, error] = std::from_chars(portText.data(), portText.data() + portText.size(), port);
-    if (error != std::errc{} || end != portText.data() + portText.size() || port == 0 || port > 0xffff) return std::nullopt;
-    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
+    }
     if (host.empty()) return std::nullopt;
-    return ServerAddress{std::string(host), static_cast<std::uint16_t>(port)};
+    return ServerAddress{std::string(host), *port};
 }
 std::optional<LoginParts> splitRequest(std::string_view text)
 {

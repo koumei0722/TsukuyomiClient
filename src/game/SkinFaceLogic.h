@@ -18,6 +18,7 @@ struct Texture {
     std::function<bool(int x, int y, std::uint8_t* rgba)> sample;
 };
 
-bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& textures, int side, std::uint8_t* out);
+bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& textures, int side, std::uint8_t* out,
+                 bool* hasFace = nullptr);
 
 }

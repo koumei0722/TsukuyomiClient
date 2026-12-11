@@ -44,6 +44,16 @@ bool readUntil(void* gameMode, std::size_t untilOff, std::int64_t& out)
     }
 }
 
+bool readProgress(void* gameMode, std::size_t progressOff, float& out)
+{
+    __try {
+        out = *reinterpret_cast<float*>(reinterpret_cast<std::byte*>(gameMode) + progressOff);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool readPos(const void* pos, fastblockbreak::BlockPos& out)
 {
     if (pos == nullptr) return false;
@@ -106,6 +116,7 @@ void FastBlockBreak::onScansReady()
 
     m_playerOff = offsets.player;
     m_untilOff = offsets.until;
+    m_progressOff = offsets.progress;
     m_ready.store(true, std::memory_order_release);
     m_active.store(enabled(), std::memory_order_release);
 
@@ -152,14 +163,15 @@ bool FastBlockBreak::onContinueDestroyBlock(void* gameMode, const void* pos, std
             m_armedGm = nullptr;
             const auto stop = Scanner::instance().addressAs<StopFn>(Target::GameModeStopDestroyBlock);
             stop(gameMode, &m_brokenPos);
-            const auto start = Scanner::instance().addressAs<StartFn>(Target::GameModeStartDestroyWrapper);
-            const bool started = start(gameMode, pos, nullptr, face, out);
             if (m_skipLogs < 8) {
                 ++m_skipLogs;
-                log().info(L"FastBlockBreak: skipped the wait ({} ms left) at {},{},{} (started {})",
-                           (until - now) / 1000000, nextPos.x, nextPos.y, nextPos.z, started);
+                log().info(L"FastBlockBreak: skipped the wait ({} ms left) at {},{},{} ({})", (until - now) / 1000000,
+                           nextPos.x, nextPos.y, nextPos.z, m_brokeInstantly ? L"instant" : L"restart");
             }
-            return started;
+            if (!m_brokeInstantly) {
+                const auto start = Scanner::instance().addressAs<StartFn>(Target::GameModeStartDestroyWrapper);
+                return start(gameMode, pos, nullptr, face, out);
+            }
         }
     }
 
@@ -171,11 +183,14 @@ bool FastBlockBreak::onContinueDestroyBlock(void* gameMode, const void* pos, std
 
 bool FastBlockBreak::onDestroyBlock(void* gameMode, const void* pos, std::uint8_t face)
 {
+    float progress = 0.0F;
+    const bool progressKnown = t_localContinueGm == gameMode && readProgress(gameMode, m_progressOff, progress);
     const bool result = hooks::callGameModeDestroyBlock(gameMode, pos, face);
-    if (t_localContinueGm == gameMode) {
+    if (progressKnown && t_localContinueGm == gameMode) {
         fastblockbreak::BlockPos brokenPos;
         if (readPos(pos, brokenPos)) {
             m_brokenPos = brokenPos;
+            m_brokeInstantly = fastblockbreak::brokeInstantly(progress);
             m_armedGm = gameMode;
         }
     }

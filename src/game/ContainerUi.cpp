@@ -1,5 +1,5 @@
 #include "game/ContainerUi.h"
-#include "input/GamePointer.h"
+#include "core/Client.h"
 #include "core/Notice.h"
 #include "game/EnchantKey.h"
 
@@ -49,11 +49,12 @@ MatchesFn g_matches = nullptr;
 const void* g_matchFlags = nullptr;
 std::ptrdiff_t g_smOffset = -1;
 std::ptrdiff_t g_mcOffset = -1;
-bool g_ready = false;
+std::atomic_bool g_ready{false};
 
 std::recursive_mutex g_listenerMutex;
 Listener* g_listener = nullptr;
 SlotInterceptor g_interceptor = nullptr;
+std::atomic<bool> g_readOnly{false};
 constexpr std::size_t kMaxObservers = 8;
 Listener* g_observers[kMaxObservers] = {};
 
@@ -61,7 +62,7 @@ constexpr std::ptrdiff_t kStackItemOffset = 0x08;
 constexpr std::ptrdiff_t kStackAuxOffset = 0x20;
 constexpr std::ptrdiff_t kStackCountOffset = 0x22;
 constexpr std::ptrdiff_t kStackNetTagOffset = 0x90;
-constexpr std::ptrdiff_t kItemNameOffset = 0x128;
+constexpr std::ptrdiff_t kItemNameOffset = 0x130;
 
 constexpr int kMaxCollection = 64;
 
@@ -238,9 +239,9 @@ struct ScreenState {
     void* sm = nullptr;
     void* ctrl = nullptr;
     void* mc = nullptr;
-    std::uintptr_t kind = 0;
     const void* emptyItem = nullptr;
     std::unordered_map<std::string, int> sizes;
+    void* view = nullptr;
 };
 ScreenState g_screen;
 
@@ -254,14 +255,23 @@ const std::string& intern(const std::string& s)
     return it->second;
 }
 
-std::string g_hoverColl;
-int g_hoverIndex = -1;
-POINT g_hoverCursor{};
-bool g_hoverCursorKnown = false;
-int g_pitch = 0;
-std::string g_lastPitchColl;
-int g_lastPitchIndex = -1;
-POINT g_lastPitchCursor{};
+using ScreenViewButtonFn = std::uint64_t(__fastcall*)(void* view, std::uint32_t id, std::uint8_t down,
+                                                      std::uint8_t inputMode);
+ScreenViewButtonFn g_viewButton = nullptr;
+constexpr std::uint32_t kProbeButton = buttonId("button.menu_inventory_drop");
+thread_local void* t_dispatchView = nullptr;
+std::ptrdiff_t g_viewCtrlOffset = 0;
+struct PointerProbe {
+    bool active = false;
+    std::uint64_t tick = 0;
+    bool slot = false;
+    std::string coll;
+    int index = -1;
+    std::uintptr_t fn = 0;
+    std::uintptr_t arg = 0;
+};
+PointerProbe g_probe;
+std::uint64_t g_tickSerial = 1;
 
 std::atomic<int> g_synthDepth{0};
 
@@ -290,10 +300,7 @@ void forgetScreen()
     const bool had = (g_screen.ctrl != nullptr);
     g_screen = ScreenState{};
     g_pending = PendingPress{};
-    g_hoverColl.clear();
-    g_hoverIndex = -1;
-    g_lastPitchColl.clear();
-    g_lastPitchIndex = -1;
+    g_probe = PointerProbe{};
     std::lock_guard listenerLock(g_listenerMutex);
     if (had && g_listener != nullptr) {
         g_listener->onScreenLost();
@@ -420,6 +427,13 @@ void __fastcall moveCollection(GameCallable* src, GameCallable* dst)
 int __fastcall invokeButton(GameCallable* self, void*)
 {
     const BindSlot* s = slotOf(self);
+    if (g_probe.active) {
+        if (s != nullptr && s->fn != 0 && !g_probe.slot && g_probe.fn == 0) {
+            g_probe.fn = s->fn;
+            g_probe.arg = s->arg;
+        }
+        return 0;
+    }
     if (s != nullptr && s->fn != 0) {
         reinterpret_cast<ButtonHandler>(s->fn)(s->arg);
     }
@@ -434,6 +448,22 @@ const CallableOps kFloatOps{callableMove, callableDestroy, reinterpret_cast<cons
 const CallableOps kLongTextOps{callableMove, callableDestroy, reinterpret_cast<const void*>(&invokeLongText)};
 const CallableOps kButtonOps{callableMove, callableDestroy,
                              reinterpret_cast<const void*>(&invokeButton)};
+int __fastcall invokeProbe(GameCallable* self, void* const* bag)
+{
+    const BindSlot* s = slotOf(self);
+    if (!g_probe.active || s == nullptr || s->fn == 0 || g_probe.slot || g_probe.fn != 0) {
+        return 0;
+    }
+    std::uint64_t inner = 0;
+    if (bag == nullptr || !readQwordGuarded(bag, inner) || inner == 0) {
+        return 0;
+    }
+    g_probe.fn = s->fn;
+    g_probe.arg = s->arg;
+    reinterpret_cast<ProbeHandler>(s->fn)(s->arg, reinterpret_cast<const void*>(inner));
+    return 0;
+}
+const CallableOps kProbeOps{callableMove, callableDestroy, reinterpret_cast<const void*>(&invokeProbe)};
 const CallableOps kCollIntOps{&moveCollection, callableDestroy,
                               reinterpret_cast<const void*>(&invokeCollInt)};
 
@@ -458,7 +488,7 @@ EventRegFn g_regEvent = nullptr;
 std::ptrdiff_t g_idAuxSlot = -1;
 using ScreenGetItemFn = const void*(__fastcall*)(void* ctrl, const std::string* coll, int index);
 ScreenGetItemFn g_screenGetItem = nullptr;
-bool g_bindReady = false;
+std::atomic_bool g_bindReady{false};
 bool g_refresh = false;
 
 bool callBindGuarded(BindRegFn fn, void* ctrl, const std::uint32_t* hash, GameCallable* getter,
@@ -676,6 +706,22 @@ bool readPointer(const void* at, void*& out)
 }
 
 void* g_constructed = nullptr;
+std::vector<void*> g_boundScreens;
+
+void notifyScreenCreated(void* ctrl)
+{
+    if (!g_ready || !g_bindReady || !g_hudCatchUpArmed.load(std::memory_order_acquire)
+        || Client::instance().unloadRequested()) return;
+    if (std::find(g_boundScreens.begin(), g_boundScreens.end(), ctrl) != g_boundScreens.end()) return;
+    if (g_listener == nullptr && std::all_of(std::begin(g_observers), std::end(g_observers),
+                                            [](const Listener* one) { return one == nullptr; })) return;
+    g_boundScreens.push_back(ctrl);
+    if (g_listener != nullptr) g_listener->onScreenCreated(ctrl);
+    for (Listener* const one : g_observers) {
+        if (one != nullptr) one->onScreenCreated(ctrl);
+    }
+    if (Client::instance().unloadRequested()) Client::instance().markUnsafeToUnload();
+}
 
 void adoptController(void* ctrl, bool wrappedVtable = false)
 {
@@ -698,7 +744,6 @@ void adoptController(void* ctrl, bool wrappedVtable = false)
     g_screen.sm = sm;
     g_screen.ctrl = ctrl;
     g_screen.mc = mc;
-    g_screen.kind = reinterpret_cast<std::uintptr_t>(vt);
     static const std::string kNone = "tk_none_collection";
     bool faulted = false;
     g_screen.emptyItem = callGetItemGuarded(mc, &kNone, 0, faulted);
@@ -731,23 +776,6 @@ std::uint64_t g_foreignSerial = 0;
 ForeignState* g_activeForeign = nullptr;
 ScreenState g_savedScreen;
 PendingPress g_savedPending;
-std::string g_savedHoverColl;
-int g_savedHoverIndex = -1;
-
-void updatePitch(const std::string& coll, int index, POINT cursor)
-{
-    if (coll == g_lastPitchColl && g_lastPitchIndex >= 0 && std::abs(index - g_lastPitchIndex) == 1
-        && (index / 9) == (g_lastPitchIndex / 9)) {
-        const int dx = std::abs(cursor.x - g_lastPitchCursor.x);
-        const int dy = std::abs(cursor.y - g_lastPitchCursor.y);
-        if (dx >= 8 && dx <= 400 && dy * 3 < dx) {
-            g_pitch = (g_pitch == 0) ? dx : (g_pitch * 3 + dx) / 4;
-        }
-    }
-    g_lastPitchColl = coll;
-    g_lastPitchIndex = index;
-    g_lastPitchCursor = cursor;
-}
 
 }
 
@@ -760,8 +788,7 @@ ForeignScreen::ForeignScreen(void* ctrl)
     g_foreignActive = true;
     g_savedScreen = std::move(g_screen);
     g_savedPending = std::exchange(g_pending, PendingPress{});
-    g_savedHoverColl = std::exchange(g_hoverColl, std::string());
-    g_savedHoverIndex = std::exchange(g_hoverIndex, -1);
+    g_probe = PointerProbe{};
     g_screen = ScreenState{};
     g_activeForeign = nullptr;
     ForeignState* oldest = &g_foreign[0];
@@ -791,8 +818,7 @@ ForeignScreen::~ForeignScreen()
     g_screen = std::move(g_savedScreen);
     g_savedScreen = ScreenState{};
     g_pending = std::exchange(g_savedPending, PendingPress{});
-    g_hoverColl = std::exchange(g_savedHoverColl, std::string());
-    g_hoverIndex = std::exchange(g_savedHoverIndex, -1);
+    g_probe = PointerProbe{};
     g_activeForeign = nullptr;
     g_foreignActive = false;
 }
@@ -801,7 +827,14 @@ void setListener(Listener* listener)
 {
     std::lock_guard listenerLock(g_listenerMutex);
     g_listener = listener;
+    if (listener == nullptr && Client::instance().unloadRequested() && !g_boundScreens.empty()) {
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("ContainerUi.unload", L"ContainerUi: a live screen holds registered callbacks",
+                         "The DLL stays loaded because an inventory screen still holds its callbacks");
+    }
 }
+
+void setReadOnly(bool readOnly) { g_readOnly.store(readOnly, std::memory_order_release); }
 
 void setSlotInterceptor(SlotInterceptor interceptor)
 {
@@ -867,10 +900,10 @@ void onScansReady()
         }
     }
     g_storageInfo = scanner.addressAs<StorageInfoFn>(Target::ItemStorageInfo);
-    if (const std::byte* site = scanner.address(Target::ItemStorageComponentSite); site && memory::isReadable(site, 0x58)) {
+    if (const std::byte* site = scanner.address(Target::ItemStorageComponentSite); site && memory::isReadable(site, 0x60)) {
         std::int32_t slot = 0;
-        std::memcpy(&slot, site + 77, 4);
-        const int based = static_cast<std::uint8_t>(site[31]);
+        std::memcpy(&slot, site + 83, 4);
+        const int based = static_cast<std::uint8_t>(site[34]);
         if (based > 0 && based % 8 == 0 && slot > 0 && slot < 0x1000 && slot % 8 == 0) {
             g_componentBasedSlot = based;
             g_getComponentSlot = slot;
@@ -879,6 +912,28 @@ void onScansReady()
                 static std::atomic_bool nbTold{false};
                 if (!nbTold.exchange(true)) notice::failOnce("ContainerUi.unexpectedItemComponentSlotsXX", std::format(L"ContainerUi: unexpected item component slots {:#x} / {:#x}", based, slot), "Inventory features stopped: unexpected item component slots");
             }
+        }
+    }
+    g_viewButton = scanner.addressAs<ScreenViewButtonFn>(Target::ScreenViewButton);
+    if (const std::byte* fn = scanner.address(Target::ScreenViewDispatch); fn != nullptr && memory::isReadable(fn, 0x1000)) {
+        constexpr std::uint8_t kPat[] = {0x48, 0x8B, 0x4E, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0x18, 0x48, 0x89, 0xDA, 0xFF, 0x15};
+        int hits = 0;
+        int disp = 0;
+        for (std::size_t k = 0; k + sizeof(kPat) <= 0x1000; ++k) {
+            bool same = true;
+            for (std::size_t i = 0; i < sizeof(kPat) && same; ++i) {
+                same = (i == 3) || static_cast<std::uint8_t>(fn[k + i]) == kPat[i];
+            }
+            if (same) {
+                ++hits;
+                disp = static_cast<std::uint8_t>(fn[k + 3]);
+            }
+        }
+        if (hits == 1 && disp >= 8 && disp % 8 == 0) {
+            g_viewCtrlOffset = disp;
+        } else {
+            static std::atomic_bool told{false};
+            if (!told.exchange(true)) notice::failOnce("ContainerUi.viewControllerField", std::format(L"ContainerUi: the screen view's controller field was not found ({} matches)", hits), "ItemScroller: hotkeys and the wheel cannot tell which slot is under the cursor");
         }
     }
     g_compoundGet = scanner.addressAs<CompoundGetFn>(Target::CompoundTagGet);
@@ -895,9 +950,9 @@ void onScansReady()
         }
     }
     if (const std::byte* site = scanner.address(Target::ItemCreativeCategoryStore);
-        site != nullptr && memory::isReadable(site + 0x35, 4)) {
+        site != nullptr && memory::isReadable(site + 0x37, 4)) {
         std::int32_t disp = 0;
-        std::memcpy(&disp, site + 0x35, 4);
+        std::memcpy(&disp, site + 0x37, 4);
         if (disp > 0x40 && disp < 0x400) {
             g_itemCategoryOffset = disp;
         }
@@ -932,6 +987,18 @@ void setSmOriginal(SmHandleFn original)
 
 bool onSmHandle(void* sm, std::uint32_t id, int state, const void* coll, int index, int& result)
 {
+    if (g_probe.active) {
+        if (sm == g_screen.sm && !g_probe.slot && g_probe.fn == 0 && index >= 0) {
+            char probed[64]{};
+            if (coll != nullptr && readStdStringGuarded(coll, probed, sizeof(probed)) && probed[0] != '\0') {
+                g_probe.slot = true;
+                g_probe.coll = probed;
+                g_probe.index = index;
+            }
+        }
+        result = 0;
+        return true;
+    }
     if (!g_ready || sm == nullptr || g_synthDepth.load(std::memory_order_relaxed) > 0) {
         return false;
     }
@@ -943,22 +1010,19 @@ bool onSmHandle(void* sm, std::uint32_t id, int state, const void* coll, int ind
     if (g_screen.sm != sm) {
         return false;
     }
-    const std::string collName(name);
-    if (id == button::kHover && state == kStateHeld && index >= 0 && !collName.empty()) {
-        POINT cursor{};
-        g_hoverColl = collName;
-        g_hoverIndex = index;
-        g_hoverCursorKnown = gamepointer::position(cursor);
-        if (g_hoverCursorKnown) {
-            g_hoverCursor = cursor;
-            updatePitch(collName, index, cursor);
-        }
+    if (t_dispatchView != nullptr) {
+        g_screen.view = t_dispatchView;
     }
+    const std::string collName(name);
     std::lock_guard listenerLock(g_listenerMutex);
     for (Listener* const one : g_observers) {
         if (one != nullptr) {
             one->onSlotButton(id, state, collName, index);
         }
+    }
+    if (id != button::kHover && g_readOnly.load(std::memory_order_acquire)) {
+        result = 0;
+        return true;
     }
     if (g_interceptor != nullptr && g_interceptor(id, state, collName, index)) {
         result = 0;
@@ -985,13 +1049,15 @@ std::uint32_t onScreenTickHook(void* ctrl)
     if (!g_ready || ctrl == nullptr) {
         return 0;
     }
+    std::lock_guard listenerLock(g_listenerMutex);
+    if (ctrl == g_constructed) notifyScreenCreated(ctrl);
     if (g_screen.ctrl == nullptr && ctrl == g_constructed) {
         adoptController(ctrl);
     }
     if (ctrl != g_screen.ctrl) {
         return 0;
     }
-    std::lock_guard listenerLock(g_listenerMutex);
+    ++g_tickSerial;
     if (g_listener != nullptr) {
         g_listener->onScreenTick();
     }
@@ -1012,7 +1078,7 @@ void setCtorAddress(const void* ctor)
 
 void setHudCtorAddress(const void* ctor)
 {
-    constexpr std::size_t kHudCtorBytes = 0x5000;
+    constexpr std::size_t kHudCtorBytes = 0x6000;
     const auto* const begin = static_cast<const std::byte*>(ctor);
     if (begin == nullptr || !memory::isReadable(begin, kHudCtorBytes)) {
         {
@@ -1054,7 +1120,7 @@ std::atomic<bool> g_hudMcWarned{false};
 void setHudGetItemSite(const void* site, const void* getItem)
 {
     const auto* const at = static_cast<const std::byte*>(site);
-    constexpr std::size_t kSiteBytes = 18;
+    constexpr std::size_t kSiteBytes = 25;
     if (at == nullptr || getItem == nullptr || !memory::isReadable(at, kSiteBytes)) {
         {
             static std::atomic_bool nbTold{false};
@@ -1065,7 +1131,7 @@ void setHudGetItemSite(const void* site, const void* getItem)
     std::int32_t disp = 0;
     std::int32_t rel = 0;
     std::memcpy(&disp, at + 3, sizeof(disp));
-    std::memcpy(&rel, at + 14, sizeof(rel));
+    std::memcpy(&rel, at + 21, sizeof(rel));
     const std::byte* const callee = at + kSiteBytes + rel;
     if (callee != static_cast<const std::byte*>(getItem)) {
         {
@@ -1177,21 +1243,10 @@ void onHudResolving(void* ctrl)
 
 void onScreenConstructed(void* ctrl)
 {
-    if (!g_ready || ctrl == nullptr) {
-        return;
-    }
-    g_constructed = ctrl;
+    if (ctrl == nullptr) return;
     std::lock_guard listenerLock(g_listenerMutex);
-    if (g_listener != nullptr && g_bindReady) {
-        g_listener->onScreenCreated(ctrl);
-    }
-    if (g_bindReady) {
-        for (Listener* const one : g_observers) {
-            if (one != nullptr) {
-                one->onScreenCreated(ctrl);
-            }
-        }
-    }
+    g_constructed = ctrl;
+    notifyScreenCreated(ctrl);
 }
 
 bool bindingsAvailable()
@@ -1726,23 +1781,20 @@ bool onButtonPressed(void* ctrl, const char* buttonName, ButtonHandler fn, std::
     return true;
 }
 
-bool onButtonHovered(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg)
+bool onButtonProbed(void* ctrl, const char* buttonName, ProbeHandler fn, std::uintptr_t arg)
 {
     if (!g_bindReady || ctrl == nullptr || buttonName == nullptr) {
         return false;
     }
-    const int slot = slotFor("h", buttonName, reinterpret_cast<std::uintptr_t>(fn), arg);
+    const int slot = slotFor("q", buttonName, reinterpret_cast<std::uintptr_t>(fn), arg);
     if (slot < 0) {
         return false;
     }
-    GameCallable first;
-    first.ops = &kButtonOps;
-    first.capture = &g_slots[slot];
-    GameCallable second = first;
-    const std::uint32_t id = buttonId(buttonName);
-    if (!callEventRegGuarded(g_regEvent, ctrl, id, false, 1, &first)
-        || !callEventRegGuarded(g_regEvent, ctrl, id, true, 0, &second)) {
-        noteFault(L"hover registration");
+    GameCallable handler;
+    handler.ops = &kProbeOps;
+    handler.capture = &g_slots[slot];
+    if (!callClickRegGuarded(g_regClick, ctrl, buttonId(buttonName), &handler)) {
+        noteFault(L"probe button registration");
         return false;
     }
     return true;
@@ -1910,6 +1962,10 @@ int idAuxOfItem(const void* item, int aux)
 
 void onScreenDestroyed(void* ctrl)
 {
+    std::lock_guard listenerLock(g_listenerMutex);
+    if (std::erase(g_boundScreens, ctrl) != 0 && Client::instance().unloadRequested()) {
+        Client::instance().markUnsafeToUnload();
+    }
     if (ctrl != nullptr && ctrl == g_constructed) {
         g_constructed = nullptr;
     }
@@ -2652,30 +2708,84 @@ bool dropCursor(bool all)
     return sendButton(all ? button::kCursorDropAll : button::kCursorDropOne, &kEmpty, -1);
 }
 
-bool hovered(std::string& coll, int& index)
+namespace {
+
+bool callViewButtonGuarded(ScreenViewButtonFn fn, void* view, std::uint32_t id, std::uint8_t down)
 {
-    if (!lastHovered(coll, index)) {
+    __try {
+        fn(view, id, down, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    POINT now{};
-    if (!g_hoverCursorKnown || !gamepointer::position(now) || g_pitch <= 0) return false;
-    const int pitch = g_pitch;
-    return std::abs(now.x - g_hoverCursor.x) < pitch && std::abs(now.y - g_hoverCursor.y) < pitch;
 }
 
-bool lastHovered(std::string& coll, int& index)
+void probePointer()
 {
-    if (!hasScreen() || g_hoverIndex < 0 || g_hoverColl.empty()) {
+    if (g_probe.tick == g_tickSerial) {
+        return;
+    }
+    g_probe = PointerProbe{};
+    g_probe.tick = g_tickSerial;
+    if (!hasScreen()) {
+        return;
+    }
+    if (g_pending.id == button::kDropOne) {
+        return;
+    }
+    if (g_screen.view == nullptr || g_viewButton == nullptr) {
+        return;
+    }
+    g_probe.active = true;
+    bool ok = callViewButtonGuarded(g_viewButton, g_screen.view, kProbeButton, 1);
+    ok = ok && callViewButtonGuarded(g_viewButton, g_screen.view, kProbeButton, 0);
+    g_probe.active = false;
+    if (!ok) {
+        g_screen.view = nullptr;
+        noteFault(L"screen view button");
+    }
+}
+
+}
+
+ViewDispatchScope::ViewDispatchScope(void* view)
+    : prev_(std::exchange(t_dispatchView, view))
+{
+    if (!g_ready || view == nullptr || g_viewCtrlOffset == 0 || g_screen.ctrl == nullptr || view == g_screen.view) {
+        return;
+    }
+    std::uint64_t ctrl = 0;
+    if (readQwordGuarded(static_cast<std::byte*>(view) + g_viewCtrlOffset, ctrl)
+        && reinterpret_cast<void*>(ctrl) == g_screen.ctrl) {
+        g_screen.view = view;
+    }
+}
+
+ViewDispatchScope::~ViewDispatchScope()
+{
+    t_dispatchView = prev_;
+}
+
+bool hovered(std::string& coll, int& index)
+{
+    probePointer();
+    if (!g_probe.slot) {
         return false;
     }
-    coll = g_hoverColl;
-    index = g_hoverIndex;
+    coll = g_probe.coll;
+    index = g_probe.index;
     return true;
 }
 
-int slotPitchPixels()
+bool hoveredButton(ButtonHandler& fn, std::uintptr_t& arg)
 {
-    return g_pitch;
+    probePointer();
+    if (g_probe.fn == 0) {
+        return false;
+    }
+    fn = reinterpret_cast<ButtonHandler>(g_probe.fn);
+    arg = g_probe.arg;
+    return true;
 }
 
 }

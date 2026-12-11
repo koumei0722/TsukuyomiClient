@@ -49,6 +49,7 @@ struct DecodedSection {
     std::array<std::uint32_t, 4096> base{};
     std::optional<std::array<std::uint32_t, 4096>> extra;
     std::vector<bedrock::BlockActorData> actors;
+    bool hasBase = false;
 };
 std::optional<DecodedSection> decodeSection(std::span<const std::uint8_t> payload, std::size_t* consumed = nullptr);
 std::optional<std::vector<bedrock::BlockActorData>> readBlockActors(std::span<const std::uint8_t> payload);

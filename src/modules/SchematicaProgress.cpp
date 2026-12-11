@@ -87,7 +87,7 @@ void Schematica::updateProgressHud()
     if (on) {
         const std::uint64_t placed = sameLayer ? progress.layerPlaced : 0, total = sameLayer ? progress.layerTotal : 0;
         writeText(sp::kLayerTextSlot, m_progressLayerText,
-                  sp::layerTitle(layerMode(), axis, offsetLo, offsetHi, worldLo, worldHi, placed, total, counting || !sameLayer));
+                  sp::layerTitle(layerMode(), axis, offsetLo, offsetHi, worldLo, worldHi, placed, total, counting || !sameLayer, &modtext::display));
         const float layerClip = sp::clipOf(placed, total);
         if (layerClip != m_progressLayerClip) { writeFloat(sp::kLayerRatioSlot, layerClip); m_progressLayerClip = layerClip; }
     }

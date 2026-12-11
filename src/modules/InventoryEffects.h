@@ -29,11 +29,7 @@ private:
     InventoryEffects() = default;
 
     struct Row {
-        int id = 0;
-        int duration = 0;
-        int amplifier = 0;
         bool ambient = false;
-        std::uint32_t color = 0;
         std::string name;
         std::string time;
         std::string icon;

@@ -27,7 +27,7 @@ struct Offsets {
     std::uint32_t slotLanOff = 0;
     std::uint32_t readyS = 0, readyX = 0, readyY = 0;
     bool readyKnown = false;
-    std::uint32_t signalingIface = 0, signalingPeerId = 0;
+    std::uint32_t signalingPeerId = 0;
     std::uint32_t signalingField = 0;
 } g;
 std::byte* g_createTransport = nullptr;
@@ -116,10 +116,10 @@ void* findPointerInto(const void* object, std::size_t length, const void* begin,
 void* findNetherNetPeer(void* peer)
 {
     for (int depth = 0; depth < 6 && peer && memory::plausiblePointer(peer); ++depth) {
-        const auto table = readQword(peer);
-        if (table && memory::inGameModule(reinterpret_cast<const void*>(table))
-            && readQword(reinterpret_cast<const void*>(table + 8)) == reinterpret_cast<std::uintptr_t>(g_peerSendFn)) return peer;
-        peer = reinterpret_cast<void*>(readQword(static_cast<const std::uint8_t*>(peer) + 8));
+        const std::byte* table = nullptr;
+        const void* send = nullptr;
+        if (readAt(peer, table) && memory::inGameModule(table) && readAt(table + 8, send) && send == g_peerSendFn) return peer;
+        if (!readAt(static_cast<const std::byte*>(peer) + 8, peer)) break;
     }
     return nullptr;
 }
@@ -136,9 +136,16 @@ u64 __fastcall cbFlags(u64, u64, u64 flags, u64, u64, u64, u64, u64)
 template<int Slot>
 u64 __fastcall cbForward(u64 self, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7, u64 a8)
 {
-    void* const game = ownerOf(self)->gameCallbacks();
-    const auto fn = reinterpret_cast<Fn8>((*reinterpret_cast<void* const* const*>(game))[Slot]);
-    return fn(reinterpret_cast<u64>(game), a2, a3, a4, a5, a6, a7, a8);
+    auto* const owner = ownerOf(self);
+    if (void* const game = owner->gameCallbacks()) {
+        const auto* fn = slotOf(game, Slot * sizeof(void*));
+        if (fn) {
+            __try { return reinterpret_cast<Fn8>(const_cast<void*>(fn))(reinterpret_cast<u64>(game), a2, a3, a4, a5, a6, a7, a8); }
+            __except (callException(GetExceptionCode())) {}
+        }
+    }
+    owner->rejectVerification();
+    return 0;
 }
 u64 __fastcall cbOpened(u64 self, u64, u64 connectionId, u64, u64, u64, u64, u64)
 {
@@ -241,7 +248,6 @@ bool initialize()
         && readAt(readSite + 13, b) && (g.slotRead = b, true)
         && readAt(vtableSite + 3, rel)
         && readAt(peerIdSite + 3, d) && (g.signalingPeerId = d, true);
-    g.signalingIface = 0;
     std::uint8_t body[0xa00]{};
     ok = ok && memory::copyGuarded(create, body, sizeof body);
     const auto a0 = findMasked(body, sizeof body, "8B 87 ? ? ? ? 89 85");
@@ -260,7 +266,7 @@ bool initialize()
     g_signalingVtable = vtableSite + 7 + rel;
     ok = ok && g_peerSendFn && transportAgain == g.connectorTransport && g.peerRemote < 0x100 && g.peerRemote % 8 == 0
         && g.slotTrickleOn < 0x400 && g.slotTrickleOff < 0x400 && g.slotTrickleOn % 8 == 0 && g.slotTrickleOff % 8 == 0 && g.factoryA0 + 4 <= kFactorySize
-        && g.factoryOptFlag < kFactorySize && g.factoryLan < kFactorySize && g.signalingPeerId > g.signalingIface && g.signalingPeerId < 0x400;
+        && g.factoryOptFlag < kFactorySize && g.factoryLan < kFactorySize && g.signalingPeerId > 0 && g.signalingPeerId < 0x400;
     if (!ok) { (notice::failOnce("NetherNetLink.nbD290", L"Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable", "Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable"), log().warn(L"Bot: cannot read the NetherNet field offsets - bots on extra connections are unavailable")); return false; }
     log().info(L"Bot: network protocol {}", g_protocol);
     g_ready = true;
@@ -279,7 +285,28 @@ std::optional<ServerId> serverId(void* mainPeer)
 
 Link::Link() = default;
 Link::~Link() { close(); }
-std::string Link::closeReason() const { std::lock_guard lock(mutex_); return closeReason_; }
+std::string Link::closeReason() const
+{
+    if (verificationFailed_.load(std::memory_order_acquire)) return "the main connection's NetherNet verification is unavailable";
+    std::lock_guard lock(mutex_);
+    return closeReason_;
+}
+void* Link::gameCallbacks() const
+{
+    void* const callbacks = gameCallbacks_.load(std::memory_order_acquire);
+    if (!callbacks || verificationFailed_.load(std::memory_order_acquire)) return nullptr;
+    void* const peer = findNetherNetPeer(net::mainPeer());
+    void* connector = nullptr;
+    void* table = nullptr;
+    if (peer != mainPeer_ || !readAt(static_cast<std::uint8_t*>(peer) + g.peerConnector, connector) || connector != mainConnector_
+        || !readAt(callbacks, table) || table != callbacksTable_) return nullptr;
+    return callbacks;
+}
+void Link::rejectVerification()
+{
+    verificationFailed_.store(true, std::memory_order_release);
+    state_.store(State::Closed, std::memory_order_release);
+}
 
 bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey> key, std::string& error)
 {
@@ -292,7 +319,8 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
         || !readAt(static_cast<std::uint8_t*>(connector) + g.connectorTransport, mainTransport) || !memory::plausiblePointer(mainTransport)) {
         error = "cannot read the NetherNet connector"; return false;
     }
-    gameCallbacks_ = findPointerInto(mainTransport, 0x80, connector, 0x400);
+    void* const callbacks = findPointerInto(mainTransport, 0x80, connector, 0x400);
+    void* callbacksTable = nullptr;
     if (!g.signalingField) {
         if (const void* setFn = slotOf(mainTransport, g.slotSignaling)) {
             std::uint8_t code[0x100]{};
@@ -305,13 +333,13 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
         }
     }
     void* iface = nullptr; void* control = nullptr; std::uint8_t trickle = 0;
-    const bool haveSignaling = gameCallbacks_ && g.signalingField
+    const bool haveSignaling = callbacks && readAt(callbacks, callbacksTable) && g.signalingField
         && readAt(static_cast<std::uint8_t*>(mainTransport) + g.signalingField, iface) && memory::plausiblePointer(iface)
         && readAt(static_cast<std::uint8_t*>(mainTransport) + g.signalingField + 8, control) && memory::plausiblePointer(control);
     void* ifaceVtable = nullptr;
     const bool httpSignaling = haveSignaling && readAt(iface, ifaceVtable) && ifaceVtable == g_signalingVtable;
     if (!haveSignaling
-        || !(httpSignaling ? readAt(static_cast<std::uint8_t*>(iface) - g.signalingIface + g.signalingPeerId, remoteId_)
+        || !(httpSignaling ? readAt(static_cast<std::uint8_t*>(iface) + g.signalingPeerId, remoteId_)
                            : readAt(static_cast<std::uint8_t*>(peer) + g.peerRemote, remoteId_))
         || !readAt(static_cast<std::uint8_t*>(connector) + g.trickleFlag, trickle)) {
         error = "cannot read the main connection's signaling";
@@ -357,6 +385,10 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
     }
     identity_->control = {kControlTable, 1, 1};
     callbacks_ = {kCallbackTable, this};
+    mainPeer_ = peer;
+    mainConnector_ = connector;
+    callbacksTable_ = callbacksTable;
+    gameCallbacks_.store(callbacks, std::memory_order_release);
     const auto random = crypto::randomBytes(8);
     if (random.size() != 8) { error = "no random"; return false; }
     std::memcpy(&localId_.id, random.data(), 8);
@@ -391,7 +423,7 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
         if (const void* openFn = slotOf(transport_, g.slotOpen)) {
             std::uint8_t code[0x1000]{};
             if (memory::copyGuarded(openFn, code, sizeof code)) {
-                const auto s = findMasked(code, sizeof code, "48 8B 73 ? 0F B6 9B");
+                const auto s = findMasked(code, sizeof code, "48 8B 73 ? 44 0F B6 B3");
                 const auto x = findMasked(code, sizeof code, "48 8B BE ? ? ? ? 48 8B 0D");
                 const auto y = findMasked(code, sizeof code, "4C 8B 7F ? 4D 85 FF");
                 if (s >= 0 && x >= 0 && y >= 0) {
@@ -408,7 +440,12 @@ bool Link::open(void* mainPeer, std::string token, std::shared_ptr<crypto::EcKey
         return false;
     }
     createdAt_ = GetTickCount64();
-    state_.store(State::Creating, std::memory_order_release);
+    auto idle = State::Idle;
+    if (!state_.compare_exchange_strong(idle, State::Creating, std::memory_order_acq_rel)) {
+        error = closeReason();
+        close();
+        return false;
+    }
     return true;
 }
 
@@ -423,7 +460,14 @@ bool Link::ready() const
 
 void Link::tick()
 {
-    if (state_.load(std::memory_order_acquire) != State::Creating) return;
+    const auto current = state_.load(std::memory_order_acquire);
+    if (current != State::Creating && current != State::Opening) return;
+    if (!gameCallbacks()) {
+        rejectVerification();
+        close();
+        return;
+    }
+    if (current == State::Opening) return;
     const auto waited = GetTickCount64() - createdAt_;
     if (!ready()) {
         if (waited > 10000) { { std::lock_guard lock(mutex_); closeReason_ = "the transport did not become ready"; } close();
@@ -438,7 +482,8 @@ bool Link::openSession()
 {
     void* identityShared[2]{identity_.get(), &identity_->control};
     InterlockedIncrement(&identity_->control.uses);
-    state_.store(State::Opening, std::memory_order_release);
+    auto creating = State::Creating;
+    if (!state_.compare_exchange_strong(creating, State::Opening, std::memory_order_acq_rel)) return false;
     const void* openFn = slotOf(transport_, g.slotOpen);
     if (!openFn || !callGuarded(openFn, reinterpret_cast<u64>(transport_), reinterpret_cast<u64>(&remoteId_), reinterpret_cast<u64>(identityShared), 0, 0, nullptr)) {
         std::lock_guard lock(mutex_);
@@ -452,7 +497,8 @@ bool Link::openSession()
 void Link::onOpened(std::uint64_t connectionId)
 {
     connectionId_ = connectionId;
-    state_.store(State::Open, std::memory_order_release);
+    auto opening = State::Opening;
+    if (!state_.compare_exchange_strong(opening, State::Open, std::memory_order_acq_rel)) return;
     log().info(L"Bot: extra connection opened (connection {:#x})", connectionId);
 }
 
@@ -508,6 +554,7 @@ std::optional<std::string> Link::receive()
 
 void Link::close()
 {
+    gameCallbacks_.store(nullptr, std::memory_order_release);
     if (holderValid_) {
         holderValid_ = false;
         void* impl = nullptr;

@@ -140,42 +140,6 @@ std::vector<std::uint8_t> EcKey::signDigest(std::span<const std::uint8_t> digest
         || written != width * 2) return {};
     return signature;
 }
-std::optional<std::vector<std::uint8_t>> EcKey::sharedSecret(std::span<const std::uint8_t> peerSpkiDer) const
-{
-    static constexpr std::uint8_t kHead[] = {0x30,0x76,0x30,0x10,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,0x02,
-        0x01,0x06,0x05,0x2b,0x81,0x04,0x00,0x22,0x03,0x62,0x00,0x04};
-    constexpr ULONG width = 48;
-    if (!key_ || curve_ != Curve::P384 || peerSpkiDer.size() != sizeof kHead + 2 * width
-        || std::memcmp(peerSpkiDer.data(), kHead, sizeof kHead) != 0) return std::nullopt;
-    auto blob = exportPrivate();
-    if (blob.size() != sizeof(BCRYPT_ECCKEY_BLOB) + 3 * width) return std::nullopt;
-    BCRYPT_ECCKEY_BLOB header{BCRYPT_ECDH_PRIVATE_P384_MAGIC, width};
-    std::memcpy(blob.data(), &header, sizeof header);
-    std::vector<std::uint8_t> peer(sizeof(BCRYPT_ECCKEY_BLOB) + 2 * width);
-    header = {BCRYPT_ECDH_PUBLIC_P384_MAGIC, width};
-    std::memcpy(peer.data(), &header, sizeof header);
-    std::memcpy(peer.data() + sizeof header, peerSpkiDer.data() + sizeof kHead, 2 * width);
-    Algorithm alg(BCRYPT_ECDH_P384_ALGORITHM);
-    BCRYPT_KEY_HANDLE mine = nullptr, theirs = nullptr;
-    BCRYPT_SECRET_HANDLE secret = nullptr;
-    std::optional<std::vector<std::uint8_t>> result;
-    if (alg.handle
-        && BCryptImportKeyPair(alg.handle, nullptr, BCRYPT_ECCPRIVATE_BLOB, &mine, blob.data(), static_cast<ULONG>(blob.size()), 0) >= 0
-        && BCryptImportKeyPair(alg.handle, nullptr, BCRYPT_ECCPUBLIC_BLOB, &theirs, peer.data(), static_cast<ULONG>(peer.size()), 0) >= 0
-        && BCryptSecretAgreement(mine, theirs, &secret, 0) >= 0) {
-        std::vector<std::uint8_t> raw(width);
-        ULONG size = 0;
-        if (BCryptDeriveKey(secret, BCRYPT_KDF_RAW_SECRET, nullptr, raw.data(), width, &size, 0) >= 0 && size == width) {
-            std::reverse(raw.begin(), raw.end());
-            result = std::move(raw);
-        }
-    }
-    SecureZeroMemory(blob.data(), blob.size());
-    if (secret) BCryptDestroySecret(secret);
-    if (theirs) BCryptDestroyKey(theirs);
-    if (mine) BCryptDestroyKey(mine);
-    return result;
-}
 std::optional<std::vector<std::uint8_t>> ecdsaDerToRaw(std::span<const std::uint8_t> der, std::size_t half)
 {
     std::size_t at = 0;

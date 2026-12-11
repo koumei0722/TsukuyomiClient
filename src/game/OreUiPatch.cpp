@@ -1,8 +1,8 @@
 #include "game/OreUiPatch.h"
 #include <atomic>
-#include <mutex>
+#include "core/Logger.h"
+#include <iterator>
 #include "core/Notice.h"
-#include "game/OreUiBundlePatch.h"
 #include "config/WriteSwitches.h"
 
 #include <Windows.h>
@@ -10,7 +10,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <cwctype>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,13 +49,9 @@ NtCreateFileFn g_realCreate = nullptr;
 NtOpenFileFn g_realOpen = nullptr;
 
 constexpr wchar_t kUiArchiveTail[] = L"\\resource_packs\\vanilla\\__brarchive\\ui.brarchive";
-
-std::wstring g_patchedNtPath;
 std::wstring g_startScreenNtPath;
-std::atomic_bool g_ready{false};
 std::atomic_bool g_startReady{false};
-const wchar_t* g_failure = nullptr;
-std::atomic_bool g_done{false};
+std::atomic<const wchar_t*> g_failure{nullptr};
 
 constexpr const char* kOwnIds[] = {
     "tk.k0", "tk.k1", "tk.k2", "tk.k3", "tk.k4", "tk.k5", "tk.k6", "tk.k7",
@@ -69,65 +64,32 @@ constexpr const char* kOwnIds[] = {
     "tk.k56", "tk.k57", "tk.k58", "tk.k59", "tk.k60", "tk.k61", "tk.k62", "tk.k63"};
 constexpr int kOwnIdCount = static_cast<int>(sizeof(kOwnIds) / sizeof(kOwnIds[0]));
 
-constexpr char kAnchorHead[] = "\"keyboardAndMouse.inputGroup.standard\":";
-
-std::wstring versionDir();
+SRWLOCK g_notesLock = SRWLOCK_INIT;
+wchar_t g_notes[16][256]{};
+std::size_t g_noteCount = 0;
+std::size_t g_noteFlushed = 0;
+std::atomic_bool g_notesPending{false};
 
 void note(const wchar_t* text)
 {
-    const std::wstring root = versionDir();
-    if (root.empty()) return;
-    const std::wstring full = root + L"\\Tsukuyomi\\oreui-open.log";
-    static std::once_flag init;
-    std::call_once(init, [&] {
-        CreateDirectoryW((root + L"\\Tsukuyomi").c_str(), nullptr);
-        DeleteFileW(full.c_str());
-    });
-    char line[1024]{};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, line, sizeof(line) - 2, nullptr,
-                                      nullptr);
-    if (n <= 1) {
-        return;
-    }
-    line[n - 1] = '\n';
-    DWORD put = 0;
-    HANDLE file = CreateFileW(full.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    WriteFile(file, line, static_cast<DWORD>(n), &put, nullptr);
-    CloseHandle(file);
-}
-
-bool endsWithJs(const wchar_t* text, size_t chars)
-{
-    if (chars < 4) {
-        return false;
-    }
-    const wchar_t a = text[chars - 3];
-    const wchar_t b = text[chars - 2];
-    const wchar_t c = text[chars - 1];
-    return a == L'.' && (b == L'j' || b == L'J') && (c == L's' || c == L'S');
-}
-
-bool leafIsBundle(const wchar_t* text, size_t chars)
-{
-    size_t at = chars;
-    while (at > 0 && text[at - 1] != L'\\' && text[at - 1] != L'/') {
-        --at;
-    }
-    static const wchar_t kLeaf[] = L"index-";
-    const size_t need = sizeof(kLeaf) / sizeof(kLeaf[0]) - 1;
-    if (chars - at < need) {
-        return false;
-    }
-    for (size_t i = 0; i < need; ++i) {
-        const wchar_t c = text[at + i];
-        const wchar_t want = kLeaf[i];
-        if (c != want && c != (want - 32)) {
-            return false;
+    AcquireSRWLockExclusive(&g_notesLock);
+    if (g_noteCount < std::size(g_notes)) {
+        auto& line = g_notes[g_noteCount++];
+        std::size_t i = 0;
+        while (i + 1 < std::size(line) && text[i] != L'\0') {
+            line[i] = text[i];
+            ++i;
         }
+        line[i] = L'\0';
+        g_notesPending.store(true, std::memory_order_release);
     }
-    return true;
+    ReleaseSRWLockExclusive(&g_notesLock);
+}
+
+bool titleFailure(const wchar_t* reason)
+{
+    g_failure.store(reason, std::memory_order_release);
+    return false;
 }
 
 bool pathEndsWith(const wchar_t* text, size_t chars, const wchar_t* tail, size_t need)
@@ -160,28 +122,19 @@ bool pathEndsWith(const wchar_t* text, size_t chars, const wchar_t* tail, size_t
 template <typename Call>
 LONG withSwap(OBJECT_ATTRIBUTES* attrs, Call call)
 {
-    if (!g_ready || g_done || attrs == nullptr || attrs->ObjectName == nullptr
+    if (!g_startReady.load(std::memory_order_acquire) || attrs == nullptr || attrs->ObjectName == nullptr
         || attrs->ObjectName->Buffer == nullptr) {
         return call();
     }
     const wchar_t* const text = attrs->ObjectName->Buffer;
     const size_t chars = attrs->ObjectName->Length / sizeof(wchar_t);
-
-    const std::wstring* swapTo = nullptr;
-    if (endsWithJs(text, chars) && leafIsBundle(text, chars)) {
-        swapTo = &g_patchedNtPath;
-    } else if (pathEndsWith(text, chars, kUiArchiveTail,
-                            sizeof(kUiArchiveTail) / sizeof(kUiArchiveTail[0]) - 1)
-               && g_startReady.load(std::memory_order_acquire)) {
-        swapTo = &g_startScreenNtPath;
-    }
-    if (swapTo == nullptr) {
+    if (!pathEndsWith(text, chars, kUiArchiveTail, std::size(kUiArchiveTail) - 1)) {
         return call();
     }
 
     UNICODE_STRING mine{};
-    mine.Buffer = const_cast<PWSTR>(swapTo->c_str());
-    mine.Length = static_cast<USHORT>(swapTo->size() * sizeof(wchar_t));
+    mine.Buffer = const_cast<PWSTR>(g_startScreenNtPath.c_str());
+    mine.Length = static_cast<USHORT>(g_startScreenNtPath.size() * sizeof(wchar_t));
     mine.MaximumLength = static_cast<USHORT>(mine.Length + sizeof(wchar_t));
     UNICODE_STRING* const saved = attrs->ObjectName;
     const HANDLE savedRoot = attrs->RootDirectory;
@@ -190,16 +143,13 @@ LONG withSwap(OBJECT_ATTRIBUTES* attrs, Call call)
     const LONG result = call();
     attrs->ObjectName = saved;
     attrs->RootDirectory = savedRoot;
-    if (result >= 0) {
-        return result;
-    }
-    {
+    if (result >= 0) return result;
+    if (g_startReady.exchange(false, std::memory_order_acq_rel)) {
+        titleFailure(L"the patched title archive could not be opened");
         wchar_t line[256]{};
-        wsprintfW(line, L"[oreui] could not open our copy (%08X); retrying with the original name",
-                  static_cast<unsigned>(result));
+        wsprintfW(line, L"[oreui] could not open the title archive copy (%08X)", static_cast<unsigned>(result));
         note(line);
     }
-    g_done = true;
     return call();
 }
 
@@ -425,15 +375,28 @@ bool sameAsExistingCopy(const std::wstring& path, const std::vector<char>& made)
 
 }
 
-bool patchReady() { return g_ready && g_hooked && !g_done.load(); }
+void flushPatchNotes()
+{
+    if (!g_notesPending.load(std::memory_order_acquire)) return;
+    AcquireSRWLockExclusive(&g_notesLock);
+    const std::size_t begin = g_noteFlushed;
+    const std::size_t end = g_noteCount;
+    g_noteFlushed = end;
+    g_notesPending.store(false, std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&g_notesLock);
+    for (std::size_t i = begin; i < end; ++i) log().info(L"{}", g_notes[i]);
+}
 
-const wchar_t* patchFailure() { return g_done.load() ? L"our patched bundle could not be opened" : g_failure; }
+const wchar_t* patchFailure() { return g_failure.load(std::memory_order_acquire); }
 
 void pumpPatchFailure()
 {
-    if (g_done.load()) {
-        static std::atomic_bool told{false};
-        if (!told.exchange(true)) notice::failOnce("OreUiPatch.copyOpenFailed", L"OreUiPatch: patched copy could not be opened; bundle patch disabled", "The Ore UI patch stopped: its copy could not be opened");
+    flushPatchNotes();
+    static std::atomic_bool reported{false};
+    if (const wchar_t* const why = patchFailure(); why != nullptr && !reported.exchange(true)) {
+        notice::failOnce("OreUiPatch.titleVersion",
+                         std::wstring(L"OreUiPatch: the title screen version could not be added: ") + why,
+                         "The title screen could not show the Tsukuyomi version.");
     }
 }
 
@@ -452,9 +415,7 @@ bool installEarlyFileHook()
     const bool allowCreate = writes::allowed(std::string_view("NtCreateFile"));
     const bool allowOpen = writes::allowed(std::string_view("NtOpenFile"));
     if (!allowCreate || !allowOpen) {
-        note(L"[oreui] the file-open hook is turned off in hooks.json");
-        g_failure = L"the file-open hook is turned off in hooks.json";
-        return false;
+        return titleFailure(L"the file-open hook is turned off in hooks.json");
     }
     note(L"[oreui] installing the file-open hook");
     const bool a = hookOne("NtCreateFile", reinterpret_cast<void*>(&detourNtCreateFile),
@@ -464,7 +425,7 @@ bool installEarlyFileHook()
                            reinterpret_cast<void**>(&g_realOpen), g_savedOpen, g_stolenOpen);
     g_hooked = a && b;
     if (!g_hooked) {
-        g_failure = L"the file-open hook could not be installed";
+        return titleFailure(L"the file-open hook could not be installed");
     }
     return g_hooked;
 }
@@ -474,7 +435,7 @@ bool removeEarlyFileHook()
     if (g_stolenCreate == 0 && g_stolenOpen == 0) {
         return true;
     }
-    g_ready = false;
+    g_startReady.store(false, std::memory_order_release);
     if (unhookOne("NtCreateFile", g_savedCreate, g_stolenCreate, reinterpret_cast<void*>(g_realCreate))) g_stolenCreate = 0;
     if (unhookOne("NtOpenFile", g_savedOpen, g_stolenOpen, reinterpret_cast<void*>(g_realOpen))) g_stolenOpen = 0;
     if (g_stolenCreate || g_stolenOpen) return false;
@@ -511,37 +472,34 @@ bool buildPatchedStartScreen()
     if (g_startReady.load(std::memory_order_acquire)) return true;
 
     const std::wstring root = versionDir();
-    if (root.empty()) {
-        return false;
-    }
+    if (root.empty()) return titleFailure(L"the game folder could not be found");
     const std::wstring source =
         root + L"\\data\\resource_packs\\vanilla\\__brarchive\\ui.brarchive";
     HANDLE const in = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (in == INVALID_HANDLE_VALUE) {
-        note(L"[oreui] ui.brarchive is missing");
-        return false;
+        return titleFailure(L"ui.brarchive is missing");
     }
     LARGE_INTEGER size{};
-    GetFileSizeEx(in, &size);
+    if (!GetFileSizeEx(in, &size) || size.QuadPart < 0x10 || size.QuadPart > MAXDWORD) {
+        CloseHandle(in);
+        return titleFailure(L"ui.brarchive has an invalid size");
+    }
     std::vector<char> blob(static_cast<size_t>(size.QuadPart));
     DWORD got = 0;
     const BOOL read = ReadFile(in, blob.data(), static_cast<DWORD>(blob.size()), &got, nullptr);
     CloseHandle(in);
-    if (read == 0 || got != blob.size() || blob.size() < 0x10) {
-        note(L"[oreui] cannot read ui.brarchive");
-        return false;
+    if (read == 0 || got != blob.size()) {
+        return titleFailure(L"cannot read ui.brarchive");
     }
     if (std::memcmp(blob.data(), kArchiveMagic, sizeof(kArchiveMagic)) != 0) {
-        note(L"[oreui] ui.brarchive has an unexpected header");
-        return false;
+        return titleFailure(L"ui.brarchive has an unexpected header");
     }
 
     const std::uint32_t count = readU32(blob, 8);
     const std::size_t base = 0x10 + static_cast<std::size_t>(count) * kArchiveRecord;
     if (count == 0 || count > 4096 || base > blob.size()) {
-        note(L"[oreui] ui.brarchive has an unexpected table");
-        return false;
+        return titleFailure(L"ui.brarchive has an unexpected table");
     }
 
     std::uint32_t target = count;
@@ -557,16 +515,14 @@ bool buildPatchedStartScreen()
         }
     }
     if (target == count) {
-        note(L"[oreui] start_screen.json is not in ui.brarchive");
-        return false;
+        return titleFailure(L"start_screen.json is not in ui.brarchive");
     }
 
     const std::size_t rec = 0x10 + static_cast<std::size_t>(target) * kArchiveRecord;
     const std::uint32_t oldOffset = readU32(blob, rec + kArchiveOffsetAt);
     const std::uint32_t oldSize = readU32(blob, rec + kArchiveOffsetAt + 4);
     if (base + oldOffset + oldSize > blob.size()) {
-        note(L"[oreui] the start_screen entry points outside the archive");
-        return false;
+        return titleFailure(L"the start_screen entry points outside the archive");
     }
     std::string json(blob.data() + base + oldOffset, oldSize);
 
@@ -584,13 +540,11 @@ bool buildPatchedStartScreen()
         "\"size\":[\"100%sm + 2px\",\"100%sm + 2px\"],\"layer\":1}},";
     const std::size_t panel = json.find("\"version\":{");
     if (panel == std::string::npos) {
-        note(L"[oreui] could not find the version panel (different game version?)");
-        return false;
+        return titleFailure(L"could not find the version panel (different game version?)");
     }
     const std::size_t controls = json.find("\"controls\":[", panel);
     if (controls == std::string::npos) {
-        note(L"[oreui] the version panel has no controls (different game version?)");
-        return false;
+        return titleFailure(L"the version panel has no controls (different game version?)");
     }
 
     static const char kLabelWrapped[] =
@@ -609,8 +563,7 @@ bool buildPatchedStartScreen()
     if (json.find("tsukuyomi_mc_line") == std::string::npos) {
         const std::size_t label = json.find("{\"label\":{", controls);
         if (label == std::string::npos) {
-            note(L"[oreui] could not find the game version label (different game version?)");
-            return false;
+            return titleFailure(L"could not find the game version label (different game version?)");
         }
         std::size_t at = label;
         int depth = 0;
@@ -638,8 +591,7 @@ bool buildPatchedStartScreen()
             }
         }
         if (depth != 0) {
-            note(L"[oreui] the version label is not a closed object");
-            return false;
+            return titleFailure(L"the version label is not a closed object");
         }
         json.replace(label, at - label, kLabelWrapped);
     }
@@ -659,8 +611,7 @@ bool buildPatchedStartScreen()
         const std::uint32_t off = readU32(blob, at + kArchiveOffsetAt);
         const std::uint32_t len = readU32(blob, at + kArchiveOffsetAt + 4);
         if (base + off + len > blob.size()) {
-            note(L"[oreui] an entry points outside the archive");
-            return false;
+            return titleFailure(L"an entry points outside the archive");
         }
         writeU32(made, at + kArchiveOffsetAt, cursor);
         if (k == target) {
@@ -687,130 +638,17 @@ bool buildPatchedStartScreen()
     HANDLE const out = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                    FILE_ATTRIBUTE_NORMAL, nullptr);
     if (out == INVALID_HANDLE_VALUE) {
-        note(L"[oreui] cannot create the ui.brarchive copy");
-        return false;
+        return titleFailure(L"cannot create the ui.brarchive copy");
     }
     DWORD wrote = 0;
     const BOOL ok = WriteFile(out, made.data(), static_cast<DWORD>(made.size()), &wrote, nullptr);
     CloseHandle(out);
     if (ok == 0 || wrote != made.size()) {
-        note(L"[oreui] cannot write the ui.brarchive copy");
-        return false;
+        return titleFailure(L"cannot write the ui.brarchive copy");
     }
     g_startScreenNtPath = L"\\??\\" + outPath;
     g_startReady.store(true, std::memory_order_release);
     note(L"[oreui] added the Tsukuyomi version to the title screen");
-    return true;
-}
-
-bool buildPatchedBundle()
-{
-    if (g_ready.load(std::memory_order_acquire)) return true;
-    const std::wstring root = versionDir();
-    if (root.empty()) {
-        g_failure = L"the game folder was not found";
-        return false;
-    }
-    const std::wstring dir = root + L"\\data\\gui\\dist\\hbui";
-
-    WIN32_FIND_DATAW found{};
-    const std::wstring pattern = dir + L"\\index-*.js";
-    HANDLE const search = FindFirstFileW(pattern.c_str(), &found);
-    if (search == INVALID_HANDLE_VALUE) {
-        note(L"[oreui] the bundle was not found");
-        g_failure = L"the bundle was not found";
-        return false;
-    }
-    const std::wstring name = found.cFileName;
-    FindClose(search);
-
-    const std::wstring source = dir + L"\\" + name;
-    HANDLE const in = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (in == INVALID_HANDLE_VALUE) {
-        note(L"[oreui] cannot open the bundle");
-        g_failure = L"cannot open the bundle";
-        return false;
-    }
-    LARGE_INTEGER size{};
-    GetFileSizeEx(in, &size);
-    std::vector<char> blob(static_cast<size_t>(size.QuadPart));
-    DWORD got = 0;
-    const BOOL read = ReadFile(in, blob.data(), static_cast<DWORD>(blob.size()), &got, nullptr);
-    CloseHandle(in);
-    if (read == 0 || got != blob.size()) {
-        note(L"[oreui] cannot read the bundle");
-        g_failure = L"cannot read the bundle";
-        return false;
-    }
-
-    const std::string_view haystack(blob.data(), blob.size());
-    const size_t at = haystack.find(kAnchorHead);
-    if (at == std::string_view::npos) {
-        note(L"[oreui] could not find where to insert (different game version?)");
-        g_failure = L"could not find where to insert (different game version?)";
-        return false;
-    }
-    const size_t valueAt = at + sizeof(kAnchorHead) - 1;
-    const size_t comma = haystack.find(',', valueAt);
-    if (comma == std::string_view::npos || comma <= valueAt || comma - valueAt > 24) {
-        note(L"[oreui] the key group entry has an unexpected shape");
-        g_failure = L"the key group entry has an unexpected shape";
-        return false;
-    }
-    const std::string groupName(haystack.substr(valueAt, comma - valueAt));
-    std::string body;
-    for (const char* id : kOwnIds) {
-        body += '"';
-        body += id;
-        body += "\":";
-        body += groupName;
-        body += ",";
-    }
-    std::vector<char> made;
-    made.reserve(blob.size() + body.size());
-    made.insert(made.end(), blob.begin(), blob.begin() + static_cast<std::ptrdiff_t>(at));
-    made.insert(made.end(), body.begin(), body.end());
-    made.insert(made.end(), blob.begin() + static_cast<std::ptrdiff_t>(at), blob.end());
-    blob.swap(made);
-
-    std::string settingsBundle(blob.begin(), blob.end());
-    if (!patchSettingsTabs(settingsBundle)) {
-        note(L"[oreui] the settings tabs mapper has an unexpected shape");
-        g_failure = L"the settings tabs mapper has an unexpected shape";
-        return false;
-    }
-    blob.assign(settingsBundle.begin(), settingsBundle.end());
-
-    const std::wstring outDir = root + L"\\Tsukuyomi\\hbui";
-    CreateDirectoryW((root + L"\\Tsukuyomi").c_str(), nullptr);
-    CreateDirectoryW(outDir.c_str(), nullptr);
-    const std::wstring outPath = outDir + L"\\" + name;
-    if (sameAsExistingCopy(outPath, blob)) {
-        g_patchedNtPath = L"\\??\\" + outPath;
-        g_ready = true;
-        note((L"[oreui] the copy is already up to date " + g_patchedNtPath).c_str());
-        return true;
-    }
-    HANDLE const out = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE) {
-        note(L"[oreui] cannot create the copy");
-        g_failure = L"cannot create the copy";
-        return false;
-    }
-    DWORD put = 0;
-    const BOOL wrote = WriteFile(out, blob.data(), static_cast<DWORD>(blob.size()), &put, nullptr);
-    CloseHandle(out);
-    if (wrote == 0 || put != blob.size()) {
-        note(L"[oreui] cannot write the copy");
-        g_failure = L"cannot write the copy";
-        return false;
-    }
-
-    g_patchedNtPath = L"\\??\\" + outPath;
-    g_ready = true;
-    note((L"[oreui] created the copy " + g_patchedNtPath).c_str());
     return true;
 }
 

@@ -25,6 +25,8 @@ void* onWeakRef(WeakRefFn original, void* model, void* out);
 void* onNameAt(NameAtFn original, void* model, void* out, const void* position);
 bool onCustomNameAt(CustomNameAtFn original, void* controller, const void* position);
 
+bool lastQueriedType(unsigned long thread, unsigned long long since, std::uint8_t& type);
+
 std::optional<std::string> open(const std::string& title, std::uint8_t window, std::int32_t x, std::int32_t y, std::int32_t z);
 bool ready();
 bool gone();

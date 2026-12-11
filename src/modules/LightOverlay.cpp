@@ -23,9 +23,6 @@ namespace tsukuyomi {
 
 namespace {
 
-using IsValidSpawnFn = bool(__fastcall*)(const void* type, void* source, const void* block, const std::int32_t* pos,
-                                         void* entityType);
-
 constexpr std::size_t kEntityTypeBytes = 0x80;
 constexpr std::size_t kEntityTypeStringCapacity = 0x28;
 
@@ -36,11 +33,13 @@ void makeEntityType(std::byte* out)
     std::memcpy(out + kEntityTypeStringCapacity, &capacity, sizeof(capacity));
 }
 
-bool callIsValidSpawn(IsValidSpawnFn fn, const void* type, void* source, const void* block, const std::int32_t* pos,
+using IsValidSpawnFn = bool(__fastcall*)(const void* block, void* source, const std::int32_t* pos, void* entityType);
+
+bool callIsValidSpawn(IsValidSpawnFn fn, const void* block, void* source, const std::int32_t* pos,
                       void* entityType, bool& out, DWORD& code)
 {
     __try {
-        out = fn(type, source, block, pos, entityType);
+        out = fn(block, source, pos, entityType);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         code = GetExceptionCode();
@@ -164,14 +163,13 @@ int LightOverlay::spawnableFloor(const void* block, const std::int32_t pos[3])
 {
     if (const auto found = m_spawnable.find(block); found != m_spawnable.end()) return found->second;
     const auto fn = Scanner::instance().addressAs<IsValidSpawnFn>(Target::BlockTypeIsValidSpawn);
-    const void* const type = blocks::legacyOfFast(block);
     void* const source = blockwrite::renderRegion();
-    if (fn == nullptr || type == nullptr || source == nullptr) return -1;
+    if (fn == nullptr || block == nullptr || source == nullptr) return -1;
     alignas(16) std::byte entityType[kEntityTypeBytes];
     makeEntityType(entityType);
     bool answer = false;
     DWORD code = 0;
-    if (!callIsValidSpawn(fn, type, source, block, pos, entityType, answer, code)) {
+    if (!callIsValidSpawn(fn, block, source, pos, entityType, answer, code)) {
         m_broken = true;
         notice::failOnce("LightOverlay.isValidSpawn",
                          std::format(L"LightOverlay: BlockType::isValidSpawn faulted (exception {:08X}); "

@@ -361,10 +361,10 @@ void* buildSchematicaPage(void* self)
         return nullptr;
     }
 
-    buildPageTabTexts();
+    refreshSchematicaPageFiles();
     const size_t rows = buildPageTexts();
     if (rows == 0) {
-        log().warn(L"UiProbe: the page has no rows (left {})", g_ptCount);
+        log().warn(L"UiProbe: the page has no rows");
         return nullptr;
     }
     bool iconsUsable = false;
@@ -467,12 +467,12 @@ void* buildSchematicaPage(void* self)
             }
             if (!hasSize
                 && buildStringPairArray(controls->value, firstElem, textSrc->value, "100%",
-                                        "100%c", g_ptSizeRecs[0], g_ptSizeElems[0],
-                                        g_ptSizeElemPtrs[0], g_ptSizeVec[0])) {
+                                        "100%c", g_ptSizeRecs, g_ptSizeElems,
+                                        g_ptSizeElemPtrs, g_ptSizeVec)) {
                 Entry one{};
                 one.keyText = L"size";
                 one.key = reinterpret_cast<std::uintptr_t>(kPageSizeKey);
-                one.value = reinterpret_cast<std::uintptr_t>(g_ptSizeVec[0]);
+                one.value = reinterpret_cast<std::uintptr_t>(g_ptSizeVec);
                 one.tag = controls->tag;
                 one.seq = controls->seq;
                 vEntries.push_back(one);
@@ -871,31 +871,6 @@ void pumpPagePress()
         sendEscapeToGame();
         return;
     }
-    if (const int row = g_ptPressed.exchange(-1); row >= 0) {
-        if (static_cast<size_t>(row) < g_ptCount) {
-            if (g_ptKind[row] == kLeftTab) {
-                const int tab = g_ptIndex[row];
-                const int before = g_pgTab.exchange(tab);
-                if (before != tab) {
-                    if (pageLog()) log().info(L"UiProbe: page tab {} -> {} ({})", before, tab,
-                               toUtf16(kPageTabTexts[tab].english));
-                }
-            } else {
-                Schematica& mod = Schematica::instance();
-                const int beforeAt = selectedIndex(mod);
-                mod.selectPlacement(mod.placementId(static_cast<size_t>(g_ptIndex[row])));
-                if (g_pgTab.load() == kEmptyTab) {
-                    g_pgTab.store(1);
-                }
-                if (beforeAt != selectedIndex(mod)) {
-                    if (pageLog()) log().info(L"UiProbe: selected blueprint {}",
-                               placementName(mod, static_cast<size_t>(g_ptIndex[row])));
-                }
-            }
-        }
-        return;
-    }
-
     const int idx = g_pgPressed.exchange(-1);
     if (idx < 0 || static_cast<size_t>(idx) >= kMaxPageRows) {
         return;
@@ -1043,11 +1018,13 @@ void pumpPagePress()
         requestPageRebuild(false);
         return;
     }
-    if (g_pgRowAct[idx] == kActWaypoint) {
-        if (g_pgRowArg[idx] < 0)
-            notice::failOnce("Waypoints.showIndex", L"Waypoints: row index exceeds the toggle range", "This waypoint cannot be toggled");
-        else Waypoints::instance().pageAction(g_pgRowArg[idx]);
-        requestPageRebuild(false); return;
+    if (g_pgRowAct[idx] == kActWaypoint || g_pgRowAct[idx] == kActWaypointToggle || g_pgRowAct[idx] == kActWaypointRemove) {
+        auto& waypoints = Waypoints::instance();
+        if (g_pgRowAct[idx] == kActWaypointToggle) waypoints.toggleRow(g_pgWaypointRow[idx]);
+        else if (g_pgRowAct[idx] == kActWaypointRemove) waypoints.removeRow(g_pgWaypointRow[idx]);
+        else waypoints.pageAction(g_pgRowArg[idx]);
+        requestPageRebuild(false);
+        return;
     }
     if(g_pgRowAct[idx]==kActPlacementRemove) {
         Schematica::instance().removePlacement(g_pgRowPlacement[idx]);requestPageRebuild(false);return;
@@ -1079,7 +1056,6 @@ void pumpPagePress()
         row->activate();
     }
     if (Schematica::instance().placementCount() < countBefore) {
-        g_pgTab.store(kEmptyTab);
         g_pgScreen.store(kScreenPlacements);
     }
     char englishAfter[kPageTextBytes]{};
@@ -1300,10 +1276,6 @@ float g_pgToldToggle[kMaxPageRows]{};
 
 bool g_pgToldOnce[kMaxPageRows]{};
 
-float g_ptTold[kMaxLeftRows]{};
-
-bool g_ptToldOnce[kMaxLeftRows]{};
-
 void pumpToggleState()
 {
     static unsigned long long lastPoll = 0;
@@ -1351,32 +1323,12 @@ void pumpToggleState()
     if (nowEditing != keepEditing && keepEditing != 0) {
         mod.selectPlacement(keepEditing);
     }
-
-    for (size_t t = 0; t < g_ptCount; ++t) {
-        const float want = pageLeftRowSelected(t) ? 1.0F : 0.0F;
-        if (g_ptToldOnce[t] && g_ptTold[t] == want) {
-            continue;
-        }
-        const int len = std::snprintf(g_ptBindNames[t], sizeof(g_ptBindNames[t]), "#tk_pt_%u",
-                                      static_cast<unsigned>(t));
-        if (len <= 0) {
-            continue;
-        }
-        if (!hooks::setUiBagNumber(holder, g_ptBindNames[t], static_cast<size_t>(len), want)) {
-            return;
-        }
-        g_ptTold[t] = want;
-        g_ptToldOnce[t] = true;
-    }
 }
 
 void forgetToggleState()
 {
     for (size_t i = 0; i < kMaxPageRows; ++i) {
         g_pgToldOnce[i] = false;
-    }
-    for (size_t t = 0; t < kMaxLeftRows; ++t) {
-        g_ptToldOnce[t] = false;
     }
 }
 

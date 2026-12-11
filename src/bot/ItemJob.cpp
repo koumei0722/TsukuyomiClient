@@ -321,7 +321,7 @@ bool ItemJob::startOpening(BotSession& session, const gameplayer::Handle& player
     if (useBlock_) {
         const auto eye = session.position();
         const protocol::Vec3 block{float(request_.block[0]), float(request_.block[1]), float(request_.block[2])};
-        reason = session.build(block, faceTowardOf(eye, request_.block), kServerReach + 1, false);
+        reason = session.build(block, faceTowardOf(eye, request_.block), kServerReach + 1, false, true);
         openedBlock_ = blockName(Reader(world_).read(request_.block));
     } else {
         gameplayer::CurrentScope scope(&player);
@@ -533,14 +533,20 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
             }
         }
         BotContext context(player.get());
-        cui::ForeignScreen screen(botscreen::controller(screenPlayer_));
-        if (!screen.ok()) return fail("cannot read the bot's screen (see Tsukuyomi.log)", lines);
+        std::optional<cui::ForeignScreen> screen(std::in_place, botscreen::controller(screenPlayer_));
+        const auto failScreen = [&](const std::string& reason) {
+            screen.reset();
+            return fail(reason, lines);
+        };
+        if (!screen->ok()) return failScreen("cannot read the bot's screen (see Tsukuyomi.log)");
         if (phase_ == Phase::Cleaning) {
             const bool clean = !craft_ || ItemScroller::instance().botCraftPutBack(craft_->recipe, craft_->state);
             if (!clean && now - phaseAt_ < 500) return false;
-            return fail(clean ? stopWhy : stopWhy + "; could not put everything back from the grid", lines);
+            return failScreen(clean ? stopWhy : stopWhy + "; could not put everything back from the grid");
         }
-        if (waitForResend(session, now, lines)) {
+        std::string error;
+        if (waitForResend(session, now, error)) {
+            if (!error.empty()) return failScreen(error);
             if (phase_ == Phase::Idle) lookAfterRound_ = true;
             return phase_ == Phase::Done;
         }
@@ -560,6 +566,7 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
                 log().info(L"Bot: {}: found work that the inventory change did not show yet (the screen caught up later)", toUtf16(bot_));
             }
             if (useBlock_ && distanceTo(session.position(), request_.block) > kServerReach) {
+                screen.reset();
                 release(L"the bot moved away from the container");
                 closesAtOpen_ = session.containerCloses();
                 enter(Phase::Reopening);
@@ -573,9 +580,9 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
         if (phase_ == Phase::Settling) {
             if (request_.kind == Kind::Craft) {
                 const int grid = ItemScroller::instance().craftingGridSize();
-                if (grid == 0) return fail("the screen for " + where() + " is not a crafting grid", lines);
+                if (grid == 0) return failScreen("the screen for " + where() + " is not a crafting grid");
                 if (!ItemScroller::recipeFitsGrid(craft_->recipe, grid))
-                    return fail(std::format("recipe {} does not fit the {}-slot grid", request_.recipe, grid), lines);
+                    return failScreen(std::format("recipe {} does not fit the {}-slot grid", request_.recipe, grid));
             }
             if (!inRound_) {
                 if (!hasWork()) {
@@ -592,7 +599,7 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
                 slots_.clear();
                 for (const auto* coll : {&kHotbar, &kInventory})
                     for (int i = 0, n = cui::collectionSize(*coll); i < n; ++i) slots_.emplace_back(coll->c_str(), i);
-                if (slots_.empty()) return fail("the screen for " + where() + " has no inventory slots", lines);
+                if (slots_.empty()) return failScreen("the screen for " + where() + " has no inventory slots");
             }
             enter(Phase::Working);
         }
@@ -602,8 +609,8 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
                 log().info(L"Bot: {}: this round has run for {} s (moves still unanswered: {}; requests answered: {})", toUtf16(bot_),
                            (now - roundStartedAt_) / 1000, pendingStacks() ? L"yes" : L"no", session.stackRequestsAnswered() ? L"yes" : L"no");
             }
-            if (workStep(lines)) {
-                if (phase_ == Phase::Done) return true;
+            if (workStep(error)) {
+                if (!error.empty()) return failScreen(error);
                 enter(Phase::Confirming);
             }
             return false;
@@ -611,7 +618,7 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
         const bool answered = now > phaseAt_ && session.stackRequestsAnswered();
         const bool quiet = answered || (phaseWaited(session, kSettleMs) && session.tick() - session.lastStackResponseTick() >= 4);
         if ((pendingStacks() || !quiet) && !phaseWaited(session, kConfirmMs)) return false;
-        if (pendingStacks()) return fail("the server did not confirm the moves", lines);
+        if (pendingStacks()) return failScreen("the server did not confirm the moves");
         if (request_.kind == Kind::Loader) {
             const int after = playerCount(request_.item);
             const int moved = before_ - after;
@@ -644,9 +651,9 @@ bool ItemJob::tick(BotSession& session, const gameplayer::Handle& player, std::u
     return false;
 }
 
-bool ItemJob::workStep(std::vector<std::string>& lines)
+bool ItemJob::workStep(std::string& error)
 {
-    return request_.kind == Kind::Loader ? loaderStep() : craftStep(lines);
+    return request_.kind == Kind::Loader ? loaderStep() : craftStep(error);
 }
 
 bool ItemJob::loaderStep()
@@ -669,13 +676,13 @@ bool ItemJob::loaderStep()
     return slots_.empty();
 }
 
-bool ItemJob::craftStep(std::vector<std::string>& lines)
+bool ItemJob::craftStep(std::string& error)
 {
     auto& scroller = ItemScroller::instance();
     if (!craft_->putBack) {
         craft_->status = scroller.botCraftStep(craft_->recipe, craft_->state);
         if (craft_->status == ItemScroller::BotCraftStatus::Failed) {
-            fail("mass crafting stopped (the server did not confirm, or the crafting hooks are unavailable; see Tsukuyomi.log)", lines);
+            error = "mass crafting stopped (the server did not confirm, or the crafting hooks are unavailable; see Tsukuyomi.log)";
             return true;
         }
         if (craft_->status == ItemScroller::BotCraftStatus::Working) {
@@ -699,14 +706,14 @@ std::map<std::string, int> ItemJob::countsNow() const
     return counts;
 }
 
-bool ItemJob::waitForResend(BotSession& session, std::uint64_t now, std::vector<std::string>& lines)
+bool ItemJob::waitForResend(BotSession& session, std::uint64_t now, std::string& error)
 {
     if (session.syncPending()) {
         if (resendAt_ == 0) { resendAt_ = now; resendAlive_ = session.serverAliveMs(); }
         if (inRound_ && !pendingStacks()) { resendCounts_ = countsNow(); resendCounted_ = true; }
         if (replywait::overdue(replywait::Mark{resendAlive_, resendAt_}, session.serverAliveMs(), now, kResendLimitMs)) {
             resendAt_ = 0;
-            fail("the server did not resend the bot's inventory (asked after a rejection or a pickup)", lines);
+            error = "the server did not resend the bot's inventory (asked after a rejection or a pickup)";
         }
         return true;
     }

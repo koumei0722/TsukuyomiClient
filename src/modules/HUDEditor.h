@@ -43,7 +43,7 @@ private:
 
     static void onHudCreated(void* ctrl);
     void setEditing(bool editing);
-    void openWhenReady(std::uint64_t now);
+    void openWhenReady(std::uint64_t requestedAt, std::uint64_t now);
     void drag();
     float readGuiScale() const;
 

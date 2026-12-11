@@ -25,8 +25,8 @@ constexpr char kSection[] = "ExtendedEnchantLevel";
 constexpr int kMaxLevel = 32767;
 constexpr int kLogLimit = 20;
 
-constexpr std::size_t kRangeCallRel = 0x1f;
-constexpr std::size_t kRangeCallNext = 0x23;
+constexpr std::size_t kRangeCallRel = 0x22;
+constexpr std::size_t kRangeCallNext = 0x26;
 constexpr std::size_t kCanEnchantCallRel = 0x14;
 constexpr std::size_t kCanEnchantCallNext = 0x18;
 constexpr std::size_t kCheckCallRel = 0x22;
@@ -43,9 +43,9 @@ constexpr std::uint8_t kResultAppend = 3;
 constexpr std::size_t kResultSize = 0x18;
 constexpr std::size_t kResultIndex = 0x08;
 constexpr std::size_t kResultLevel = 0x10;
-constexpr std::size_t kGroupTableSite = 0x24;
-constexpr std::uint8_t kGroupTableShape[] = {0x44, 0x8D, 0x04, 0xDD, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x05};
-constexpr std::size_t kGroupTableDisp = 0x24 + 11;
+constexpr std::size_t kGroupTableSite = 0x31;
+constexpr std::uint8_t kGroupTableShape[] = {0x89, 0xF8, 0x83, 0xE0, 0x3F, 0x48, 0x8D, 0x15};
+constexpr std::size_t kGroupTableDisp = 0x31 + 8;
 
 using ExecuteFn = void(__fastcall*)(void*, void*, void*);
 using RangeCheckFn = bool(__fastcall*)(int, int, int, void*);
@@ -193,8 +193,7 @@ void install()
                         g_checkReturn)
         || canEnchantAgain != canEnchant) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantLevelChecksWereNotFound", L"ExtendedEnchantLevel: the /enchant level checks were not found", "ExtendedEnchantLevel: the /enchant level checks were not found");
+            notice::failOnce("ExtendedEnchantLevel.theEnchantLevelChecksWereNotFound", L"ExtendedEnchantLevel: the /enchant level checks were not found", "ExtendedEnchantLevel: the /enchant level checks were not found");
         }
         return;
     }
@@ -202,8 +201,7 @@ void install()
     if (!memory::copyGuarded(static_cast<std::byte*>(canEnchant) + kGroupTableSite, shape, sizeof(shape))
         || std::memcmp(shape, kGroupTableShape, sizeof(shape)) != 0) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
+            notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
         }
         return;
     }
@@ -211,8 +209,7 @@ void install()
         memory::ripTarget(static_cast<std::byte*>(canEnchant), kGroupTableDisp));
     if (g_groupTable == nullptr || !memory::inGameModule(g_groupTable)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound2", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
+            notice::failOnce("ExtendedEnchantLevel.theEnchantmentGroupTableWasNotFound2", L"ExtendedEnchantLevel: the enchantment group table was not found", "ExtendedEnchantLevel: the enchantment group table was not found");
         }
         return;
     }
@@ -231,8 +228,7 @@ void install()
         || !hooks.create(canEnchant, reinterpret_cast<void*>(&detourCanEnchant),
                          reinterpret_cast<void**>(&g_canEnchant), kNames[2])) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedEnchantLevel.couldNotHookTheEnchantLevelChecks", L"ExtendedEnchantLevel: could not hook the /enchant level checks", "ExtendedEnchantLevel: could not hook the /enchant level checks");
+            notice::failOnce("ExtendedEnchantLevel.couldNotHookTheEnchantLevelChecks", L"ExtendedEnchantLevel: could not hook the /enchant level checks", "ExtendedEnchantLevel: could not hook the /enchant level checks");
         }
         return;
     }

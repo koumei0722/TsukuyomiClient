@@ -10,11 +10,11 @@ namespace tsukuyomi {
 
 class HookManager;
 
-class BlockSelection : public Module {
+class BlockOverlay : public Module {
 public:
-    static BlockSelection& instance();
+    static BlockOverlay& instance();
 
-    const wchar_t* name() const override { return L"BlockSelection"; }
+    const wchar_t* name() const override { return L"BlockOverlay"; }
     bool available() const override { return m_hooked.load(std::memory_order_acquire); }
 
     void installHook(HookManager& hooks);
@@ -45,7 +45,7 @@ public:
     Look look() const;
 
 private:
-    BlockSelection() = default;
+    BlockOverlay() = default;
 
     std::atomic<bool> m_hooked{false};
     std::atomic<bool> m_drawPatched{false};

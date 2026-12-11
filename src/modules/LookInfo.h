@@ -47,6 +47,7 @@ private:
         std::string name, id, category, health, entityId, extra;
         bool icon = false;
         int mobVariant = -1;
+        bool player = false;
     };
 
     void publish();

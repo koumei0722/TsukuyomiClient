@@ -1,4 +1,5 @@
 #include "game/EditorMinimap.h"
+#include "core/Client.h"
 #include <format>
 
 #include <windows.h>
@@ -60,11 +61,11 @@ constexpr std::size_t kNodeNext = 0x00, kNodePrev = 0x08, kNodeKey = 0x10, kNode
 constexpr std::size_t kNodeAllocate = 0x103F;
 constexpr std::size_t kBigAllocateExtra = 0x27, kBigAllocateThreshold = 0x1000;
 constexpr std::size_t kRecordRecenterChunks = 0x48;
-constexpr std::size_t kBlockColorCall = 7, kTintCall = 0x19, kSkipFirst = 0xE, kSkipSecond = 0x58;
-constexpr std::size_t kBlockLegacy = 0x68, kLegacyTypeId = 0xE0, kLegacyMapColorSlot = 0x408;
+constexpr std::size_t kBlockColorCall = 7, kTintCall = 0x19, kSkipFirst = 0x2C, kSkipSecond = 0xF;
+constexpr std::size_t kBlockLegacy = 0x68, kLegacyTypeId = 0xE8, kLegacyMapColorSlot = 0x408;
 constexpr std::size_t kColorTint = 0x10, kTintCallback = 8;
 constexpr std::size_t kRegistryBiomes = 0x3B0;
-constexpr std::size_t kLevelBiomeRegistry = 0x400;
+constexpr std::size_t kLevelBiomeRegistry = 0x3F8;
 constexpr int kDtorSearchSlots = 32, kDtorSearchBytes = 0x40;
 
 using Ctor = void*(__fastcall*)(void* self, void* owner);
@@ -119,7 +120,7 @@ PlayerDtor g_playerDtor = nullptr;
 
 using ChunkReady = bool(__fastcall*)(void* region, const std::int32_t* blockPos);
 using QueueEmplace = void*(__fastcall*)(void* set, void* out, const void* chunkPos);
-constexpr std::size_t kScanEmplaceCall = 0x18, kScanReadyCall = 0x6C, kRecordQueue = 0x60;
+constexpr std::size_t kScanEmplaceCall = 0x1C, kScanReadyCall = 0x7C, kRecordQueue = 0x60;
 constexpr std::size_t kRegionLoaded = 0x74, kRegionMinX = 0x50, kRegionMinY = 0x54, kRegionMinZ = 0x58, kRegionMaxX = 0x5C,
                       kRegionMaxY = 0x60, kRegionMaxZ = 0x64, kChunkState = 0xF0;
 constexpr std::uint8_t kChunkReadyState = 0x0B;
@@ -322,10 +323,11 @@ std::recursive_mutex g_mutex;
 std::atomic_bool g_ready{false};
 std::atomic_bool g_broken{false};
 bool g_running = false;
+std::atomic_bool g_needsCleanup{false};
 void* g_service = nullptr;
 void* g_handler = nullptr;
-void* g_player = nullptr;
-bool g_providerOn = false;
+std::atomic<void*> g_player{nullptr};
+std::atomic_bool g_providerOn{false};
 bool g_dtorHooked = false;
 
 void markBroken(const wchar_t* what, unsigned long code)
@@ -865,7 +867,7 @@ bool ready()
 
 bool running()
 {
-    return g_running;
+    return g_needsCleanup.load(std::memory_order_acquire);
 }
 
 void* boundPlayer()
@@ -887,6 +889,8 @@ bool start(void* player, int blocks, int yLevel)
     }
     g_player = player;
     g_providerOn = true;
+    g_running = true;
+    g_needsCleanup.store(true, std::memory_order_release);
 
     alignas(16) std::uint8_t payload[0x40];
     fillPayload(payload);
@@ -906,18 +910,15 @@ bool start(void* player, int blocks, int yLevel)
     }
     ok = ok && callStart(&code);
     if (!ok) {
-        g_providerOn = false;
         markBroken(L"starting the map", code);
+        stop();
         return false;
     }
     if (!widenKeptArea()) {
-        fillPayload(payload); payload[0x19] = 1;
-        callHandler(g_fn.active, payload, &code);
-        g_providerOn = false; g_player = nullptr;
+        stop();
         notice::failOnce("MiniMap.keepArea", L"MiniMap: kept area could not be widened; minimap start stopped", "MiniMap stopped: its kept area could not be widened");
         return false;
     }
-    g_running = true;
     return true;
 }
 
@@ -936,13 +937,16 @@ void stop()
     payload[0x19] = 1;
     unsigned long code = 0;
     if (!callHandler(g_fn.active, payload, &code)) {
+        Client::instance().markUnsafeToUnload();
         markBroken(L"stopping the map", code);
     }
     g_providerOn = false;
-    if (!g_broken && !callUpdate(&code)) {
+    if (!callUpdate(&code)) {
+        Client::instance().markUnsafeToUnload();
         markBroken(L"cleaning up the map image", code);
     }
     g_player = nullptr;
+    g_needsCleanup.store(false, std::memory_order_release);
 }
 
 bool tick(const float* position, bool rebuild)
@@ -953,10 +957,8 @@ bool tick(const float* position, bool rebuild)
     }
     unsigned long code = 0;
     if (!callTick(position, rebuild, &code)) {
-        g_running = false;
-        g_providerOn = false;
-        g_player = nullptr;
         markBroken(L"updating the map", code);
+        stop();
         return false;
     }
     return true;
@@ -1005,10 +1007,8 @@ bool buildWindow(const float* center, int width, int height, const std::uint8_t*
     }
     unsigned long code = 0;
     if (!callBuildWindow(center, width, height, header, &code)) {
-        g_running = false;
-        g_providerOn = false;
-        g_player = nullptr;
         markBroken(L"building the big map", code);
+        stop();
         return false;
     }
     return true;

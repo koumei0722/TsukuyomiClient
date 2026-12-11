@@ -23,7 +23,6 @@ public:
     void endTick(const PlayerPosition& local, bool localMoved, std::vector<Action>& out);
     void snapshot(std::vector<Action>& out) const;
     void localInventory(std::vector<Action>& out) const;
-    std::size_t entityCount() const { return entities_.size(); }
     int localGameMode() const;
 private:
     struct Entity {

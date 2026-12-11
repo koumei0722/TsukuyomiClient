@@ -125,12 +125,7 @@ void DeathLogger::onScansReady()
         m_healthAttribute.store(memory::ripTarget(site, 3), std::memory_order_relaxed);
     }
     if (m_healthAttribute.load(std::memory_order_relaxed) == nullptr) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("DeathLogger.failure123", L"DeathLogger: NOT usable (the health attribute was not found)", "DeathLogger: NOT usable (the health attribute was not found)");
-            }
-        } while (false);
+        notice::failOnce("DeathLogger.failure123", L"DeathLogger: NOT usable (the health attribute was not found)", "DeathLogger: NOT usable (the health attribute was not found)");
         return;
     }
     log().info(L"DeathLogger: ready (file: {})", paths::dataDir().wstring() + L"\\deaths.txt");
@@ -141,20 +136,12 @@ std::string DeathLogger::resolveDimension()
     std::string internal;
     const void* dimension = nullptr;
     if (readPointer(GameData::instance().player(), kActorDimension, dimension)
-        && readShortString(static_cast<const char*>(dimension) + kDimensionName, internal)) {
+        && readShortString(static_cast<const char*>(dimension) + kDimensionName, internal) && !internal.empty()) {
         if (const char* shown = displayDimension(internal)) return shown;
         return internal;
     }
-    if (!m_dimensionFailLogged) {
-        m_dimensionFailLogged = true;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("DeathLogger.notice145", std::format(L"DeathLogger: could not read the dimension name (Actor +0x{:x} -> +0x{:x}); shown as Unknown",
-                   kActorDimension, kDimensionName), "DeathLogger: the dimension name could not be read; shown as Unknown");
-            }
-        } while (false);
-    }
+    notice::failOnce("DeathLogger.notice145", std::format(L"DeathLogger: could not read the dimension name (Actor +0x{:x} -> +0x{:x}); the death was not recorded",
+                     kActorDimension, kDimensionName), "DeathLogger: the dimension name could not be read, so the death was not recorded");
     return {};
 }
 
@@ -184,15 +171,7 @@ void DeathLogger::onPlayerViewUpdate()
     if (!memory::copyGuarded(static_cast<const char*>(healthAttribute) + kAttributeId, &healthId, sizeof(healthId))
         || !GameData::copyComponent(player, kAttributesComponent, sizeof(attributes), attributes)
         || !playerlist::mem::readAttribute(attributes, healthId, current, maximum)) {
-        if (!m_readFailLogged) {
-            m_readFailLogged = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("DeathLogger.failure176", L"DeathLogger: could not read the player's health (deaths are not detected while unreadable)", "DeathLogger: could not read the player's health (deaths are not detected while unreadable)");
-                }
-            } while (false);
-        }
+        notice::failOnce("DeathLogger.failure176", L"DeathLogger: could not read the player's health (deaths are not detected while unreadable)", "DeathLogger: could not read the player's health (deaths are not detected while unreadable)");
         m_lastHealth = -1.0f;
         return;
     }
@@ -208,40 +187,21 @@ void DeathLogger::onPlayerViewUpdate()
         std::snprintf(coords, sizeof(coords), "%d %d %d", static_cast<int>(std::floor(x)),
                       static_cast<int>(std::floor(y + 0.001f)), static_cast<int>(std::floor(z)));
     } else {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("DeathLogger.failure195", L"DeathLogger: died but the position was unreadable", "DeathLogger: died but the position was unreadable");
-            }
-        } while (false);
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("DeathLogger.position", L"DeathLogger: death coordinates omitted because the player box feet could not be read.", "DeathLogger: death coordinates omitted because the player box feet could not be read.");
-            }
-        } while (false);
+        notice::failOnce("DeathLogger.failure195", L"DeathLogger: died but the position was unreadable", "DeathLogger: died but the position was unreadable");
         return;
     }
     std::string dimension = resolveDimension();
-    if (dimension.empty()) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("DeathLogger.dimension", L"DeathLogger: death coordinates omitted because the dimension could not be read.", "DeathLogger: death coordinates omitted because the dimension could not be read.");
-        }
-    } while (false); return; }
+    if (dimension.empty()) return;
 
-    const auto& dimensionText = dimension == kOverworldText.english ? kOverworldText
-        : dimension == kNetherText.english ? kNetherText : kEndText;
+    const auto* dimensionText = dimension == kOverworldText.english ? &kOverworldText
+        : dimension == kNetherText.english ? &kNetherText : dimension == kEndText.english ? &kEndText : nullptr;
     const std::string chat = modtext::format("tsukuyomi.chat.deathlogger.death",
         "\xC2\xA7" "c[DeathLogger]\xC2\xA7" "r You died in \xC2\xA7" "e%1$s\xC2\xA7" "r at \xC2\xA7" "e%2$s",
-        {modtext::text(dimensionText.key, dimension), coords});
+        {dimensionText ? modtext::text(dimensionText->key, dimension) : dimension, coords});
     const bool shown = clientchat::printLocal(chat);
-    if (!shown) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("DeathLogger.chat", L"DeathLogger: the death notice could not be printed in chat.", "DeathLogger: the death notice could not be printed in chat.");
-        }
-    } while (false); }
+    if (!shown) {
+        notice::failOnce("DeathLogger.chat", L"DeathLogger: the death notice could not be printed in chat.", "DeathLogger: the death notice could not be printed in chat.");
+    }
     log().info(L"DeathLogger: died in {} at {} (chat: {})", toUtf16(dimension), toUtf16(coords),
                shown ? L"shown" : L"failed");
     if (m_writeToFile.load(std::memory_order_relaxed)) {
@@ -289,15 +249,7 @@ void DeathLogger::onUpdate()
         std::lock_guard lock(m_pendingMutex);
         m_pending.insert(m_pending.begin(), std::make_move_iterator(next), std::make_move_iterator(lines.end()));
     }
-    if (!m_writeFailLogged) {
-        m_writeFailLogged = true;
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("DeathLogger.failure237", std::format(L"DeathLogger: could not write {}", path.wstring()), "DeathLogger: the death log could not be written");
-            }
-        } while (false);
-    }
+    notice::failOnce("DeathLogger.failure237", std::format(L"DeathLogger: could not write {}", path.wstring()), "DeathLogger: the death log could not be written");
 }
 
 }

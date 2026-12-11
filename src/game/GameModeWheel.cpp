@@ -9,6 +9,7 @@
 #include "game/ContainerUi.h"
 #include "game/DebugScreenLayout.h"
 #include "game/GameModeIds.h"
+#include "bot/GameString.h"
 #include "hooks/Detours.h"
 #include "hooks/HookManager.h"
 #include "memory/Memory.h"
@@ -129,7 +130,7 @@ bool bindingBodies(std::byte* site, std::array<void*, 5>& result)
 
 bool resolveJson(std::byte* body, std::byte* image)
 {
-    if (!memory::isReadable(body, 0x170) || !memory::isReadable(image, 0x16C)) return false;
+    if (!memory::isReadable(body, 0x180) || !memory::isReadable(image, 0x16C)) return false;
     const ScanHit shape = scanRange(std::span(body, std::size_t{0x90}), kEmoteIsValidBindingShape);
     if (shape.count != 1 || shape.address != body) return false;
     if (body[0x45] != std::byte{0x48} || body[0x46] != std::byte{0x8D}
@@ -140,7 +141,7 @@ bool resolveJson(std::byte* body, std::byte* image)
     g_isInt = reinterpret_cast<JsonBoolFn>(callTarget(body, 0x5A));
     g_isUInt = reinterpret_cast<JsonBoolFn>(callTarget(body, 0x66));
     g_asInt = reinterpret_cast<JsonIntFn>(callTarget(body, 0x74));
-    g_setBool = reinterpret_cast<SetBoolFn>(callTarget(body, 0xAE));
+    g_setBool = reinterpret_cast<SetBoolFn>(callTarget(body, 0x174));
     g_setText = reinterpret_cast<SetTextFn>(callTarget(image, 0x16B));
     g_indexKey = static_cast<const char*>(memory::ripTarget(body, 0x48));
     return g_isNull && g_isObject && g_index && g_isInt && g_isUInt && g_asInt
@@ -302,19 +303,6 @@ bool hidesContents()
     return purpose == static_cast<int>(Purpose::Pause) || purpose == static_cast<int>(Purpose::HudEdit);
 }
 
-std::string* writeName(std::string* out, const char* text, std::size_t length)
-{
-    __try {
-        std::memset(out, 0, 0x20);
-        std::memcpy(out, text, length);
-        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x10) = length;
-        *reinterpret_cast<std::size_t*>(reinterpret_cast<std::byte*>(out) + 0x18) = 15;
-        return out;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return out;
-    }
-}
-
 std::string* __fastcall name(std::string* out, void* closure)
 {
     if (out == nullptr) return out;
@@ -328,7 +316,13 @@ std::string* __fastcall name(std::string* out, void* closure)
     }
     const std::string text = idx >= 0 && idx < 4 && !hidesContents()
         ? modtext::text(kModeLabels[idx].key, kModeLabels[idx].english) : "";
-    return writeName(out, text.c_str(), utf8PrefixSize(text, 15));
+    alignas(16) std::byte empty[sizeof(std::string)]{};
+    bot::gamestring::initialize(empty);
+    if (!memory::writeGuarded(out, empty, sizeof(empty)) || !bot::gamestring::assign(out, text)) {
+        notice::failOnce("GameModeWheel.name", L"GameModeWheel: the mode name could not be written",
+                         "The game mode name could not be displayed");
+    }
+    return out;
 }
 
 void* __fastcall ctor(void* self, void* a2, void* a3, void* a4)
@@ -462,19 +456,19 @@ bool installHooks()
     std::byte* const released = scanner.address(Target::EmoteReleased);
     std::byte* selectedBody = scanner.address(Target::EmoteWheelSelected);
     std::array<void*, 5> body{};
-    if (released != nullptr && memory::isReadable(released, 0x270)) {
-        g_stackSlot = slotAt(released + 0x1A7);
-        g_factorySlot = slotAt(released + 0x1E6);
-        g_pushSlot = slotAt(released + 0x207);
-        g_createWheel = reinterpret_cast<CreateSceneFn>(callTarget(released, 0x1FE));
+    if (released != nullptr && memory::isReadable(released, 0x1A8)) {
+        g_stackSlot = slotAt(released + 0x135);
+        g_factorySlot = slotAt(released + 0x17C);
+        g_pushSlot = slotAt(released + 0x19D);
+        g_createWheel = reinterpret_cast<CreateSceneFn>(callTarget(released, 0x194));
     }
     if (!ctorBody || !bindings || !g_createWheel || g_stackSlot == 0 || g_factorySlot == 0 || g_pushSlot == 0
         || !selectedBody
-        || !memory::isReadable(ctorBody, 0x116)
+        || !memory::isReadable(ctorBody, 0x11C)
         || ctorBody[0x6E] != std::byte{0x48} || ctorBody[0x6F] != std::byte{0x8D}
         || ctorBody[0x70] != std::byte{0x05}
-        || ctorBody[0x10F] != std::byte{0x48} || ctorBody[0x110] != std::byte{0x8D}
-        || ctorBody[0x111] != std::byte{0xB2}
+        || ctorBody[0x114] != std::byte{0x48} || ctorBody[0x115] != std::byte{0x8D}
+        || ctorBody[0x116] != std::byte{0xB2}
         || !bindingBodies(bindings, body)
         || !resolveJson(static_cast<std::byte*>(body[3]), static_cast<std::byte*>(body[0]))) {
         {
@@ -483,7 +477,7 @@ bool installHooks()
         }
         return false;
     }
-    std::memcpy(&g_helperOffset, ctorBody + 0x112, sizeof(g_helperOffset));
+    std::memcpy(&g_helperOffset, ctorBody + 0x117, sizeof(g_helperOffset));
     if (g_helperOffset <= 0 || g_helperOffset > 0x10000) return false;
     void* table = memory::ripTarget(ctorBody, 0x71);
     void* destructor = nullptr;

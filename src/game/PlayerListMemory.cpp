@@ -1,8 +1,10 @@
 #include "game/PlayerListMemory.h"
+#include "core/Notice.h"
 #include "game/JsonValueMemory.h"
 #include "memory/Memory.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -20,7 +22,7 @@ constexpr std::size_t kPlayerSkin = 0xC0, kSkinImage = 0x80;
 constexpr std::size_t kPlayerPlatform = 0xB8;
 constexpr std::size_t kPlayerUuid = 0x28;
 constexpr std::size_t kImageWidth = 0x04, kImageHeight = 0x08, kImageData = 0x20, kImageSize = 0x28;
-constexpr std::size_t kSkinGeometry = 0xF8;
+constexpr std::size_t kSkinGeometry = 0xF8, kSkinGeometryName = 0x60;
 constexpr std::uint32_t kMaxGeometries = 16, kMaxBones = 256, kMaxPolys = 4096;
 constexpr std::size_t kAnimatedBegin = 0xE0, kAnimatedEnd = 0xE8, kAnimatedStride = 0x40;
 constexpr std::size_t kAnimatedType = 0x00, kAnimatedImage = 0x08;
@@ -93,17 +95,17 @@ bool decodeLevelFetch(std::span<const std::uint8_t> code)
     constexpr std::uint8_t kRemoved[] = {0x44, 0x88, 0x44, 0x24, 0x50};
     constexpr std::uint8_t kResult[] = {0x48, 0x8B, 0x44, 0x24, 0x28};
     std::int32_t field = 0;
-    if (code.size() < 0x74 || std::memcmp(code.data(), kHead, sizeof(kHead)) != 0
+    if (code.size() < 0x76 || std::memcmp(code.data(), kHead, sizeof(kHead)) != 0
         || std::memcmp(code.data() + 0x0B, kId, sizeof(kId)) != 0
-        || std::memcmp(code.data() + 0x5B, kRemoved, sizeof(kRemoved)) != 0
-        || std::memcmp(code.data() + 0x6F, kResult, sizeof(kResult)) != 0) return false;
+        || std::memcmp(code.data() + 0x5D, kRemoved, sizeof(kRemoved)) != 0
+        || std::memcmp(code.data() + 0x71, kResult, sizeof(kResult)) != 0) return false;
     std::memcpy(&field, code.data() + 7, sizeof(field));
     return field > 0 && field < 0x10000;
 }
 
 bool levelFetchLooksRight(const void* function)
 {
-    std::uint8_t code[0x74]{};
+    std::uint8_t code[0x76]{};
     return memory::inGameModule(function) && memory::copyGuarded(function, code, sizeof(code))
         && decodeLevelFetch(code);
 }
@@ -134,8 +136,8 @@ int readPlayerMap(const void* map, RawPlayer* out, int cap)
         out[used].skin = read(node, kPlayerSkin, skin) && memory::plausiblePointer(skin) ? skin : nullptr;
         std::int32_t platform = -1;
         out[used].platform = read(node, kPlayerPlatform, platform) ? platform : -1;
-        if (!memory::copyGuarded(static_cast<const char*>(node) + kPlayerUuid, out[used].uuid, sizeof(out[used].uuid)))
-            std::memset(out[used].uuid, 0, sizeof(out[used].uuid));
+        out[used].hasUuid = memory::copyGuarded(static_cast<const char*>(node) + kPlayerUuid,
+                                                out[used].uuid, sizeof(out[used].uuid));
         ++used;
         return true;
     });
@@ -206,23 +208,28 @@ bool readAnimatedFace(const void* skin, std::vector<std::uint8_t>& out, std::uin
         std::uint32_t type = 0;
         const std::uint8_t* data = nullptr;
         std::uint64_t size = 0;
-        if (!read(at, kAnimatedType, type) || type != kAnimatedTypeFace || !read(at + kAnimatedImage, kImageWidth, width)
+        if (!read(at, kAnimatedType, type)) return false;
+        if (type != kAnimatedTypeFace) continue;
+        if (!read(at + kAnimatedImage, kImageWidth, width)
             || !read(at + kAnimatedImage, kImageHeight, height) || !read(at + kAnimatedImage, kImageData, data)
             || !read(at + kAnimatedImage, kImageSize, size) || data == nullptr || width == 0 || height == 0
-            || width > 1024 || height > 4096 || size != std::uint64_t(width) * height * 4) continue;
+            || width > 1024 || height > 4096 || size != std::uint64_t(width) * height * 4) return false;
         out.resize(static_cast<std::size_t>(size));
         return memory::copyGuarded(data, out.data(), out.size());
     }
     return false;
 }
 
-bool personaFace(const void* skin, const std::uint8_t* data, std::uint32_t width, std::uint32_t height,
-                 std::uint64_t size, std::uint8_t* out, int maxSide, int& side)
+enum class FaceResult { Classic, Persona, Unreadable };
+
+FaceResult personaFace(const void* skin, const std::uint8_t* data, std::uint32_t width, std::uint32_t height,
+                       std::uint64_t size, std::uint8_t* out, int maxSide, int& side)
 {
     std::vector<std::vector<skinface::Quad>> perGeometry;
-    if (!readPersonaQuads(skin, perGeometry) || perGeometry.empty()) return false;
+    if (!readPersonaQuads(skin, perGeometry)) return FaceResult::Unreadable;
+    if (std::ranges::all_of(perGeometry, [](const auto& quads) { return quads.empty(); })) return FaceResult::Classic;
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size));
-    if (!memory::copyGuarded(data, pixels.data(), pixels.size())) return false;
+    if (!memory::copyGuarded(data, pixels.data(), pixels.size())) return FaceResult::Unreadable;
     std::vector<skinface::Texture> textures(1);
     textures[0].width = static_cast<int>(width);
     textures[0].height = static_cast<int>(height);
@@ -254,13 +261,16 @@ bool personaFace(const void* skin, const std::uint8_t* data, std::uint32_t width
     std::vector<skinface::Quad> quads;
     for (std::size_t i = 0; i < perGeometry.size(); ++i) {
         for (skinface::Quad quad : perGeometry[i]) {
-            quad.texture = i == main || textures.size() < 2 ? 0 : 1;
+            quad.texture = i == main ? 0 : 1;
             quads.push_back(quad);
         }
     }
-    if (!skinface::personaFace(quads, textures, full, out)) return false;
+    bool hasFace = false;
+    if (!skinface::personaFace(quads, textures, full, out, &hasFace)) {
+        return hasFace ? FaceResult::Unreadable : FaceResult::Classic;
+    }
     side = full;
-    return true;
+    return FaceResult::Persona;
 }
 
 bool readVector(jsonmem::Value value, float* out, std::uint32_t n)
@@ -280,47 +290,66 @@ bool readPersonaQuads(const void* skin, std::vector<std::vector<skinface::Quad>>
 {
     perGeometry.clear();
     if (skin == nullptr) return false;
-    const jsonmem::Value geometries = jsonmem::member(static_cast<const char*>(skin) + kSkinGeometry, "minecraft:geometry");
+    const auto* const root = static_cast<const char*>(skin) + kSkinGeometry;
+    jsonmem::Type type{};
+    if (!jsonmem::typeOf(root, type)) return false;
+    if (type == jsonmem::Type::Null) return true;
+    jsonmem::Value geometries = nullptr;
+    if (!jsonmem::findMember(root, "minecraft:geometry", geometries)) return false;
+    if (geometries == nullptr) return true;
     std::uint32_t geometryCount = 0;
-    if (geometries == nullptr || !jsonmem::count(geometries, geometryCount) || geometryCount > kMaxGeometries) return false;
+    if (!jsonmem::typeOf(geometries, type) || type != jsonmem::Type::Array
+        || !jsonmem::count(geometries, geometryCount) || geometryCount > kMaxGeometries) return false;
     for (std::uint32_t g = 0; g < geometryCount; ++g) {
         std::vector<skinface::Quad>& quads = perGeometry.emplace_back();
-        const jsonmem::Value bones = jsonmem::member(jsonmem::element(geometries, g), "bones");
+        jsonmem::Value bones = nullptr;
+        if (!jsonmem::findMember(jsonmem::element(geometries, g), "bones", bones)) return false;
+        if (!bones) continue;
         std::uint32_t boneCount = 0;
-        if (bones == nullptr || !jsonmem::count(bones, boneCount) || boneCount > kMaxBones) continue;
+        if (!jsonmem::typeOf(bones, type) || type != jsonmem::Type::Array
+            || !jsonmem::count(bones, boneCount) || boneCount > kMaxBones) return false;
         for (std::uint32_t b = 0; b < boneCount; ++b) {
-            const jsonmem::Value mesh = jsonmem::member(jsonmem::element(bones, b), "poly_mesh");
+            jsonmem::Value mesh = nullptr;
+            if (!jsonmem::findMember(jsonmem::element(bones, b), "poly_mesh", mesh)) return false;
             if (mesh == nullptr) continue;
-            jsonmem::Type type{};
             const jsonmem::Value normalized = jsonmem::member(mesh, "normalized_uvs");
             std::uint8_t flag = 0;
             if (normalized == nullptr || !jsonmem::typeOf(normalized, type) || type != jsonmem::Type::Bool
-                || !read(normalized, 0, flag) || flag == 0) continue;
+                || !read(normalized, 0, flag) || flag == 0) return false;
             const jsonmem::Value positions = jsonmem::member(mesh, "positions");
             const jsonmem::Value normals = jsonmem::member(mesh, "normals");
             const jsonmem::Value uvs = jsonmem::member(mesh, "uvs");
             const jsonmem::Value polys = jsonmem::member(mesh, "polys");
             std::uint32_t polyCount = 0;
             if (positions == nullptr || normals == nullptr || uvs == nullptr || !jsonmem::count(polys, polyCount)
-                || polyCount > kMaxPolys) continue;
+                || polyCount > kMaxPolys) return false;
             for (std::uint32_t p = 0; p < polyCount; ++p) {
                 const jsonmem::Value poly = jsonmem::element(polys, p);
                 std::uint32_t corners = 0;
-                if (!jsonmem::count(poly, corners) || corners != 4) continue;
+                if (!jsonmem::count(poly, corners)) return false;
+                if (corners != 4) continue;
                 skinface::Quad quad;
                 bool ok = true;
                 for (std::uint32_t c = 0; c < 4 && ok; ++c) {
                     float index[3]{};
-                    ok = readVector(jsonmem::element(poly, c), index, 3) && index[0] >= 0 && index[1] >= 0 && index[2] >= 0
+                    ok = readVector(jsonmem::element(poly, c), index, 3)
+                         && std::ranges::all_of(index, [](float v) { return v >= 0 && double(v) <= UINT32_MAX; })
                          && readVector(jsonmem::element(positions, static_cast<std::uint32_t>(index[0])), quad.position[c], 3)
                          && readVector(jsonmem::element(uvs, static_cast<std::uint32_t>(index[2])), quad.uv[c], 2)
                          && (c != 0 || readVector(jsonmem::element(normals, static_cast<std::uint32_t>(index[1])), quad.normal, 3));
                 }
-                if (ok) quads.push_back(quad);
+                if (!ok) return false;
+                quads.push_back(quad);
             }
         }
     }
     return true;
+}
+
+bool faceLayoutSupported(std::uint32_t width, std::uint32_t height, std::uint64_t size)
+{
+    return width >= 64 && width <= 1024 && width % 64 == 0 && (height == width || height * 2 == width)
+           && size == std::uint64_t(width) * height * 4;
 }
 
 bool readFace(const void* skin, std::uint8_t* out, int maxSide, int& side)
@@ -333,9 +362,14 @@ bool readFace(const void* skin, std::uint8_t* out, int maxSide, int& side)
     const std::uint8_t* data = nullptr;
     if (!read(image, kImageWidth, width) || !read(image, kImageHeight, height) || !read(image, kImageData, data)
         || !read(image, kImageSize, size) || data == nullptr) return false;
-    if (width < 64 || width > 1024 || width % 64 != 0 || (height != width && height * 2 != width)
-        || size != std::uint64_t(width) * height * 4) return false;
-    if (personaFace(skin, data, width, height, size, out, maxSide, side)) return true;
+    if (!faceLayoutSupported(width, height, size)) return false;
+    const auto result = personaFace(skin, data, width, height, size, out, maxSide, side);
+    if (result == FaceResult::Persona) return true;
+    if (result == FaceResult::Unreadable) {
+        notice::failOnce("PlayerListMemory.personaFace", L"Player list: a skin face could not be read from its geometry or textures.",
+                         "Player list: a skin face could not be read from its geometry or textures.");
+        return false;
+    }
     const int scale = static_cast<int>(width / 64);
     const int full = 8 * scale;
     int step = 1;
@@ -375,6 +409,10 @@ SkinShape skinShape(const void* skin)
     }
     shape.pixels = data != nullptr;
     shape.empty = !shape.pixels || shape.width == 0 || shape.height == 0 || shape.size == 0;
+    shape.supported = faceLayoutSupported(shape.width, shape.height, shape.size);
+    char geometry[kMaxString + 1]{};
+    std::size_t length = 0;
+    if (readString(skin, kSkinGeometryName, geometry, length)) shape.geometry.assign(geometry, length);
     return shape;
 }
 

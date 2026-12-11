@@ -18,6 +18,7 @@
 #include "game/BlockRegistry.h"
 #include "game/SubChunkTable.h"
 #include "memory/Memory.h"
+#include "memory/Scanner.h"
 
 namespace tsukuyomi::blockwrite {
 
@@ -112,11 +113,9 @@ std::uint64_t regionGeneration()
     return g_regionGeneration.load(std::memory_order_acquire);
 }
 
-__declspec(noinline) bool regionIsAlive(void* region)
+namespace {
+__declspec(noinline) bool regionIsAliveGuarded(void* region)
 {
-    if (!memory::plausiblePointer(region)) {
-        return false;
-    }
     __try {
         auto* const bs = static_cast<std::uint8_t*>(region);
         void* const vtable = *reinterpret_cast<void**>(bs);
@@ -132,6 +131,16 @@ __declspec(noinline) bool regionIsAlive(void* region)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+}
+
+bool regionIsAlive(void* region)
+{
+    if (!memory::plausiblePointer(region)) {
+        return false;
+    }
+    const memory::ExpectFaults expect;
+    return regionIsAliveGuarded(region);
 }
 
 namespace {
@@ -488,6 +497,20 @@ __declspec(noinline) void* getChunkLoose(GetChunkAtFn fn, std::uint8_t* bs, cons
     return got;
 }
 
+std::ptrdiff_t chunkAtSlot()
+{
+    static const std::ptrdiff_t slot = [] {
+        const auto* at = Scanner::instance().address(Target::BlockAsItemInstance);
+        std::uint8_t code[7]{};
+        if (at == nullptr || !memory::copyGuarded(at + 0x33, code, sizeof(code)) || code[0] != 0x48 || code[1] != 0x8B || code[2] != 0x80)
+            return std::ptrdiff_t{0};
+        std::int32_t disp = 0;
+        std::memcpy(&disp, code + 3, sizeof(disp));
+        return disp > 0 && disp < 0x1000 && disp % 8 == 0 ? static_cast<std::ptrdiff_t>(disp) : std::ptrdiff_t{0};
+    }();
+    return slot;
+}
+
 __declspec(noinline) void* findChunk(void* region, int x, int z)
 {
     t_lastWasMissingChunk = false;
@@ -503,7 +526,11 @@ __declspec(noinline) void* findChunk(void* region, int x, int z)
         if (vtable == nullptr) {
             return nullptr;
         }
-        const auto getChunkAt = reinterpret_cast<GetChunkAtFn>(vtable[0x140 / 8]);
+        const std::ptrdiff_t slot = chunkAtSlot();
+        if (slot == 0) {
+            return nullptr;
+        }
+        const auto getChunkAt = reinterpret_cast<GetChunkAtFn>(vtable[slot / 8]);
         if (getChunkAt == nullptr
             || !memory::inGameModule(reinterpret_cast<const void*>(getChunkAt))) {
             return nullptr;
@@ -548,9 +575,9 @@ static __declspec(noinline) void* findSubChunkRaw(void* region, int x, int y, in
             t_lastWasAboveTop = true;
             return nullptr;
         }
-        auto* const table = *reinterpret_cast<std::uint8_t**>(chunk + 0x1c8);
+        auto* const table = *reinterpret_cast<std::uint8_t**>(chunk + 0x228);
         const auto begin = reinterpret_cast<std::uintptr_t>(table);
-        const auto end = *reinterpret_cast<const std::uintptr_t*>(chunk + 0x1d0);
+        const auto end = *reinterpret_cast<const std::uintptr_t*>(chunk + 0x230);
         if (end < begin || (end - begin) % 0x68 || (!begin && end)) return nullptr;
         const int index = (base >> 4) - (static_cast<int>(low) >> 4);
         if (index < 0) {

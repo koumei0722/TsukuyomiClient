@@ -89,15 +89,15 @@ static Result<bool> leaveMember(IHttp& http, const std::string& authorization, c
     return {true, {}};
 }
 Result<std::string> joinAndGetNonce(IHttp& http, const std::string& authorization, const std::string& xuid, std::uint64_t netherNetId,
-    const std::function<bool(std::chrono::milliseconds)>& wait, const ActiveMember* active)
+    const std::function<bool(std::chrono::milliseconds)>& wait, const ActiveMember& active)
 {
     const auto session = findSession(http, authorization, xuid, netherNetId);
     if (!session.value) return {std::nullopt, session.error};
     const auto& ref = *session.value;
     if (!ref) return {std::nullopt, "the world is not among the Xbox sessions of people this bot follows (befriend the host first)"};
     Json join{{"members", {{"me", {{"constants", {{"system", {{"xuid", xuid}, {"initialize", true}}}}}}}}}};
-    if (active) join["members"]["me"]["properties"] = {{"system", {{"active", true}, {"connection", active->connection},
-        {"subscription", {{"id", active->subscription}, {"changeTypes", Json::array({"everything"})}}}}}};
+    join["members"]["me"]["properties"] = {{"system", {{"active", true}, {"connection", active.connection},
+        {"subscription", {{"id", active.subscription}, {"changeTypes", Json::array({"everything"})}}}}}};
     const auto joined = http.send({"PUT", sessionUrl(*ref), headers(authorization, true), join.dump()});
     if (joined.status != 200 && joined.status != 201) return {std::nullopt, failure(joined, "joining the Xbox session")};
     const auto cancelJoin = [&](std::string error) -> Result<std::string> {

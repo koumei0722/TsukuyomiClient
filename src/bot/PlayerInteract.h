@@ -14,6 +14,7 @@ void readLayout();
 bool available();
 bool layoutReady();
 void setEnabled(bool enabled);
+void shutdown();
 
 struct Request {
     void* actor = nullptr;

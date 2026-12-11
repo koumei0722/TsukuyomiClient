@@ -1,6 +1,8 @@
 R"JS(
 (function () {
   var E = window.engine;
+)JS"
+R"JS(
   if (!E || !document.head || window.__tkMapDone) return;
   window.__tkMapDone = true;
 
@@ -13,7 +15,8 @@ R"JS(
   var markers = [], self = null, data = {};
   var points = [], toastTimer = 0;
   var images = {};
-
+)JS"
+R"JS(
   function send(s) { try { E.TriggerEvent('tk:mm:' + s); } catch (e) {} }
   function log(s) { send('l:' + encodeURIComponent(String(s))); }
   function el(cls, tag) {
@@ -64,6 +67,8 @@ R"JS(
   var toastText = el(); toast.appendChild(toastText);
   bar.appendChild(selfText); bar.appendChild(hoverText); bar.appendChild(hint); bar.appendChild(yBox); bar.appendChild(center);
   gui.appendChild(img); gui.appendChild(wLayer); gui.appendChild(layer); gui.appendChild(bar); gui.appendChild(toast);
+)JS"
+R"JS(
   var loc = window.__tkMapLocale || '';
   var jp = 'Noto Sans JP', tc = 'Noto Sans TC', sc = 'Noto Sans SC', kr = 'Noto Sans KR', ar = 'Noto Sans AR', latin = 'Noto Sans';
   var order = loc.indexOf('ja') === 0 ? [jp, tc, sc, kr, latin] : loc === 'zh_TW' ? [tc, sc, jp, kr, latin] :
@@ -71,6 +76,8 @@ R"JS(
     loc.indexOf('ar_') === 0 ? [ar, latin, kr, tc, sc, jp] : [latin, sc, tc, jp, kr, ar];
   gui.style.setProperty('--localeSpecificNotoSansFonts',
     order.concat(['Noto Sans Mongolian', 'Noto Sans Syriac', 'Noto Sans TamilSupplement']).join(','));
+)JS"
+R"JS(
   if (!document.body) {
     var body = document.createElement('body'), rootDiv = document.createElement('div');
     rootDiv.id = 'root';
@@ -88,6 +95,8 @@ R"JS(
     node.style.left = ((x - cx) / viewW() + 0.5) * W() + 'px';
     node.style.top = ((z - cz) / viewH + 0.5) * H() + 'px';
   }
+)JS"
+R"JS(
   function layout() {
     var vw = viewW();
     if (built) {
@@ -151,6 +160,8 @@ R"JS(
     }
   }
 
+)JS"
+R"JS(
   function hexRgb(h) { return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]; }
   function shade(c, k, a) {
     var o = [];
@@ -186,6 +197,8 @@ R"JS(
       node.style.display = '';
       node.__x = w.x; node.__z = w.z;
     }
+)JS"
+R"JS(
     for (var j = 0; j < points.length; j++) {
       var lab = points[j].__l;
       if (points[j].__x !== undefined) lab.style.left = (-lab.offsetWidth / 2) + 'px';
@@ -228,9 +241,13 @@ R"JS(
     closing = true;
     if (gui.parentNode) gui.parentNode.removeChild(gui);
     if (style.parentNode) style.parentNode.removeChild(style);
+)JS"
+R"JS(
     requestAnimationFrame(function () { requestAnimationFrame(function () { if (!restored) send('close'); }); });
   }
   window.__tkMapClose = close;
+)JS"
+R"JS(
   window.__tkMapRestore = function (held) {
     closing = true;
     restored = true;
@@ -243,7 +260,8 @@ R"JS(
     window.__tkMapClose = null;
     window.__tkMapDone = false;
     if (!held) return;
-    try {
+)JS"
+R"JS(    try {
       var bundle = document.createElement('script');
       bundle.src = document.querySelector('script[src*="/hbui/index-"]').getAttribute('src');
       document.head.appendChild(bundle);
@@ -311,6 +329,5 @@ R"JS(
 
   img.src = init.img;
   sendView();
-  send('ready');
 })();
 )JS"

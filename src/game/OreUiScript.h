@@ -1,11 +1,11 @@
 #pragma once
 
+namespace tsukuyomi { class HookManager; }
+
 namespace tsukuyomi::oreuiscript {
 
-void* advanceAddress();
-
-void* advanceDetour();
-void** advanceOriginal();
+bool keyGroupsReady();
+void installAdvanceHook(HookManager& hooks);
 
 void* dispatchAddress();
 void* dispatchDetour();

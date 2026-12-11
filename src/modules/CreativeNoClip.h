@@ -86,6 +86,9 @@ public:
 
     bool passesBlockPush(const void* actor) const;
 
+    bool skipsInsideBlock(const void* closure, const void* block) const;
+    void onPlayerViewUpdate();
+
 protected:
     void onEnabledChanged(bool enabled) override;
 
@@ -97,6 +100,9 @@ private:
     void preparePushPatches();
 
     std::atomic<bool> m_onlyWhileFlying{true};
+    std::atomic<std::uint64_t> m_honeyType{0};
+    int m_honeyTries = 0;
+    unsigned long long m_honeyRetryAt = 0;
 
     std::atomic<bool> m_active{false};
     std::atomic<bool> m_restorePending{false};

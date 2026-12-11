@@ -93,10 +93,7 @@ bool prepareHooks()
         notice::failOnce("CustomGuiScale.percentValue", L"CustomGuiScale: invalid percent value; custom scale disabled without rewriting the value", "Custom GUI scale stopped: percent is invalid");
         return false;
     }
-    const int percent = std::isfinite(saved)
-        && static_cast<double>(saved) >= (std::numeric_limits<int>::min)()
-        && static_cast<double>(saved) <= (std::numeric_limits<int>::max)()
-        ? static_cast<int>(saved) : 100;
+    const int percent = static_cast<int>(saved);
     g_percent.store(percent);
     if (!section.contains("percent"))
         section["percent"] = percent;

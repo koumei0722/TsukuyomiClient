@@ -274,13 +274,6 @@ public:
         ++m_count;
         return m_slots[i].info;
     }
-    template <class F>
-    void forEach(F&& f)
-    {
-        for (Slot& s : m_slots) {
-            if (s.actor != nullptr) f(s.actor, s.info);
-        }
-    }
     template <class P>
     void keepIf(P&& keep)
     {
@@ -1640,6 +1633,11 @@ void BlockEntityOptimizer::installHooks(HookManager& hooks)
                                  reinterpret_cast<void**>(&g_renderImmediately), L"BlockEntityOptimizer.RenderImmediately");
     g_skipRenders.store(m_counting, std::memory_order_release);
 
+    if (!m_counting) {
+        notice::failOnce("BlockEntityOptimizer.rendererCounts", L"BlockEntityOptimizer: renderer skipping is unavailable because the draw counters could not be installed.",
+                         "BlockEntityOptimizer: renderer skipping is unavailable because the draw counters could not be installed.");
+    }
+
     m_tickHooked = beoptimizer::installChunkTick(scanner, hooks);
 }
 
@@ -1685,7 +1683,8 @@ void BlockEntityOptimizer::onScansReady()
     }
     g_listOffset[1] = readImm32(lists + 3);
     g_listOffset[0] = readImm32(lists + 9);
-    if (const std::byte* const camera = scanner.address(Target::BeCameraSite)) {
+    if (const std::byte* const camera = scanner.address(Target::BeCameraSite);
+        camera != nullptr && memory::isReadable(camera - 0x52, 0x52 + 0x5D)) {
         g_cameraZ = readImm32(camera + 16);
         g_cameraXY = readImm32(camera + 33);
         if (g_cameraZ <= 0 || g_cameraZ >= 0x4000 || g_cameraXY <= 0 || g_cameraXY >= 0x4000) g_cameraZ = g_cameraXY = 0;
@@ -1706,8 +1705,15 @@ void BlockEntityOptimizer::onScansReady()
                           && memory::inGameModule(reinterpret_cast<const void*>(g_frustumFn));
         }
     }
+    if (g_cameraXY == 0 || g_cameraZ == 0) {
+        notice::failOnce("BlockEntityOptimizer.camera", L"BlockEntityOptimizer: optimization stopped because the camera fields could not be found.",
+                         "BlockEntityOptimizer: optimization stopped because the camera fields could not be found.");
+        return;
+    }
     if (!g_viewTests) {
-        log().warn(L"BlockEntityOptimizer: the visibility tests of the block entity list were not found; groups stop being used while a member is off the list");
+        notice::failOnce("BlockEntityOptimizer.visibility", L"BlockEntityOptimizer: optimization stopped because the visibility tests could not be found.",
+                         "BlockEntityOptimizer: optimization stopped because the visibility tests could not be found.");
+        return;
     }
     m_assign = makeDirectCallPatch(assign + 7, reinterpret_cast<const void*>(&detourMeshAssign),
                                    reinterpret_cast<void**>(&g_meshAssign), "BlockEntityOptimizer.Assign");
@@ -1744,7 +1750,7 @@ void BlockEntityOptimizer::onEnabledChanged(bool enabled)
 
 void BlockEntityOptimizer::applyFreeze()
 {
-    g_freeze.store(m_ready && enabled() && !m_animations.load(std::memory_order_acquire), std::memory_order_release);
+    g_freeze.store(m_ready && m_tickHooked && enabled() && !m_animations.load(std::memory_order_acquire), std::memory_order_release);
 }
 
 MenuItem BlockEntityOptimizer::buildMenu()
@@ -1752,14 +1758,16 @@ MenuItem BlockEntityOptimizer::buildMenu()
     std::vector<MenuItem> children;
     children.push_back(enabledItem());
     children.push_back(toggleKeyItem());
-    children.push_back(menu::toggle(
+    auto animations = menu::toggle(
         L"Animations", [this] { return m_animations.load(std::memory_order_relaxed); },
         [this] {
             const bool now = !m_animations.load(std::memory_order_relaxed);
             m_animations.store(now, std::memory_order_release);
             applyFreeze();
             log().info(L"BlockEntityOptimizer: animations {}", now ? L"on" : L"off");
-        }));
+        });
+    animations.available = [this] { return m_tickHooked; };
+    children.push_back(std::move(animations));
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
     item.isOn = [this] { return enabled(); };
@@ -1825,7 +1833,14 @@ void BlockEntityOptimizer::beginPass(void* renderer, bool shadow)
         return;
     }
     std::vector<void*>& fresh = side.scratch;
-    if (!readList(renderer, g_listOffset[g_side], fresh)) fresh.clear();
+    const View raw = readView(renderer);
+    if (!raw.known || (g_freezeSeen && !shadow && !g_cameraKnown)
+        || !readList(renderer, g_listOffset[g_side], fresh)) {
+        g_inPass = false;
+        notice::failOnce("BlockEntityOptimizer.renderPass", L"BlockEntityOptimizer: optimization skipped a render pass because the camera or block entity list could not be read.",
+                         "BlockEntityOptimizer: optimization skipped a render pass because the camera or block entity list could not be read.");
+        return;
+    }
     const bool changed = fresh != side.list;
     std::vector<Touch> touched;
     if (changed) {
@@ -1836,7 +1851,7 @@ void BlockEntityOptimizer::beginPass(void* renderer, bool shadow)
         side.listSet = std::move(set);
     }
     std::rotate(side.raws.rbegin(), side.raws.rbegin() + 1, side.raws.rend());
-    side.raws[0] = readView(renderer);
+    side.raws[0] = raw;
     const View view = composedView(side, 0);
     const View previous = composedView(side, 1);
     const bool viewChanged = !(view == previous);

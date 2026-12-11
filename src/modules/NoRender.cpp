@@ -222,7 +222,7 @@ bool NoRender::available() const
     return m_found > 0;
 }
 
-bool NoRender::isOptionStage(int stage)
+bool NoRender::requiresDedicatedPath(int stage)
 {
     switch (static_cast<Stage>(stage)) {
     case Stage::Terrain:
@@ -231,6 +231,8 @@ bool NoRender::isOptionStage(int stage)
     case Stage::Particles:
     case Stage::Sky:
     case Stage::Weather:
+    case Stage::NameTags:
+    case Stage::Cursor:
         return true;
     default:
         return false;
@@ -317,12 +319,13 @@ void NoRender::resolveOptions()
     for (std::size_t k = 0; k < kOptionCount; ++k) {
         std::byte* const callSite = hits[first + k].at;
 
-        constexpr std::ptrdiff_t kReadSpan = 0x60;
+        constexpr std::ptrdiff_t kReadSpan = 0xC0;
+        std::byte* limit = callSite + kReadSpan < end ? callSite + kReadSpan : end;
+        if (first + k + 1 < count && hits[first + k + 1].at < limit) limit = hits[first + k + 1].at;
         std::byte* read = nullptr;
         std::size_t size = 0;
         std::vector<std::byte> patched;
-        for (std::byte* scan = callSite + 6; scan + 6 < callSite + kReadSpan && scan + 6 < end;
-             ++scan) {
+        for (std::byte* scan = callSite + 6; scan + 6 < limit; ++scan) {
             if (memory::makeForceTrueBytes(scan, size, patched)) {
                 read = scan;
                 break;
@@ -361,12 +364,7 @@ void NoRender::resolveOptions()
         }
         m_byOption[at] = true;
     } else {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.failure457", L"NoRender: the name-tag stage was not found", "NoRender: the name-tag stage was not found");
-            }
-        } while (false);
+        notice::failOnce("NoRender.failure457", L"NoRender: the name-tag stage was not found", "NoRender: the name-tag stage was not found");
     }
 
     std::byte* const skyState = Scanner::instance().address(Target::SkyStateFogColorCopy);
@@ -384,14 +382,14 @@ void NoRender::resolveOptions()
         emit({0x0F, 0x28, 0x85}, skyState + 0x12);
         emit({0x0F, 0x11, 0x85}, skyState + 0x0B);
         emit({0x0F, 0x11, 0x85}, skyState + 0x19);
-        emit({0x41, 0x0F, 0x11, 0x86}, skyState + 0x04);
+        emit({0x41, 0x0F, 0x11, static_cast<std::uint8_t>(skyState[3])}, skyState + 0x04);
         Patch patch(skyState, std::move(bytes), patchName(at).c_str());
         if (patch.valid()) {
             m_patches[at].push_back(std::move(patch));
             ++m_found;
         }
 
-        Patch branch = makeAtomicPatch(meshContext + 9, std::vector<std::byte>{std::byte{0xEB}}, patchName(at).c_str());
+        Patch branch = makeAtomicPatch(meshContext + 7, std::vector<std::byte>{std::byte{0xEB}}, patchName(at).c_str());
         if (branch.valid()) {
             m_patches[at].push_back(std::move(branch));
             ++m_found;
@@ -399,21 +397,11 @@ void NoRender::resolveOptions()
         if (m_patches[at].size() != 2) {
             m_found -= static_cast<int>(m_patches[at].size());
             m_patches[at].clear();
-            do {
-                static std::atomic_bool nbFixedTold{false};
-                if (!nbFixedTold.exchange(true)) {
-                    notice::failOnce("NoRender.fogPatches", L"NoRender: Fog is unavailable because both fog patches could not be created.", "NoRender: Fog is unavailable because both fog patches could not be created.");
-                }
-            } while (false);
+            notice::failOnce("NoRender.fogPatches", L"NoRender: Fog is unavailable because both fog patches could not be created.", "NoRender: Fog is unavailable because both fog patches could not be created.");
         }
         m_byOption[at] = m_patches[at].size() == 2;
     } else {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.notice518", L"NoRender: one of the places that make the fog was not found", "NoRender: one of the places that make the fog was not found");
-            }
-        } while (false);
+        notice::failOnce("NoRender.notice518", L"NoRender: one of the places that make the fog was not found", "NoRender: one of the places that make the fog was not found");
     }
 
     if (std::byte* const outline = Scanner::instance().address(Target::BlockOutlineDraw);
@@ -426,12 +414,7 @@ void NoRender::resolveOptions()
         }
         m_byOption[at] = true;
     } else {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.failure522", L"NoRender: the block outline draw function was not found", "NoRender: the block outline draw function was not found");
-            }
-        } while (false);
+        notice::failOnce("NoRender.failure522", L"NoRender: the block outline draw function was not found", "NoRender: the block outline draw function was not found");
     }
 }
 
@@ -446,20 +429,10 @@ void NoRender::resolveItems()
                 ++m_found;
             }
         } else {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("NoRender.failure541", L"NoRender: the dropped item renderer does not start with push rbp, so it is left alone", "NoRender: the dropped item renderer does not start with push rbp, so it is left alone");
-                }
-            } while (false);
+            notice::failOnce("NoRender.failure541", L"NoRender: the dropped item renderer does not start with push rbp, so it is left alone", "NoRender: the dropped item renderer does not start with push rbp, so it is left alone");
         }
     } else {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.failure544", L"NoRender: the dropped item renderer was not found", "NoRender: the dropped item renderer was not found");
-            }
-        } while (false);
+        notice::failOnce("NoRender.failure544", L"NoRender: the dropped item renderer was not found", "NoRender: the dropped item renderer was not found");
     }
 }
 
@@ -467,13 +440,8 @@ void NoRender::resolveStages()
 {
     std::byte* const anchor = Scanner::instance().address(Target::NameTagStageCaller);
     if (anchor == nullptr) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.notice564", L"NoRender: the function that lists the stages was not found, so rendering "
-                   L"cannot be stopped", "NoRender: the function that lists the stages was not found, so rendering cannot be stopped");
-            }
-        } while (false);
+        notice::failOnce("NoRender.notice564", L"NoRender: the function that lists the stages was not found, so rendering "
+            L"cannot be stopped", "NoRender: the function that lists the stages was not found, so rendering cannot be stopped");
         return;
     }
 
@@ -486,6 +454,19 @@ void NoRender::resolveStages()
 
     std::byte* zoneBegin = nullptr;
     int mismatched = 0;
+
+    const auto findShadowGuard = [end](std::byte* from) -> std::byte* {
+        for (std::byte* p = from; p + 5 <= from + 0x80 && p + 5 <= end; ++p) {
+            const auto* const b = reinterpret_cast<const unsigned char*>(p);
+            if (b[0] == 0x80 && b[1] >= 0xF8 && b[1] <= 0xFF && b[2] == 0x01 && b[3] == 0x0F && b[4] == 0x85) {
+                return p + 2;
+            }
+            if (b[0] == 0x3C && b[1] == 0x01 && b[2] == 0x0F && b[3] == 0x85) {
+                return p + 1;
+            }
+        }
+        return nullptr;
+    };
 
     for (std::byte* at = begin; at + 7 < end; ++at) {
         std::byte* text = nullptr;
@@ -510,13 +491,13 @@ void NoRender::resolveStages()
             continue;
         }
 
-        if (stageIndex == static_cast<int>(Stage::Fog) && !m_byOption[stageIndex]) continue;
+        if (stageIndex == static_cast<int>(Stage::Fog)) continue;
         if (m_byOption[stageIndex] && stageIndex != static_cast<int>(Stage::Weather)
-            && stageIndex != static_cast<int>(Stage::Particles) && stageIndex != static_cast<int>(Stage::Fog)) {
+            && stageIndex != static_cast<int>(Stage::Particles)) {
             continue;
         }
 
-        if (!m_byOption[stageIndex] && isOptionStage(stageIndex)) {
+        if (!m_byOption[stageIndex] && requiresDedicatedPath(stageIndex)) {
             continue;
         }
 
@@ -532,18 +513,14 @@ void NoRender::resolveStages()
             }
         }
         if (main == nullptr || main < begin || main >= end) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("NoRender.notice640", std::format(L"NoRender: no branch back to the main path for {}",
-                       kStages[stageIndex].label), "NoRender: an item has no branch back to the main path");
-                }
-            } while (false);
+            notice::failOnce("NoRender.notice640", std::format(L"NoRender: no branch back to the main path for {}",
+                kStages[stageIndex].label), "NoRender: an item has no branch back to the main path");
             continue;
         }
 
         std::byte* drawCall = nullptr;
         std::size_t drawSize = 0;
+        std::byte* shadowGuard = nullptr;
         int calls = 0;
         for (std::byte* scan = main; scan + 6 < main + kMainSpan && scan + 6 < end;) {
             std::byte* target = nullptr;
@@ -556,6 +533,10 @@ void NoRender::resolveStages()
 
                         ++mismatched;
                         calls = -1000;
+                        break;
+                    }
+                    if (stageIndex == static_cast<int>(Stage::Shadows)) {
+                        shadowGuard = findShadowGuard(scan + 5);
                         break;
                     }
                 } else {
@@ -575,15 +556,24 @@ void NoRender::resolveStages()
             ++scan;
         }
 
+        if (stageIndex == static_cast<int>(Stage::Shadows)) {
+            if (calls > -1000) {
+                Patch patch = shadowGuard != nullptr
+                    ? makeAtomicPatch(shadowGuard, std::vector<std::byte>{std::byte{0x02}}, patchName(stageIndex).c_str())
+                    : Patch();
+                if (patch.valid()) {
+                    m_patches[stageIndex].push_back(std::move(patch));
+                    ++m_found;
+                } else if (shadowGuard == nullptr) {
+                    notice::failOnce("NoRender.shadowGuard", L"NoRender: the shadow branch was not found", "NoRender: the shadow branch was not found");
+                }
+            }
+            continue;
+        }
         if (drawCall == nullptr) {
             if (calls > -1000) {
-                do {
-                    static std::atomic_bool nbTold{false};
-                    if (!nbTold.exchange(true)) {
-                        notice::failOnce("NoRender.notice682", std::format(L"NoRender: no draw call found for {}",
-                           kStages[stageIndex].label), "NoRender: a draw call was not found for an item");
-                    }
-                } while (false);
+                notice::failOnce("NoRender.notice682", std::format(L"NoRender: no draw call found for {}",
+                    kStages[stageIndex].label), "NoRender: a draw call was not found for an item");
             }
             continue;
         }
@@ -591,17 +581,12 @@ void NoRender::resolveStages()
         const bool outParam = takesOutParam(drawCall, drawSize);
         const bool assertNear = nearAssert(drawCall, drawSize);
         if (outParam || assertNear) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("NoRender.notice692", std::format(L"NoRender: {} at {:#x} does not look like a draw call, so it is left "
-                       L"alone ({})",
-                       kStages[stageIndex].label,
-                       reinterpret_cast<std::uintptr_t>(drawCall)
-                           - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)),
-                       outParam ? L"it takes an out parameter" : L"an assert follows it"), "NoRender: a stage is unavailable because its draw call could not be verified.");
-                }
-            } while (false);
+            notice::failOnce("NoRender.notice692", std::format(L"NoRender: {} at {:#x} does not look like a draw call, so it is left "
+                L"alone ({})",
+                kStages[stageIndex].label,
+                reinterpret_cast<std::uintptr_t>(drawCall)
+                - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)),
+                outParam ? L"it takes an out parameter" : L"an assert follows it"), "NoRender: a stage is unavailable because its draw call could not be verified.");
             continue;
         }
 
@@ -653,13 +638,8 @@ void NoRender::resolveStages()
     }
 
     if (mismatched > 0) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("NoRender.notice784", std::format(L"NoRender: dropped {} stage(s) whose zone start address did not match",
-                   mismatched), "NoRender: dropped stages whose zone start address did not match");
-            }
-        } while (false);
+        notice::failOnce("NoRender.notice784", std::format(L"NoRender: dropped {} stage(s) whose zone start address did not match",
+            mismatched), "NoRender: dropped stages whose zone start address did not match");
     }
 }
 

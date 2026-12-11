@@ -57,7 +57,7 @@ std::string worldKey(bool received, bool integrated, std::string_view levelId,
         return std::string(safe.begin(), safe.end());
     };
     if (integrated) {
-        const auto id = received ? levelId : folder;
+        const auto id = received && !levelId.empty() ? levelId : folder;
         return id.empty() ? std::string{} : "local-" + ascii(id);
     }
     const auto address = rejoin::parseConnectionUrl(connectionUrl);

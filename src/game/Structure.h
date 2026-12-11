@@ -20,6 +20,8 @@ struct StateValue {
     std::string normalized() const;
 };
 
+inline constexpr std::int32_t kCurrentBlockVersion = 18168865;
+
 struct PaletteEntry {
     std::string name;
     std::int32_t version = 0;

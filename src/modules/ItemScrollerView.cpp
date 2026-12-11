@@ -1,7 +1,6 @@
 #include <atomic>
 #include "game/ModText.h"
 #include "core/Notice.h"
-#include "input/GamePointer.h"
 #include "modules/ItemScroller.h"
 
 #include "core/Logger.h"
@@ -29,7 +28,7 @@ using json = tsukuyomi::Json;
 enum BoolKind { kBVisible, kBSelected, kBFavVisible, kBFavShow, kBFavStar, kBFavGlobe };
 enum IntKind { kIItem, kIIng, kIRes, kIFavBuy, kIFavSell };
 enum TextKind { kTPage, kTNum, kTCount, kTResCount, kTFavBuyCount, kTFavSellCount };
-enum ButtonKind { kBtnLeft, kBtnRight, kBtnHover, kBtnFavLeft, kBtnFavRight };
+enum ButtonKind { kBtnLeft, kBtnRight, kBtnPoint, kBtnFavLeft, kBtnFavRight };
 
 constexpr std::uintptr_t arg(int kind, int index)
 {
@@ -108,7 +107,8 @@ json entry(int i)
          {"mapping_type", "pressed"}},
         {{"from_button_id", "button.menu_auto_place"}, {"to_button_id", "button.tk_is_rv_l" + n},
          {"mapping_type", "pressed"}},
-        {{"to_button_id", "button.tk_is_rv_h" + n}, {"mapping_type", "pressed"}},
+        {{"from_button_id", "button.menu_inventory_drop"}, {"to_button_id", "button.tk_is_rv_q" + n},
+         {"mapping_type", "pressed"}},
     });
     json slot = {{"slot",
                   {{"type", "panel"},
@@ -298,6 +298,8 @@ void ItemScroller::registerUiDefinitions()
     uiprobe::registerDefExtension("trade2", "screen_panel", "", favoritePanelJson());
     uiprobe::registerDefAppend("trade2", "trade_result_item_slot_button", "button_mappings",
                                R"([{"to_button_id": "button.shape_drawing", "mapping_type": "pressed"}])");
+    uiprobe::registerDefAppend("trade2", "trade_actual_toggle", "button_mappings",
+                               R"([{"from_button_id": "button.menu_inventory_drop", "to_button_id": "button.tk_is_tq", "mapping_type": "pressed"}])");
 }
 
 void ItemScroller::onScreenCreated(void* ctrl)
@@ -314,6 +316,7 @@ void ItemScroller::onScreenCreated(void* ctrl)
                                    "button.cursor_drop_all", "button.container_reset_held"}) {
         count(cui::onButtonReleased(ctrl, name, &onSlotButtonReleased, 0));
     }
+    count(cui::onButtonProbed(ctrl, "button.tk_is_tq", &ItemScroller::tradeRowProbed, 0));
     count(cui::bindBool(ctrl, "#tk_is_rv_visible", &ItemScroller::viewBool, arg(kBVisible, 0)));
     count(cui::bindText(ctrl, "#tk_is_rv_page", &ItemScroller::viewText, arg(kTPage, 0)));
     for (int i = 0; i < kRecipesPerPage; ++i) {
@@ -327,8 +330,8 @@ void ItemScroller::onScreenCreated(void* ctrl)
                                    arg(kBtnLeft, i)));
         count(cui::onButtonPressed(ctrl, ("button.tk_is_rv_r" + n).c_str(), &ItemScroller::viewButton,
                                    arg(kBtnRight, i)));
-        count(cui::onButtonHovered(ctrl, ("button.tk_is_rv_h" + n).c_str(), &ItemScroller::viewButton,
-                                   arg(kBtnHover, i)));
+        count(cui::onButtonPressed(ctrl, ("button.tk_is_rv_q" + n).c_str(), &ItemScroller::viewButton,
+                                   arg(kBtnPoint, i)));
     }
     for (int i = 0; i < 9; ++i) {
         const std::string n = num(i);
@@ -358,6 +361,7 @@ void ItemScroller::onScreenCreated(void* ctrl)
     m_autoTradeCtrl = ctrl;
     m_autoTradePhase = 0;
     m_autoTradeTicks = 0;
+    m_autoTradeInputsReturned = false;
     m_autoTradeGains.clear();
     m_autoTradeOffstack = false;
     m_autoTradeWanted = enabled() && m_villagerTradeFavoritesOnOpen
@@ -365,7 +369,6 @@ void ItemScroller::onScreenCreated(void* ctrl)
     std::memset(&m_view, 0, sizeof(m_view));
     std::memset(&m_favView, 0, sizeof(m_favView));
     m_favPress = -1;
-    m_viewHover = -1;
     if (ok != tried) {
         static std::atomic_bool told{false};
         if (!told.exchange(true)) {
@@ -465,9 +468,7 @@ void ItemScroller::viewButton(std::uintptr_t a)
     self.applyDisable();
     const int kind = static_cast<int>(a >> 8);
     const int i = static_cast<int>(a & 0xFF);
-    if (kind == kBtnHover) {
-        self.m_viewHoverAtKnown = gamepointer::position(self.m_viewHoverAt);
-        self.m_viewHover = i;
+    if (kind == kBtnPoint) {
         return;
     }
     if (kind == kBtnFavLeft || kind == kBtnFavRight) {
@@ -503,18 +504,12 @@ int ItemScroller::idAuxOf(const Ingredient& ing)
 
 bool ItemScroller::viewHovered(int& entryIndex) const
 {
-    if (m_viewHover < 0) {
+    cui::ButtonHandler fn = nullptr;
+    std::uintptr_t a = 0;
+    if (!cui::hoveredButton(fn, a) || fn != &ItemScroller::viewButton || static_cast<int>(a >> 8) != kBtnPoint) {
         return false;
     }
-    POINT now{};
-    if (!m_viewHoverAtKnown || !gamepointer::position(now)) {
-        return false;
-    }
-    const int pitch = std::max(16, cui::slotPitchPixels());
-    if (std::abs(now.x - m_viewHoverAt.x) > pitch || std::abs(now.y - m_viewHoverAt.y) > pitch) {
-        return false;
-    }
-    entryIndex = m_viewHover;
+    entryIndex = static_cast<int>(a & 0xFF);
     return true;
 }
 

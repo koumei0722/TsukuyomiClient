@@ -19,8 +19,9 @@ public:
     void requestMapColumn(int dimension, int x, int z, int maxY, std::shared_ptr<const std::vector<std::uint32_t>> skip);
     std::vector<MapColumn> takeMapColumns();
     std::size_t mapPending() const;
-    void requestMapList(int dimension);
-    bool takeMapList(int dimension, std::vector<std::pair<int, int>>& out);
+    enum class MapListStatus { Pending, Ready, Failed };
+    bool requestMapList(int dimension);
+    MapListStatus takeMapList(int dimension, std::vector<std::pair<int, int>>& out);
     void shutdown() override;
 protected:
     void onEnabledChanged(bool enabled) override;

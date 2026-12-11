@@ -11,6 +11,7 @@ using Value = const void*;
 
 bool typeOf(Value value, Type& out);
 Value member(Value object, const char* name);
+bool findMember(Value object, const char* name, Value& out);
 Value element(Value array, std::uint32_t index);
 bool count(Value container, std::uint32_t& out);
 bool asNumber(Value value, double& out);

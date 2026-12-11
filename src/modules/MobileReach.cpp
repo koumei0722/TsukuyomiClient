@@ -12,8 +12,8 @@ namespace tsukuyomi {
 namespace {
 
 constexpr std::size_t kMouseJump = 0x0B;
-constexpr std::size_t kTouchJump = 0x10;
-constexpr std::size_t kGamepadJump = 0x1A;
+constexpr std::size_t kTouchJump = 0x15;
+constexpr std::size_t kGamepadJump = 0x1F;
 
 constexpr unsigned char kJeShort = 0x74;
 constexpr unsigned char kJneShort = 0x75;

@@ -64,6 +64,8 @@ void setListener(Listener* listener);
 using SlotInterceptor = bool (*)(std::uint32_t id, int state, const std::string& coll, int index);
 void setSlotInterceptor(SlotInterceptor interceptor);
 
+void setReadOnly(bool readOnly);
+
 void addObserver(Listener* observer);
 void removeObserver(Listener* observer);
 
@@ -75,6 +77,17 @@ using SmHandleFn = int(__fastcall*)(void* sm, std::uint32_t id, int state, const
 void setSmOriginal(SmHandleFn original);
 
 bool onSmHandle(void* sm, std::uint32_t id, int state, const void* coll, int index, int& result);
+
+using ScreenViewDispatchFn = std::uint64_t(__fastcall*)(void* view, void* events);
+class ViewDispatchScope {
+public:
+    explicit ViewDispatchScope(void* view);
+    ~ViewDispatchScope();
+    ViewDispatchScope(const ViewDispatchScope&) = delete;
+    ViewDispatchScope& operator=(const ViewDispatchScope&) = delete;
+private:
+    void* prev_;
+};
 
 std::uint32_t onScreenTickHook(void* ctrl);
 
@@ -153,14 +166,15 @@ inline constexpr int kGlintBit = 0x8000;
 int maxStackOfItem(const void* item);
 
 bool hovered(std::string& coll, int& index);
-bool lastHovered(std::string& coll, int& index);
-
-int slotPitchPixels();
 
 using BoolGetter = bool (*)(std::uintptr_t arg);
 using IntGetter = int (*)(std::uintptr_t arg);
 using TextGetter = void (*)(std::uintptr_t arg, char* out, std::size_t cap);
 using ButtonHandler = void (*)(std::uintptr_t arg);
+
+bool hoveredButton(ButtonHandler& fn, std::uintptr_t& arg);
+using ProbeHandler = void (*)(std::uintptr_t arg, const void* bag);
+bool onButtonProbed(void* ctrl, const char* buttonName, ProbeHandler fn, std::uintptr_t arg);
 
 bool bindingsAvailable();
 bool bindBool(void* ctrl, const char* name, BoolGetter fn, std::uintptr_t arg);
@@ -170,7 +184,7 @@ using LongTextGetter = void (*)(std::uintptr_t arg, std::string& out);
 bool bindLongText(void* ctrl, const char* name, LongTextGetter fn, std::uintptr_t arg);
 using FloatGetter = float (*)(std::uintptr_t arg);
 bool bindFloat(void* ctrl, const char* name, FloatGetter fn, std::uintptr_t arg);
-inline constexpr int kPersistentSlots = 688;
+inline constexpr int kPersistentSlots = 736;
 bool floatBindingsAvailable();
 volatile std::uint8_t* persistentBool(int slot);
 volatile float* persistentFloat(int slot);
@@ -178,13 +192,12 @@ bool bindPersistentBool(void* ctrl, const char* name, int slot);
 bool bindPersistentFloat(void* ctrl, const char* name, int slot);
 
 inline constexpr int kPersistentTextSlots = 458;
-inline constexpr int kPersistentTextBytes = 256;
+inline constexpr int kPersistentTextBytes = 1024;
 inline constexpr int kPersistentTextMax = kPersistentTextBytes - 17;
 bool writePersistentText(int slot, const char* text, std::size_t length);
 bool bindPersistentText(void* ctrl, const char* name, int slot);
 void detachPersistentText();
 bool onButtonPressed(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
-bool onButtonHovered(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
 bool onButtonReleased(void* ctrl, const char* buttonName, ButtonHandler fn, std::uintptr_t arg);
 void requestRefresh();
 

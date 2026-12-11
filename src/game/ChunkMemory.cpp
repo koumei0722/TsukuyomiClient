@@ -64,7 +64,7 @@ bool readGrid(void* region, ChunkRef* out, int capacity, int& count)
             if (!chunk) continue;
             const auto* pos = reinterpret_cast<const int*>(chunk + kLevelChunkPosition);
             const auto dx = static_cast<std::int64_t>(pos[0]) - ox, dz = static_cast<std::int64_t>(pos[1]) - oz;
-            if (dx >= 0 && dz >= 0 && dx < width && dz < width && (dz * width + dx == i || dx * width + dz == i))
+            if (dx >= 0 && dz >= 0 && dx < width && dz < width && dz * width + dx == i)
                 out[count++] = {pos[0], pos[1], chunk};
         }
         return true;
@@ -89,7 +89,7 @@ bool shapeOf(void* chunk, ChunkShape& out)
         out.minY = *reinterpret_cast<const int*>(p + kLevelChunkMinY);
         out.maxY = *reinterpret_cast<const int*>(p + kLevelChunkMaxY);
         out.table = *reinterpret_cast<std::uint8_t**>(p + kLevelChunkSubChunks);
-        const auto tableEnd = *reinterpret_cast<std::uintptr_t*>(p + 0x1d0);
+        const auto tableEnd = *reinterpret_cast<std::uintptr_t*>(p + 0x230);
         const auto begin = reinterpret_cast<std::uintptr_t>(out.table);
         if (out.minY > out.maxY || out.minY < -1024 || out.maxY > 4095 || tableEnd < begin
             || (tableEnd - begin) % kSubChunkBytes || (tableEnd - begin) / kSubChunkBytes > 64) return false;
@@ -178,7 +178,7 @@ bool readDayTime(void* region, std::int32_t& out)
         if (!looksLikeGameObject(level)) return false;
         const auto* data = *reinterpret_cast<const std::uint8_t* const*>(level + 0x90);
         if (!memory::plausiblePointer(data)) return false;
-        const auto time = *reinterpret_cast<const std::int32_t*>(data + 0x340);
+        const auto time = *reinterpret_cast<const std::int32_t*>(data + 0x348);
         if (time < 0) return false;
         out = time;
         return true;
@@ -231,13 +231,8 @@ void* gridChunkAt(void* region, int x, int z)
         if (dx < 0 || dz < 0 || dx >= width || dz >= width) {
             return nullptr;
         }
-        for (const int index : {dz * width + dx, dx * width + dz}) {
-            const auto* const chunk = *reinterpret_cast<const std::uint8_t* const*>(begin + static_cast<std::uintptr_t>(index) * 16);
-            if (chunk != nullptr && chunkPositionIs(chunk, cx, cz)) {
-                return const_cast<std::uint8_t*>(chunk);
-            }
-        }
-        return nullptr;
+        const auto* const chunk = *reinterpret_cast<const std::uint8_t* const*>(begin + static_cast<std::uintptr_t>(dz * width + dx) * 16);
+        return chunk != nullptr && chunkPositionIs(chunk, cx, cz) ? const_cast<std::uint8_t*>(chunk) : nullptr;
     } __except (accessFilter(GetExceptionCode())) {
         return nullptr;
     }
@@ -254,6 +249,36 @@ bool readGameString(const void* at, char* out, std::size_t cap)
         }
         const char* const text =
             capacity <= 15 ? reinterpret_cast<const char*>(bytes) : *reinterpret_cast<const char* const*>(bytes);
+        for (std::uint64_t i = 0; i < size; ++i) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            if (c < 0x20 || c >= 0x7f) {
+                return false;
+            }
+            out[i] = static_cast<char>(c);
+        }
+        out[size] = '\0';
+        return true;
+    } __except (accessFilter(GetExceptionCode())) {
+        return false;
+    }
+}
+
+bool readGameHashedString(const void* at, char* out, std::size_t cap)
+{
+    __try {
+        const auto* const bytes = static_cast<const std::uint8_t*>(at);
+        const std::uint8_t kind = bytes[0x28];
+        if (kind == 0) {
+            return readGameString(bytes + 0x08, out, cap);
+        }
+        if (kind != 1) {
+            return false;
+        }
+        const char* const text = *reinterpret_cast<const char* const*>(bytes + 0x08);
+        const std::uint64_t size = *reinterpret_cast<const std::uint64_t*>(bytes + 0x10);
+        if (text == nullptr || size == 0 || size >= cap) {
+            return false;
+        }
         for (std::uint64_t i = 0; i < size; ++i) {
             const auto c = static_cast<unsigned char>(text[i]);
             if (c < 0x20 || c >= 0x7f) {
@@ -291,8 +316,8 @@ void* subChunkInChunk(std::uint8_t* chunk, int y, bool& aboveTop)
         if (y < minY || y > maxY) {
             return nullptr;
         }
-        auto* const table = *reinterpret_cast<std::uint8_t**>(chunk + 0x1c8);
-        auto* const tableEnd = *reinterpret_cast<std::uint8_t**>(chunk + 0x1d0);
+        auto* const table = *reinterpret_cast<std::uint8_t**>(chunk + 0x228);
+        auto* const tableEnd = *reinterpret_cast<std::uint8_t**>(chunk + 0x230);
         const std::ptrdiff_t index = (y >> 4) - (minY >> 4);
         if (table == nullptr || tableEnd < table || index < 0) {
             return nullptr;

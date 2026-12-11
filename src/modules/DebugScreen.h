@@ -8,6 +8,7 @@
 
 #include <mutex>
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 
 namespace tsukuyomi {
@@ -89,6 +90,8 @@ private:
     std::atomic<int> m_states[dbgscreen::kElementCount]{};
     std::atomic<bool> m_definitionRegistered{false};
     std::atomic<bool> m_shuttingDown{false};
+    std::atomic<float> m_screenHeight{0.0f};
+    std::uint64_t m_screenReadAt = 0;
     std::atomic<unsigned> m_keySampleRequests{0};
     std::atomic<unsigned> m_keySampleReady{0};
     std::atomic<std::uint64_t> m_keySampleGeneration{0};
@@ -133,9 +136,10 @@ private:
     std::atomic<std::uint32_t> m_mainThreadId{0};
     std::atomic<bool> m_allowDbRead{false};
     bool m_loggedDbFound = false, m_loggedDbMissing = false, m_loggedManifestUnreadable = false;
-    char m_lines[dbgscreen::kElementCount][dbgscreen::kMaxRowsPerElement][dbgtext::kLineBytes]{};
-    dbgscreen::Contribution m_items[dbgscreen::kElementCount]{};
-    dbgscreen::Arranged m_arranged{};
+    dbgtext::Collector m_contents;
+    dbgscreen::ColumnState m_columnState;
+    std::bitset<dbgscreen::kElementCount> m_shownElements;
+    bool m_publishedOverlay = false;
 
     std::uint64_t m_optionsTick = 0;
     int m_gpuPercent = -1;

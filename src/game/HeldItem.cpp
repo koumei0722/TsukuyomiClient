@@ -31,8 +31,7 @@ void noteFault()
     if (g_faultLogs < 3) {
         ++g_faultLogs;
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("HeldItem.readingGameMemoryFaultedSkippingTheRequest", L"HeldItem: reading game memory faulted; skipping the request", "HeldItem: reading game memory faulted");
+            notice::failOnce("HeldItem.readingGameMemoryFaultedSkippingTheRequest", L"HeldItem: reading game memory faulted; skipping the request", "HeldItem: reading game memory faulted");
         }
     }
 }
@@ -46,8 +45,7 @@ void resolve()
     const Scanner& scanner = Scanner::instance();
     if (!scanner.found(Target::SelectedItemSlotSite)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("HeldItem.selectedItemSlotSiteWasNotFound", L"HeldItem: SelectedItemSlotSite was not found", "HeldItem: SelectedItemSlotSite was not found");
+            notice::failOnce("HeldItem.selectedItemSlotSiteWasNotFound", L"HeldItem: SelectedItemSlotSite was not found", "HeldItem: SelectedItemSlotSite was not found");
         }
         return;
     }
@@ -55,8 +53,7 @@ void resolve()
     if (!memory::isReadable(selected, 24)
         || !readSelectedItemSlot(selected, 24, g_selectedSlot)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("HeldItem.selectedItemSlotCouldNotBeResolved", L"HeldItem: selected item slot could not be resolved", "HeldItem: selected item slot could not be resolved");
+            notice::failOnce("HeldItem.selectedItemSlotCouldNotBeResolved", L"HeldItem: selected item slot could not be resolved", "HeldItem: selected item slot could not be resolved");
         }
         return;
     }

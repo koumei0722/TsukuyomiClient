@@ -1,7 +1,6 @@
 #include "core/Notice.h"
 #include "replay/BotCapture.h"
 #include "replay/BedrockTerrain.h"
-#include "replay/JeWorldTables.h"
 #include "bot/Possess.h"
 #include "core/Paths.h"
 #include <algorithm>
@@ -176,9 +175,6 @@ void BotCapture::onPacket(std::uint16_t id, std::span<const std::uint8_t> body)
     auto packet = bedrock::parse(id, body, false, &nothing);
     if (nothing) return;
     if (!packet) { worker_.issues()->record("unreadable packet", std::to_string(id)); return; }
-    if (auto* registry = std::get_if<bedrock::ItemRegistry>(&*packet)) {
-        jeworld::setBedrockItemNames(registry->items);
-    }
     if (auto* change = std::get_if<bedrock::ChangeDimension>(&*packet)) {
         dimension(change->dimension);
         if (stopped_) return;

@@ -21,6 +21,7 @@ void* __fastcall gameButtonFindKeymap(void*, const void*);
 void __fastcall gameButtonBindAction(void*, void*, void*, const void*, int, bool);
 void __fastcall gameButtonPadBind(void*, void*, const void*, int);
 void __fastcall gameButtonInputUpdate(void*, void*, void*, void*, std::uint64_t);
+void* __fastcall gameButtonApplyMapping(void*, const void*, int);
 
 namespace gamebuttonlogic {
 class ScopedKeymapRow {
@@ -76,6 +77,8 @@ inline constexpr char menuTertiarySelect[] = "button.menu_tertiary_select";
 inline constexpr char menuCancel[] = "button.menu_cancel";
 inline constexpr char inventoryLeft[] = "button.inventory_left";
 inline constexpr char inventoryRight[] = "button.inventory_right";
+inline constexpr char spectatorWheelLeft[] = "button.tk.wl";
+inline constexpr char spectatorWheelRight[] = "button.tk.wr";
 }
 inline int wheelNotches(std::uint64_t leftSeq, std::uint64_t leftSeen,
                         std::uint64_t rightSeq, std::uint64_t rightSeen)
@@ -325,6 +328,7 @@ private:
     bool padChordPartsHeld(int pad) const;
     void* m_registeredHandler = nullptr;
     std::uint64_t m_lastRebuildMs = 0;
+    std::atomic<unsigned long> m_inputThread{0};
     gamebuttonlogic::RebuildAttempts m_rebuildAttempts;
     unsigned char m_handlerOffset = 0;
     void* m_callbackPage = nullptr;
@@ -336,6 +340,7 @@ private:
     void onCallback(int packed);
     void onInputUpdate(void* self);
     void onRowAdded();
+    void keepSpectatorWheel();
     bool syncChordTables(void* client);
     bool hasChords() const;
     friend void __fastcall onGameButton(void*, int, const void*, void*);
@@ -343,6 +348,7 @@ private:
     friend void __fastcall gameButtonBindAction(void*, void*, void*, const void*, int, bool);
     friend void __fastcall gameButtonPadBind(void*, void*, const void*, int);
     friend void __fastcall gameButtonInputUpdate(void*, void*, void*, void*, std::uint64_t);
+    friend void* __fastcall gameButtonApplyMapping(void*, const void*, int);
 };
 
 }

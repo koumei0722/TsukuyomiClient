@@ -1,5 +1,6 @@
 #include "game/PlacementQuery.h"
 #include "game/BlockRegistry.h"
+#include "core/Logger.h"
 #include "core/Notice.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
@@ -10,12 +11,14 @@
 namespace tsukuyomi::placementquery {
 namespace {
 std::atomic<bool> g_ready{false}, g_failed{false};
+std::atomic<const wchar_t*> g_queryFailure{L""};
 constexpr std::size_t kPickSlot = 0x270, kPlacementSlot = 0x280;
 using PlacementFn = const void* (__fastcall*)(const void*, const void*, const void*,
                                             std::uint8_t, const void*, int);
-void stop()
+void stop(const wchar_t* step = L"call")
 {
     g_failed.store(true); g_ready.store(false);
+    log().warn(L"Easy Place: placement query stopped at {}", step);
     notice::failOnce("EasyPlace.placementQuery", L"Easy Place: stopped because the placement query slot could not be verified or the call failed.",
                      "Easy Place: placement query is unavailable.");
 }
@@ -79,16 +82,16 @@ bool initialize()
         std::memcpy(instruction, wrapper + 0x84, sizeof(instruction));
     std::memcpy(&pickSlot, instruction + 3, sizeof(pickSlot));
     if (!base || !memory::isExecutable(base, 1) || instruction[0] != 0x48
-        || instruction[1] != 0x8B || instruction[2] != 0x80 || pickSlot != kPickSlot) { stop(); return false; }
+        || instruction[1] != 0x8B || instruction[2] != 0x80 || pickSlot != kPickSlot) { stop(L"pick slot"); return false; }
     blocks::Table table;
-    if (!blocks::resolve({}, table)) { stop(); return false; }
+    if (!blocks::resolve({}, table)) { stop(L"block table"); return false; }
     for (const auto& [name, block] : table) {
         (void)name;
         const void* pick = nullptr; const void* placement = nullptr;
         if (slotsRaw(block, pick, placement) && placement == base && memory::inGameModule(pick)
             && memory::isExecutable(pick, 1)) { g_ready.store(true); return true; }
     }
-    stop(); return false;
+    stop(L"placement slot"); return false;
 }
 bool readHeld(const void* stack, HeldBlock& out)
 {
@@ -98,9 +101,9 @@ bool readHeld(const void* stack, HeldBlock& out)
         const auto* bytes = static_cast<const std::byte*>(stack);
         const auto* block = *reinterpret_cast<const std::byte* const*>(bytes + 0x18);
         if (!block) { out.itemValue = *reinterpret_cast<const std::uint16_t*>(bytes + 0x20); return true; }
-        if (!memory::isReadable(block, 0x122)) return false;
+        if (!memory::isReadable(block, 0x12a)) return false;
         out.type = *reinterpret_cast<const void* const*>(block + 0x68);
-        out.itemValue = *reinterpret_cast<const std::uint16_t*>(block + 0x120);
+        out.itemValue = *reinterpret_cast<const std::uint16_t*>(block + 0x128);
         return out.type != nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -108,8 +111,12 @@ bool query(const HeldBlock& held, const void* actor, const std::int32_t pos[3],
            std::uint8_t face, const float click[3], const void*& out)
 {
     out = nullptr;
-    if (!g_ready.load() || g_failed.load() || !held.type || !actor || !pos || !click || face > 5) return false;
-    if (!queryRaw(held, actor, pos, face, click, out)) { stop(); return false; }
+    const auto fail = [](const wchar_t* why) { g_queryFailure.store(why); return false; };
+    if (g_failed.load()) return fail(L"the placement query was stopped");
+    if (!g_ready.load()) return fail(L"the placement query is not ready");
+    if (!held.type || !actor || !pos || !click || face > 5) return fail(L"no held block type or player");
+    if (!queryRaw(held, actor, pos, face, click, out)) { stop(); return fail(L"the placement query call failed"); }
     return true;
 }
+const wchar_t* queryFailure() { return g_queryFailure.load(); }
 }

@@ -64,10 +64,15 @@ Footprint transformedFootprint(int quarters, int mirror, int originX, int origin
     std::int32_t bz = 0;
     transformLocal(quarters, mirror, 0, 0, ax, az);
     transformLocal(quarters, mirror, sizeX - 1, sizeZ - 1, bx, bz);
-    out.x0 = originX + (ax < bx ? ax : bx);
-    out.z0 = originZ + (az < bz ? az : bz);
-    out.x1 = originX + (ax < bx ? bx : ax) + 1;
-    out.z1 = originZ + (az < bz ? bz : az) + 1;
+    const auto x0 = static_cast<std::int64_t>(originX) + (ax < bx ? ax : bx);
+    const auto z0 = static_cast<std::int64_t>(originZ) + (az < bz ? az : bz);
+    const auto x1 = static_cast<std::int64_t>(originX) + (ax < bx ? bx : ax) + 1;
+    const auto z1 = static_cast<std::int64_t>(originZ) + (az < bz ? bz : az) + 1;
+    if (x0 < INT32_MIN || z0 < INT32_MIN || x1 > INT32_MAX || z1 > INT32_MAX) return {};
+    out.x0 = static_cast<std::int32_t>(x0);
+    out.z0 = static_cast<std::int32_t>(z0);
+    out.x1 = static_cast<std::int32_t>(x1);
+    out.z1 = static_cast<std::int32_t>(z1);
     return out;
 }
 

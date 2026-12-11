@@ -16,8 +16,7 @@ namespace tsukuyomi::bot {
 namespace {
 std::atomic<bool> g_intercept{false};
 std::mutex g_queueMutex;
-struct Queued { std::uint16_t id; std::string body; };
-std::vector<Queued> g_queue;
+std::vector<std::uint16_t> g_queue;
 void toGame(std::string packet) { net::schedule(std::move(packet), 0); }
 int g_logs = 0;
 bool canLog() { return g_logs < 80 && ++g_logs; }
@@ -28,7 +27,7 @@ bool InventoryView::filterSend(std::uint16_t id, protocol::Bytes body)
     if (id != 0x93 && !(id == 0x2f && !body.empty() && body[0] == kWindow)) return false;
     std::lock_guard lock(g_queueMutex);
     if (!g_intercept.load(std::memory_order_relaxed)) return false;
-    g_queue.push_back({id, std::string(reinterpret_cast<const char*>(body.data()), body.size())});
+    g_queue.push_back(id);
     return true;
 }
 InventoryView::Shown InventoryView::shown(const Item& item)
@@ -97,15 +96,16 @@ void InventoryView::updateShown(bool initial)
 void InventoryView::tick(std::uint64_t now, void (*show)(const modtext::Text&))
 {
     if (!isOpen()) return;
-    std::vector<Queued> queue;
+    std::vector<std::uint16_t> queue;
     { std::lock_guard lock(g_queueMutex); queue.swap(g_queue); }
-    for (const auto& packet : queue) {
-        if (packet.id == 0x2f) { close(false); return; }
-        std::vector<std::int32_t> ids;
-        gamecodec::translateStackRequest(protocol::bytes(packet.body), 0, [](std::uint8_t&, std::uint8_t&) { return false; }, ids);
-        toGame(gamecodec::stackFailureToGame(ids));
+    bool requested = false;
+    for (const std::uint16_t id : queue) {
+        if (id == 0x2f) { close(false); return; }
+        requested = true;
+    }
+    if (requested) {
         forgetShown();
-        if (canLog()) log().info(L"Bot: read-only inventory view refused request {}", ids.empty() ? 0 : ids[0]);
+        toGame(gamecodec::inventorySlotToGame(124, 0, {}));
     }
     if (state_ == State::Opening) {
         if (auto reason = containerscreen::open(name_, kWindow, position_[0], position_[1], position_[2])) {
@@ -115,6 +115,7 @@ void InventoryView::tick(std::uint64_t now, void (*show)(const modtext::Text&))
             return;
         }
         state_ = State::Assigning; openAt_ = now;
+        containerui::setReadOnly(true);
         return;
     }
     if (containerscreen::gone()) { close(false); return; }
@@ -147,6 +148,7 @@ void InventoryView::abandon()
 {
     std::lock_guard lock(g_queueMutex);
     g_intercept.store(false, std::memory_order_release); g_queue.clear();
+    containerui::setReadOnly(false);
     if (state_ != State::Closed) containerscreen::finish();
     state_ = State::Closed; name_.clear(); snapshot_ = {}; shown_ = {};
     openAt_ = 0; position_ = {}; closeServerInitiated_ = false;

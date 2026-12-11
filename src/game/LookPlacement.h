@@ -9,6 +9,30 @@
 #include <string>
 
 namespace tsukuyomi::lookplace {
+namespace direction {
+constexpr std::uint64_t kUp = 1ULL << 10, kDown = 1ULL << 11, kLeft = 1ULL << 12, kRight = 1ULL << 13;
+constexpr std::uint64_t kUpLeft = 1ULL << 14, kUpRight = 1ULL << 15;
+constexpr std::uint64_t kDownLeft = 1ULL << 51, kDownRight = 1ULL << 52;
+constexpr std::uint64_t kAll = kUp | kDown | kLeft | kRight | kUpLeft | kUpRight | kDownLeft | kDownRight;
+
+constexpr std::uint64_t rotated(std::uint64_t flags, float x, float y)
+{
+    constexpr float kPressed = 0.3F;
+    const bool up = y > kPressed, down = y < -kPressed;
+    const bool left = x > kPressed, right = x < -kPressed;
+    flags &= ~kAll;
+    if (up) flags |= kUp;
+    if (down) flags |= kDown;
+    if (left) flags |= kLeft;
+    if (right) flags |= kRight;
+    if (up && left) flags |= kUpLeft;
+    if (up && right) flags |= kUpRight;
+    if (down && left) flags |= kDownLeft;
+    if (down && right) flags |= kDownRight;
+    return flags;
+}
+}
+
 bool readLook(flexible::Look& out);
 class ScopedLook {
 public:
@@ -17,7 +41,9 @@ public:
     ScopedLook(const ScopedLook&) = delete;
     ScopedLook& operator=(const ScopedLook&) = delete;
     bool ok() const { return m_ok; }
+    const wchar_t* failure() const { return m_failure; }
 private:
+    const wchar_t* m_failure = L"";
     void* m_player = nullptr;
     void* m_rotation = nullptr;
     flexible::Look m_saved;
@@ -32,7 +58,9 @@ public:
     ScopedPosition(const ScopedPosition&) = delete;
     ScopedPosition& operator=(const ScopedPosition&) = delete;
     bool ok() const { return m_ok; }
+    const wchar_t* failure() const { return m_failure; }
 private:
+    const wchar_t* m_failure = L"";
     void* m_player = nullptr;
     float* m_position = nullptr;
     float* m_box = nullptr;

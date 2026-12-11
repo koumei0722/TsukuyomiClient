@@ -26,10 +26,12 @@ using RegisterDownFn = void (__fastcall*)(void*, const void*, const void*, bool)
 using InputUpdateFn = void (__fastcall*)(void*, void*, void*, void*, std::uint64_t);
 using RebuildFn = void (__fastcall*)(void*);
 using MappingFactoryFn = void* (__fastcall*)(void*);
+using ApplyMappingFn = void* (__fastcall*)(void*, const void*, int);
 
 FindKeymapFn g_findKeymap = nullptr;
 BindActionFn g_bindAction = nullptr;
 PadBindFn g_padBind = nullptr;
+ApplyMappingFn g_applyMapping = nullptr;
 RegisterDownFn g_registerDown = nullptr;
 RegisterDownFn g_registerUp = nullptr;
 InputUpdateFn g_inputUpdate = nullptr;
@@ -301,6 +303,105 @@ bool writeChordTable(ChordTable& table, const std::vector<gamebuttonlogic::Chord
     hooks::callGameFree(table.old.begin);
     return true;
 }
+constexpr std::size_t kMappingBytes = 0x2d0;
+struct StringVector { ChordString* begin; ChordString* end; ChordString* cap; };
+
+bool readSingleString(const unsigned char* at, StringVector& raw, std::string& text)
+{
+    if (!memory::copyGuarded(at, &raw, sizeof(raw))) return false;
+    text.clear();
+    if (raw.begin == nullptr) return raw.end == nullptr && raw.cap == nullptr;
+    if (!memory::plausiblePointer(raw.begin) || raw.end < raw.begin || raw.cap < raw.end) return false;
+    const std::size_t bytes = static_cast<std::size_t>(reinterpret_cast<const unsigned char*>(raw.end)
+                                                       - reinterpret_cast<const unsigned char*>(raw.begin));
+    if (bytes == 0) return true;
+    if (bytes != sizeof(ChordString)) return false;
+    ChordString value{};
+    return memory::copyGuarded(raw.begin, &value, sizeof(value)) && readChordString(value, text);
+}
+
+std::size_t findWheelField(const unsigned char* normal)
+{
+    for (std::size_t at = 0; at + 2 * sizeof(StringVector) <= kMappingBytes; at += sizeof(void*)) {
+        StringVector up{};
+        StringVector down{};
+        std::string first;
+        std::string second;
+        if (readSingleString(normal + at, up, first) && first == gamebuttonlogic::button::inventoryLeft
+            && readSingleString(normal + at + sizeof(StringVector), down, second)
+            && second == gamebuttonlogic::button::inventoryRight) {
+            return at;
+        }
+    }
+    return SIZE_MAX;
+}
+
+bool setSingleString(unsigned char* at, const StringVector& old, const char* text)
+{
+    const auto begin = reinterpret_cast<std::uintptr_t>(old.begin);
+    const auto capacity = reinterpret_cast<std::uintptr_t>(old.cap) - begin;
+    if (old.begin != old.end || capacity >= 0x1000 || capacity % sizeof(ChordString) != 0) {
+        notice::failOnce("GameButtons.spectatorWheelStorage",
+                         L"GameButtons: the spectator wheel mapping could not be safely replaced",
+                         modtext::Text{"tsukuyomi.notice.spectatorWheelStorage",
+                             "The mouse wheel mapping could not be safely added in spectator mode"});
+        return false;
+    }
+    const std::string name(text);
+    auto* fresh = static_cast<ChordString*>(hooks::callGameAllocate(sizeof(ChordString)));
+    if (fresh == nullptr) return false;
+    std::memset(fresh, 0, sizeof(ChordString));
+    if (!makeChordString(*fresh, name)) {
+        hooks::callGameFree(fresh);
+        return false;
+    }
+    const StringVector replacement{fresh, fresh + 1, fresh + 1};
+    if (!memory::writeGuarded(at, &replacement, sizeof(replacement))) {
+        freeChordString(*fresh);
+        hooks::callGameFree(fresh);
+        return false;
+    }
+    if (old.begin != nullptr) hooks::callGameFree(old.begin);
+    return true;
+}
+
+void syncSpectatorWheel(const std::vector<MappingNode>& nodes)
+{
+    std::size_t field = SIZE_MAX;
+    for (const MappingNode& node : nodes) {
+        if (node.name == "gamePlayNormal" && (field = findWheelField(node.value)) != SIZE_MAX) break;
+    }
+    if (field == SIZE_MAX) {
+        notice::failOnce("GameButtons.spectatorWheel", L"GameButtons: the wheel of the gameplay mapping was not found (no wheel in spectator)",
+                         "The mouse wheel does not reach Zoom and FreeCamera in spectator (the wheel mapping was not found)");
+        return;
+    }
+    int set = 0;
+    int already = 0;
+    int spectators = 0;
+    for (const MappingNode& node : nodes) {
+        if (node.name.rfind("gamePlaySpectator", 0) != 0) continue;
+        ++spectators;
+        const char* const names[2] = {gamebuttonlogic::button::spectatorWheelLeft, gamebuttonlogic::button::spectatorWheelRight};
+        for (int i = 0; i < 2; ++i) {
+            unsigned char* const at = node.value + field + i * sizeof(StringVector);
+            StringVector raw{};
+            std::string text;
+            if (!readSingleString(at, raw, text)) continue;
+            if (text == names[i]) {
+                ++already;
+            } else if (text.empty() && setSingleString(at, raw, names[i])) {
+                ++set;
+            }
+        }
+    }
+    static int told = 0;
+    if (set > 0 && told++ < 5) {
+        log().info(L"GameButtons: spectator wheel at mapping +{:#x}: {} spectator mapping(s), {} set, {} already set", field,
+                   spectators, set, already);
+    }
+}
+
 std::array<KeymapRow, gamebuttonlogic::kMaxSlots> g_rows;
 std::array<int, gamebuttonlogic::kMaxSlots> g_rowKeys{};
 std::array<std::string, gamebuttonlogic::kMaxSlots> g_buttonNames;
@@ -820,6 +921,7 @@ bool GameButtons::syncChordTables(void* client)
         fail(reason ? reason : L"gamePlayNormal is missing from the input mapping tables");
         return false;
     }
+    syncSpectatorWheel(nodes);
     std::vector<ChordTable> tables;
     for (const MappingNode& node : nodes) {
         if (node.name.rfind("gamePlay", 0) != 0) continue;
@@ -852,9 +954,22 @@ bool GameButtons::syncChordTables(void* client)
     return true;
 }
 
+void GameButtons::keepSpectatorWheel()
+{
+    void* client = hooks::gameClientInstance();
+    void* factory = nullptr;
+    if (!memory::plausiblePointer(client) || !callMappingFactory(client, factory) || factory == nullptr) return;
+    std::vector<MappingNode> nodes;
+    bool normal = false;
+    const wchar_t* reason = nullptr;
+    if (!readMappingTable(factory, g_activeTable, nodes, normal, reason) || !normal) return;
+    syncSpectatorWheel(nodes);
+}
+
 void GameButtons::onInputUpdate(void* self)
 {
     if (m_failure.load(std::memory_order_acquire)) return;
+    m_inputThread.store(GetCurrentThreadId(), std::memory_order_release);
     static bool toldFirst = false;
     if (!toldFirst) {
         toldFirst = true;
@@ -1089,7 +1204,7 @@ void GameButtons::install()
     const auto* ptrSite = scan.address(Target::InputMappingFactoryPtrSite);
     unsigned char factoryField = 0;
     unsigned char ptrActiveHead = 0;
-    if (!memory::copyGuarded(ptrSite + 11, &factoryField, 1) || !memory::copyGuarded(ptrSite + 28, &ptrActiveHead, 1)
+    if (!memory::copyGuarded(ptrSite + 3, &factoryField, 1) || !memory::copyGuarded(ptrSite + 20, &ptrActiveHead, 1)
         || factoryField == 0 || factoryField % sizeof(void*) != 0) {
         fail(L"the input mapping owner layout changed");
         return;
@@ -1154,6 +1269,11 @@ void GameButtons::install()
         && hooks.create(scan.address(Target::GameButtonPadBind), &gameButtonPadBind,
                         reinterpret_cast<void**>(&g_padBind), L"GameButtonPadBind");
     m_padInstalled.store(pad, std::memory_order_release);
+    const bool apply = scan.address(Target::GameButtonApplyMapping)
+        && hooks.create(scan.address(Target::GameButtonApplyMapping), &gameButtonApplyMapping,
+                        reinterpret_cast<void**>(&g_applyMapping), L"GameButtonApplyMapping");
+    if (!apply) notice::failOnce("GameButtonApplyMapping", L"GameButtons: no mouse wheel in spectator: GameButtonApplyMapping hook unavailable",
+                                "The mouse wheel does not reach Zoom and FreeCamera in spectator (GameButtonApplyMapping is unavailable)");
     if (!pad) notice::failOnce("GameButtonPadBind", L"GameButtons: controller hotkeys are disabled: GameButtonPadBind hook unavailable",
                               "Controller hotkeys are disabled: GameButtonPadBind hook unavailable");
     {
@@ -1311,6 +1431,24 @@ void __fastcall gameButtonPadBind(void* mapping, void* layout, const void* name,
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) log().info(L"GameButtons: added {} controller row(s)", added);
     }
+}
+
+void* __fastcall gameButtonApplyMapping(void* handler, const void* name, int controller)
+{
+    GameButtons& buttons = GameButtons::instance();
+    ChordString raw{};
+    std::string text;
+    if (buttons.m_installed.load(std::memory_order_acquire) && !buttons.m_stopping.load(std::memory_order_acquire)
+        && !buttons.m_failure.load(std::memory_order_acquire) && memory::copyGuarded(name, &raw, sizeof(raw))
+        && readChordString(raw, text) && text.rfind("gamePlaySpectator", 0) == 0) {
+        if (GetCurrentThreadId() == buttons.m_inputThread.load(std::memory_order_acquire)) {
+            buttons.keepSpectatorWheel();
+        } else {
+            notice::failOnce("GameButtonApplyMapping.thread", L"GameButtons: the spectator mapping was applied off the input thread (no wheel in spectator)",
+                             "The mouse wheel does not reach Zoom and FreeCamera in spectator (the mapping was applied on another thread)");
+        }
+    }
+    return g_applyMapping ? g_applyMapping(handler, name, controller) : nullptr;
 }
 
 void __fastcall gameButtonInputUpdate(void* self, void* a2, void* a3, void* a4, std::uint64_t a5)

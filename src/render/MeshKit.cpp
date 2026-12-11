@@ -200,7 +200,6 @@ __declspec(noinline) bool findTopMatrix(void* ctx, TopMatrix& m)
         m.slot = nullptr;
         m.mapEntry = nullptr;
         m.mapBase = map;
-        m.stackSize = size;
         m.mapSize = mapSize;
         if (size < mapSize) {
             auto* const entry =
@@ -402,6 +401,15 @@ bool ready()
            && g_meshRender != nullptr && g_meshDestroy != nullptr;
 }
 
+static const std::byte* findGroupLea(const std::byte* site)
+{
+    if (site == nullptr || !memory::isReadable(site, 0x90)) return nullptr;
+    for (std::size_t i = 0x10; i < 0x80; ++i) {
+        if (site[i] == std::byte{0x48} && site[i + 1] == std::byte{0x8D} && site[i + 2] == std::byte{0x15}) return site + i;
+    }
+    return nullptr;
+}
+
 bool resolve()
 {
     const Scanner& scanner = Scanner::instance();
@@ -429,9 +437,10 @@ bool resolve()
                          && meshDestroy != nullptr && callAt(0xc9) == static_cast<void*>(meshDestroy)
                          && clear != nullptr && callAt(0xf1) == static_cast<void*>(clear);
             static constexpr unsigned char kLea[] = {0x48, 0x8D, 0x0D};
-            static constexpr unsigned char kMov[] = {0x48, 0xC7, 0x85, 0xC0, 0x03, 0x00, 0x00};
+            static constexpr unsigned char kMov[] = {0x48, 0xC7, 0x85};
             if (std::memcmp(immediate + 0x42, kLea, sizeof(kLea)) == 0
-                && std::memcmp(immediate + 0x50, kMov, sizeof(kMov)) == 0) {
+                && std::memcmp(immediate + 0x50, kMov, sizeof(kMov)) == 0
+                && immediate[0x55] == std::byte{0} && immediate[0x56] == std::byte{0}) {
                 nameText = static_cast<const char*>(memory::ripTarget(immediate, 0x45));
                 std::uint32_t length = 0;
                 std::memcpy(&length, immediate + 0x57, sizeof(length));
@@ -462,8 +471,12 @@ bool resolve()
         }
     }
     if (std::byte* const site = scanner.address(Target::MaterialPtrCtorSite)) {
-        void* const group = memory::ripTarget(site, 0x14);
-        void* const ctor = memory::ripTarget(site, 0x23);
+        const std::byte* const lea = findGroupLea(site);
+        const bool shape = lea != nullptr && lea[7] == std::byte{0x4C} && lea[8] == std::byte{0x8D} && lea[9] == std::byte{0x85}
+                           && lea[14] == std::byte{0x4C} && lea[15] == std::byte{0x89} && lea[16] == std::byte{0xF1}
+                           && lea[17] == std::byte{0xE8};
+        void* const group = shape ? memory::ripTarget(lea, 3) : nullptr;
+        void* const ctor = shape ? memory::ripTarget(lea, 18) : nullptr;
         if (group != nullptr && memory::isReadable(group, 8) && ctor != nullptr
             && memory::inGameModule(ctor) && memory::isExecutable(ctor, 1)) {
             g_matGroup = group;
@@ -471,7 +484,8 @@ bool resolve()
         }
     }
     if (const auto* site = scanner.address(Target::TerrainMaterialRegistrySite)) {
-        void* const group = memory::ripTarget(site, 0x14);
+        const std::byte* const lea = findGroupLea(site);
+        void* const group = lea != nullptr ? memory::ripTarget(lea, 3) : nullptr;
         if (group != nullptr && memory::inGameModule(group) && memory::isReadable(group, 8)) {
             g_terrainMatGroup = group;
         }

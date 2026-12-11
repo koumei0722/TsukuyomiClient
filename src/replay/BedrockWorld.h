@@ -15,6 +15,7 @@ public:
     std::vector<bedrock::Received> snapshot() const;
 private:
     friend class JavaWorld;
+    std::string_view itemName(int networkId) const;
     struct Entity {
         std::variant<bedrock::AddActor, bedrock::AddPlayer, bedrock::AddItemActor> spawn;
         std::int64_t uniqueId = 0;

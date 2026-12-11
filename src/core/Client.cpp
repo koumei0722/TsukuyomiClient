@@ -8,8 +8,9 @@
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "core/Paths.h"
+#include "core/ShutdownGate.h"
+#include "memory/Patch.h"
 #include "core/Version.h"
-#include "game/ClientChat.h"
 #include "game/UiProbe.h"
 #include "game/OreUiPatch.h"
 #include "game/SettingsCommand.h"
@@ -41,6 +42,7 @@
 #include "game/ServerPlayers.h"
 #include "modules/FreeCamera.h"
 #include "modules/Fullbright.h"
+#include "modules/ForceUnicodeFont.h"
 #include "modules/HandRestock.h"
 #include "modules/ModuleManager.h"
 #include "modules/FlexiblePlacement.h"
@@ -59,9 +61,10 @@
 #include "modules/ContainerRestock.h"
 #include "modules/IgnoreBlock.h"
 #include "modules/NoBlockAnimation.h"
-#include "modules/BlockSelection.h"
+#include "modules/BlockOverlay.h"
 #include "modules/NoIdleScreen.h"
 #include "modules/BeehiveTooltip.h"
+#include "modules/MuteChat.h"
 #include "modules/NoScreenDelay.h"
 #include "modules/MobileReach.h"
 #include "modules/FullBlockHitbox.h"
@@ -163,7 +166,7 @@ void Client::registerModules()
     ModuleManager::instance().registerModule(&NoIdleScreen::instance());
     ModuleManager::instance().registerModule(&HUDEditor::instance());
     ModuleManager::instance().registerModule(&StreamerMode::instance());
-    ModuleManager::instance().registerModule(&BlockSelection::instance());
+    ModuleManager::instance().registerModule(&BlockOverlay::instance());
     ModuleManager::instance().registerModule(&MobileReach::instance());
     ModuleManager::instance().registerModule(&AirPlace::instance());
     ModuleManager::instance().registerModule(&RedstoneSignal::instance());
@@ -179,6 +182,8 @@ void Client::registerModules()
     ModuleManager::instance().registerModule(&BlockHighlight::instance());
     ModuleManager::instance().registerModule(&LookInfo::instance());
     ModuleManager::instance().registerModule(&ContainerRestock::instance());
+    ModuleManager::instance().registerModule(&ForceUnicodeFont::instance());
+    ModuleManager::instance().registerModule(&MuteChat::instance());
 }
 
 void Client::startup()
@@ -188,13 +193,10 @@ void Client::startup()
     log().info(L"Config and log directory: {}", paths::dataDir().wstring());
 
     Config::instance().load();
-    clientchat::loadConfig();
     writes::finishStartup();
-    if (const wchar_t* const why = oreui::patchFailure(); why != nullptr) {
-        notice::failOnce("OreUiPatch.settingsPatchFailed",
-                         std::wstring(L"OreUiPatch: the settings bundle could not be patched (") + why
-                             + L"); key rows are not shown in the settings screen (use /tk set to change keys)",
-                         "Key rows are not shown in the settings screen: the settings screen could not be patched (use /tk set to change keys)");
+    oreui::flushPatchNotes();
+    if (const wchar_t* const why = oreui::patchFailure()) {
+        log().warn(L"The title screen version patch is unavailable: {}", why);
     }
 
     HookManager::instance().initialize();
@@ -324,6 +326,9 @@ void Client::mainLoop()
 bool Client::shutdown()
 {
     log().info(L"Shutting down");
+    if (!hooks::closeOffstackScreen()) {
+        markUnsafeToUnload();
+    }
 
     extendedfov::shutdown();
     customguiscale::shutdown();
@@ -332,8 +337,12 @@ bool Client::shutdown()
 
     hooks::freezeHookGroups();
 
-    hooks::closeOffstackScreen();
     ModuleManager::instance().shutdown();
+    if (ShutdownGate::closureTimedOut()) {
+        notice::failOnce("Client.shutdownGate", L"An active call did not leave its shutdown gate in time; the DLL stays loaded",
+                         "Unload stopped while waiting for an active call");
+        markUnsafeToUnload();
+    }
 
     schematicworld::waitUntilIdle();
 
@@ -352,6 +361,10 @@ bool Client::shutdown()
     settingscommand::savePadKeys();
     if (m_startupComplete) Config::instance().pruneUnclaimed();
     Config::instance().save();
+    if (Patch::hasAppliedCallPatches()) {
+        log().warn(L"A call still points into Tsukuyomi; the DLL stays loaded");
+        markUnsafeToUnload();
+    }
     return detached && !m_unsafeToUnload.load(std::memory_order_acquire);
 }
 

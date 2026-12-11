@@ -39,6 +39,14 @@ void readFieldSites()
         std::uint32_t value = kMissing;
         if (auto* site = net::site(f.site)) {
             if (f.width == 0) value = 0;
+            else if (f.width == 8) {
+                std::uint64_t m = 0;
+                if (memory::copyGuarded(site + f.at, &m, 8) && (m & 1)) {
+                    std::uint64_t x = m;
+                    for (int i = 0; i < 6; ++i) x *= 2 - m * x;
+                    if (x < 0x1000) value = static_cast<std::uint32_t>(x);
+                }
+            }
             else if (f.width == 1) { std::uint8_t b = 0; if (memory::copyGuarded(site + f.at, &b, 1)) value = b; }
             else { std::int32_t d = 0; if (memory::copyGuarded(site + f.at, &d, 4) && d >= 0) value = static_cast<std::uint32_t>(d); }
         }
@@ -51,6 +59,8 @@ void readFieldSites()
             log().warn(L"Replay: cannot read a packet field position ({}); the replay / terrain cache ignores that packet", name);
         else log().warn(L"Bot: cannot read a packet field position ({}); the bot ignores that packet", name);
     }
+    if (g_f.scCoSt != kMissing && g_f.scCoStShift != kMissing && g_f.scCoStShift < 8) g_f.scCoSt <<= g_f.scCoStShift;
+    else g_f.scCoSt = kMissing;
     g_f.possess27B = fieldSum(g_f.possess27B, g_f.possessZ27);
     g_f.possess4AB = fieldSum(g_f.possess4AB, g_f.possessZ4A);
     g_f.possess145B = fieldSum(g_f.possess145B, g_f.possessZ145);
@@ -108,7 +118,9 @@ struct BlobVector { std::uint64_t* begin = nullptr; std::uint64_t* end = nullptr
 struct BlobStatusPayload { BlobVector missing, have; };
 static_assert(sizeof(BlobStatusPayload) == 0x30);
 void* g_fromType = nullptr;
-bool g_ready = false, g_transactions = false, g_inventoryView = false;
+std::atomic<bool> g_ready{false};
+std::mutex g_initMutex;
+bool g_transactions = false, g_inventoryView = false;
 std::uint32_t g_blockNetworkIdOffset = 0;
 bool g_levelChunkBlobs = false, g_levelChunkLimit = false;
 int memoryException(unsigned code);
@@ -765,77 +777,51 @@ template<class T> bool same(const Packet& p, std::size_t at, T expected)
     const auto value = get<T>(p.object() + at);
     return value && std::memcmp(&*value, &expected, sizeof(T)) == 0;
 }
+std::string makeContainerClose(std::uint8_t window, std::uint8_t type, bool serverInitiated)
+{
+    Packet p = gamepacket::create(0x2f);
+    if (!p || !put(p.object() + 0x30, window) || !put(p.object() + 0x31, type) || !put<std::uint8_t>(p.object() + 0x32, serverInitiated ? 1 : 0)) return {};
+    return encode(p, 0);
+}
+
+std::string makeInventorySlot(std::uint8_t window, std::uint32_t slot, const Item& item)
+{
+    if (!item.empty() && !item.handle) return {};
+    if (!have(g_f.slotWindow, g_f.slotIndex, g_f.slotDescriptor)) return {};
+    Packet p = gamepacket::create(0x32);
+    if (!p || !put(p.object() + g_f.slotWindow, window) || !put(p.object() + g_f.slotIndex, slot)) return {};
+    if (!putItem(p.object() + g_f.slotDescriptor, item)) { p.abandon(); return {}; }
+    return encode(p, 0);
+}
+
+std::string makeProxyChunk(protocol::Bytes body, std::optional<std::uint64_t> blob)
+{
+    if (!have(g_f.chunkBlobs, g_f.chunkBlobShift, g_f.chunkHasLimit, g_f.chunkLimit) || g_f.chunkBlobShift != 3) return {};
+    Packet p = parse(0x3a, body);
+    if (!p) return {};
+    if (blob) {
+        const auto list = elements(p.object() + g_f.chunkBlobs, std::size_t{1} << g_f.chunkBlobShift, 2);
+        if (!list || list->size() != 1 || !put((*list)[0], *blob)) return {};
+    }
+    const auto has = get<std::uint8_t>(p.object() + g_f.chunkHasLimit);
+    if (has && *has == 1 && !put(p.object() + g_f.chunkLimit, std::int32_t{-1})) return {};
+    return encode(p, 0);
+}
+
 bool checkInventoryView()
 {
     bool all = true;
     const auto record = [&](const char* name, bool ok) { g_checks.push_back({name, ok}); all = all && ok; };
     {
-        const Packet r = reread(containerCloseToGame(99, 2, true), 0x2f);
+        const Packet r = reread(makeContainerClose(99, 2, true), 0x2f);
         record("InventoryView ContainerClose", r && same(r, 0x30, std::uint8_t{99}) && same(r, 0x31, std::uint8_t{2})
             && same(r, 0x32, std::uint8_t{1}));
     }
     {
-        const Packet r = reread(inventorySlotToGame(99, 41, {}), 0x32);
+        const Packet r = reread(makeInventorySlot(99, 41, {}), 0x32);
         record("InventoryView InventorySlot", r && have(g_f.slotWindow, g_f.slotIndex, g_f.slotDescriptor, g_f.descImpl)
             && same(r, g_f.slotWindow, std::uint8_t{99}) && same(r, g_f.slotIndex, std::uint32_t{41})
             && same(r, g_f.slotDescriptor + g_f.descImpl, std::uintptr_t{0}));
-    }
-    const auto bodyOf = [](const std::string& bytes) {
-        const auto h = protocol::readHeader(protocol::bytes(bytes));
-        return h ? bytes.substr(h->bodyOffset) : std::string();
-    };
-    {
-        const std::int32_t ids[] = {-5, 7};
-        std::string expected(1, 2);
-        for (const auto id : ids) { expected.push_back(1); protocol::writeVarInt32(expected, id); expected.push_back(0); }
-        record("InventoryView failure", bodyOf(stackFailureToGame(ids)) == expected);
-    }
-    for (std::uint8_t type = 0; type <= 4; ++type) {
-        std::string body(1, 1); protocol::writeVarInt32(body, -7); body.push_back(1); body.push_back(static_cast<char>(type)); body.push_back(static_cast<char>(type));
-        if (type != 2) body.push_back(0x11);
-        const auto slot = [&](std::uint8_t c, std::uint8_t index, std::uint32_t net) {
-            body.push_back(static_cast<char>(c)); body.push_back(0); body.push_back(static_cast<char>(index));
-            for (unsigned i = 0; i < 4; ++i) body.push_back(static_cast<char>(net >> (8 * i)));
-        };
-        slot(7, 0x21, 0x1234);
-        if (type <= 2) slot(59, 0, 0);
-        if (type == 3) body.push_back(0);
-        body.append(5, '\0');
-        Packet p = parse(0x93, protocol::bytes(body));
-        const auto written = p ? gamepacket::write(p) : std::nullopt;
-        const auto requests = p ? elements(p.object() + 0x30, 0x48, 1) : std::nullopt;
-        const auto actions = requests && requests->size() == 1 ? elements((*requests)[0] + 0x10, 0x60, 1) : std::nullopt;
-        bool ok = written && *written == body && actions && actions->size() == 1;
-        if (ok) {
-            const auto* a = (*actions)[0]; const auto* from = a + (type == 2 ? 0 : 8);
-            ok = get<std::int32_t>((*requests)[0] + 8) == -7 && get<std::uint8_t>(a + 0x58) == type
-                && get<std::uint8_t>(from) == 7 && get<std::uint8_t>(from + 8) == 0
-                && get<std::uint8_t>(from + 0xc) == 0x21 && get<std::int32_t>(from + 0x10) == 0x1234;
-            if (type != 2) ok = ok && get<std::uint8_t>(a) == 0x11;
-            if (type <= 2) {
-                const auto* to = a + (type == 2 ? 0x28 : 0x30);
-                ok = ok && get<std::uint8_t>(to) == 59 && get<std::uint8_t>(to + 8) == 0
-                    && get<std::uint8_t>(to + 0xc) == 0 && get<std::int32_t>(to + 0x10) == 0;
-            }
-            if (type == 3) ok = ok && get<std::uint8_t>(a + 0x30) == 0;
-        }
-        static constexpr const char* names[] = {"InventoryView Take", "InventoryView Place", "InventoryView Swap", "InventoryView Drop", "InventoryView Destroy"};
-        record(names[type], ok);
-    }
-    {
-        static constexpr unsigned char bytes[] = {1, 0, 9, 1, 1, 28, 0, 1, 5, 5, 7, 1, 0xaa, 0x91, 2, 0, 0, 0};
-        const protocol::Bytes body(reinterpret_cast<const std::uint8_t*>(bytes), sizeof bytes);
-        Packet p = parse(0x94, body);
-        const auto written = p ? gamepacket::write(p) : std::nullopt;
-        const auto responses = g_codec.readItemStackResponse(body);
-        bool ok = written && *written == std::string(reinterpret_cast<const char*>(bytes), sizeof bytes)
-            && responses && responses->size() == 1 && (*responses)[0].status == 0 && (*responses)[0].requestId == -5
-            && (*responses)[0].containers.size() == 1;
-        if (ok) {
-            const auto& c = (*responses)[0].containers[0];
-            ok = c.container == 28 && c.slots.size() == 1 && c.slots[0].slot == 5 && c.slots[0].count == 7 && c.slots[0].netId == 0x4455;
-        }
-        record("InventoryView ItemStackResponse", ok);
     }
     return all;
 }
@@ -870,14 +856,19 @@ void readSkinFunctions()
         auto* fn = memory::ripTarget(at, pick);
         return memory::inGameModule(fn) && memory::isExecutable(fn, 1) ? fn : nullptr;
     };
-    g_skinRead.id = reinterpret_cast<SkinGetterFn>(target(Site::SkinReadId, 0x3b));
-    g_skinRead.image = reinterpret_cast<SkinGetterFn>(target(Site::SkinReadImage, 0x1f));
-    g_skinRead.capeId = reinterpret_cast<SkinGetterFn>(target(Site::SkinReadCapeId, 0xcb));
-    g_skinRead.capeImage = reinterpret_cast<SkinGetterFn>(target(Site::SkinReadCapeImage, 0x31));
+    const auto getter = [](Site which) -> void* {
+        auto* at = net::site(which);
+        auto* fn = at ? functionStart(at) : nullptr;
+        return fn && memory::inGameModule(fn) && memory::isExecutable(fn, 1) ? fn : nullptr;
+    };
+    g_skinRead.id = reinterpret_cast<SkinGetterFn>(getter(Site::SkinReadId));
+    g_skinRead.image = reinterpret_cast<SkinGetterFn>(getter(Site::SkinReadImage));
+    g_skinRead.capeId = reinterpret_cast<SkinGetterFn>(getter(Site::SkinReadCapeId));
+    g_skinRead.capeImage = reinterpret_cast<SkinGetterFn>(getter(Site::SkinReadCapeImage));
     g_skinRead.exportJson = reinterpret_cast<SkinExportFn>(target(Site::SkinReadExport, 0xc));
     g_skinRead.constructJson = reinterpret_cast<JsonCtorFn>(target(Site::SkinReadJsonCtor, 0x13));
     g_skinRead.destroyJson = reinterpret_cast<JsonDestroyFn>(target(Site::SkinReadJsonDestroy, 0x13));
-    g_skinRead.writeJson = reinterpret_cast<JsonWriteFn>(target(Site::SkinReadJsonWrite, 0xe));
+    g_skinRead.writeJson = reinterpret_cast<JsonWriteFn>(target(Site::SkinReadJsonWrite, 0x15));
     auto* type = static_cast<std::byte*>(target(Site::SkinReadType, 8));
     const auto size = type ? memory::functionSize(type) : 0;
     if (size && memory::isReadable(type, size)) {
@@ -927,7 +918,9 @@ bool loginLayer(bool retry = false)
 
 bool initialize()
 {
-    if (g_ready) return true;
+    if (g_ready.load(std::memory_order_acquire)) return true;
+    std::lock_guard lock(g_initMutex);
+    if (g_ready.load(std::memory_order_relaxed)) return true;
     if (!gamepacket::available()) return false;
     if (!fieldLayer(true)) return false;
     g_copyDescriptor = functionStart(net::site(Site::DescriptorCopyCtor));
@@ -986,29 +979,23 @@ bool initialize()
     }
     g_transactions = g_copyDescriptor && g_fromType;
     if (!g_transactions) (notice::failOnce("GameCodec.nbD1113", L"Bot: the game's inventory transaction functions are unavailable; bot actions that use items are unavailable", "Bot: the game's inventory transaction functions are unavailable; bot actions that use items are unavailable"), log().warn(L"Bot: the game's inventory transaction functions are unavailable; bot actions that use items are unavailable"));
-    g_ready = true;
     {
         static constexpr unsigned char kChunk[] = {4, 3, 0, 0, 1, 1, 1, 1, 9, 9, 9, 9, 9, 9, 9, 9, 1, 0, 0};
         std::string body(reinterpret_cast<const char*>(kChunk), sizeof kChunk), expected = body;
         for (int i = 0; i < 8; ++i) expected[8 + i] = static_cast<char>(0x11 * (i + 1));
-        g_levelChunkBlobs = true; g_levelChunkLimit = true;
-        auto packet = levelChunkToProxy(protocol::bytes(body), 0x8877665544332211ull);
+        auto packet = makeProxyChunk(protocol::bytes(body), 0x8877665544332211ull);
         auto head = packet.empty() ? std::nullopt : protocol::readHeader(protocol::bytes(packet));
         g_levelChunkBlobs = head && head->id == 0x3a && head->sender == 0 && head->recipient == 0 && packet.substr(head->bodyOffset) == expected;
         g_checks.push_back({"LevelChunkBlob", g_levelChunkBlobs});
         if (!g_levelChunkBlobs) (notice::failOnce("GameCodec.nbD1129", L"Bot: the game's LevelChunk blob self-check failed; terrain proxy is unavailable", "Bot: the game's LevelChunk blob self-check failed; terrain proxy is unavailable"), log().warn(L"Bot: the game's LevelChunk blob self-check failed; terrain proxy is unavailable"));
         body[5] = 0x1a; expected = body; expected[5] = 0x01;
-        const bool checkedBlobs = g_levelChunkBlobs;
-        g_levelChunkBlobs = true; g_levelChunkLimit = true;
-        packet = levelChunkToProxy(protocol::bytes(body), std::nullopt);
+        packet = makeProxyChunk(protocol::bytes(body), std::nullopt);
         head = packet.empty() ? std::nullopt : protocol::readHeader(protocol::bytes(packet));
         g_levelChunkLimit = head && head->id == 0x3a && packet.substr(head->bodyOffset) == expected;
-        g_levelChunkBlobs = checkedBlobs;
         g_checks.push_back({"LevelChunkLimit", g_levelChunkLimit});
         if (!g_levelChunkLimit) (notice::failOnce("GameCodec.nbD1137", L"Bot: the game's LevelChunk limit self-check failed; terrain proxy is unavailable", "Bot: the game's LevelChunk limit self-check failed; terrain proxy is unavailable"), log().warn(L"Bot: the game's LevelChunk limit self-check failed; terrain proxy is unavailable"));
     }
     checkChat();
-    g_inventoryView = true;
     g_inventoryView = g_copyDescriptor && checkInventoryView();
     std::wstring failed;
     for (const auto& check : g_checks) if (!check.ok) failed += L" " + std::wstring(check.name, check.name + std::strlen(check.name));
@@ -1020,83 +1007,34 @@ bool initialize()
                          "Bot chat from ClickGUI is unavailable: the game's chat packet changed (see the log)");
     log().info(L"Bot: game packet codec ready ({} checks{})", g_checks.size(),
         g_transactions ? L"" : L"; item actions off");
+    g_ready.store(true, std::memory_order_release);
     return true;
 }
-BotCodec* instance() { return g_ready ? &g_codec : nullptr; }
+BotCodec* instance() { return g_ready.load(std::memory_order_acquire) ? &g_codec : nullptr; }
 
-bool inventoryViewAvailable() { return g_ready && g_inventoryView; }
+bool inventoryViewAvailable() { return g_ready.load(std::memory_order_acquire) && g_inventoryView; }
 std::string containerCloseToGame(std::uint8_t window, std::uint8_t type, bool serverInitiated)
 {
-    if (!g_ready) return {};
-    Packet p = gamepacket::create(0x2f);
-    if (!p || !put(p.object() + 0x30, window) || !put(p.object() + 0x31, type) || !put<std::uint8_t>(p.object() + 0x32, serverInitiated ? 1 : 0)) return {};
-    return encode(p, 0);
+    if (!g_ready.load(std::memory_order_acquire)) return {};
+    return makeContainerClose(window, type, serverInitiated);
 }
 std::string inventorySlotToGame(std::uint8_t window, std::uint32_t slot, const Item& item)
 {
-    if (!g_ready || (!item.empty() && !item.handle)) return {};
-    if (!have(g_f.slotWindow, g_f.slotIndex, g_f.slotDescriptor)) return {};
-    Packet p = gamepacket::create(0x32);
-    if (!p || !put(p.object() + g_f.slotWindow, window) || !put(p.object() + g_f.slotIndex, slot)) return {};
-    if (!putItem(p.object() + g_f.slotDescriptor, item)) { p.abandon(); return {}; }
-    return encode(p, 0);
+    if (!g_ready.load(std::memory_order_acquire)) return {};
+    return makeInventorySlot(window, slot, item);
 }
 Item itemFromStack(const void* stack)
 {
-    if (!g_ready || !g_stackDescriptor || !stack || !have(g_f.slotDescriptor)) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !g_stackDescriptor || !stack || !have(g_f.slotDescriptor)) return {};
     auto packet = std::make_shared<Packet>(gamepacket::create(0x32));
     if (!*packet) return {};
     auto* const at = packet->object() + g_f.slotDescriptor;
     if (!destroyDescriptorGuarded(at) || !stackDescriptorGuarded(at, stack)) { packet->abandon(); return {}; }
     return itemFrom(packet, at);
 }
-std::string stackFailureToGame(std::span<const std::int32_t> ids)
-{
-    if (!g_ready) return {};
-    std::string body; protocol::writeVarUInt32(body, static_cast<std::uint32_t>(ids.size()));
-    for (const auto id : ids) { body.push_back(1); protocol::writeVarInt32(body, id); body.push_back(0); }
-    Packet p = parse(0x94, protocol::bytes(body));
-    return p ? encode(p, 0) : std::string();
-}
-std::optional<std::string> translateStackRequest(protocol::Bytes body, std::uint8_t sub, const SlotMap& map,
-                                               std::vector<std::int32_t>& ids)
-{
-    ids.clear();
-    if (!inventoryViewAvailable()) return std::nullopt;
-    Packet p = parse(0x93, body);
-    const auto requests = p ? elements(p.object() + 0x30, 0x48, 4096) : std::nullopt;
-    if (!requests) return std::nullopt;
-    for (auto* r : *requests) {
-        const auto id = get<std::int32_t>(r + 8);
-        if (!id) return std::nullopt;
-        ids.push_back(*id);
-    }
-    const auto translate = [&](std::byte* slotInfo) {
-        auto c = get<std::uint8_t>(slotInfo), slot = get<std::uint8_t>(slotInfo + 0xc);
-        if (!c || !slot || !map(*c, *slot)) return false;
-        return put(slotInfo, *c) && put(slotInfo + 0xc, *slot);
-    };
-    for (auto* r : *requests) {
-        const auto actions = elements(r + 0x10, 0x60, 4096);
-        if (!actions) return std::nullopt;
-        for (auto* a : *actions) {
-            const auto type = get<std::uint8_t>(a + 0x58);
-            if (!type || *type > 4) return std::nullopt;
-            if (*type == 2) {
-                if (!translate(a) || !translate(a + 0x28)) return std::nullopt;
-            } else {
-                if (!translate(a + 8)) return std::nullopt;
-                if (*type < 2 && !translate(a + 0x30)) return std::nullopt;
-            }
-        }
-    }
-    auto encoded = encode(p, sub);
-    return encoded.empty() ? std::nullopt : std::optional<std::string>(std::move(encoded));
-}
-
 std::string updateSoftEnumToGame(const std::string& name, const std::vector<std::string>& values, std::uint8_t action)
 {
-    if (!g_ready || !g_softEnumCtor || values.size() > 4096) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !g_softEnumCtor || values.size() > 4096) return {};
     alignas(16) std::byte packet[0x200]{};
     if (!softEnumGuarded(packet, action, &name, &values)) return {};
     auto body = gamepacket::writeObject(0x72, packet);
@@ -1106,10 +1044,10 @@ std::string updateSoftEnumToGame(const std::string& name, const std::vector<std:
 std::uint32_t blockNetworkId(const void* block)
 {
     std::uint32_t id = 0;
-    if (g_blockNetworkIdOffset) memory::copyGuarded(static_cast<const std::byte*>(block) + g_blockNetworkIdOffset, &id, sizeof id);
+    if (blockNetworkIdAvailable()) memory::copyGuarded(static_cast<const std::byte*>(block) + g_blockNetworkIdOffset, &id, sizeof id);
     return id;
 }
-bool blockNetworkIdAvailable() { return g_blockNetworkIdOffset != 0; }
+bool blockNetworkIdAvailable() { return g_ready.load(std::memory_order_acquire) && g_blockNetworkIdOffset != 0; }
 bool roundTrips(std::uint16_t id, protocol::Bytes body)
 {
     Packet packet = gamepacket::create(id);
@@ -1120,26 +1058,15 @@ bool roundTrips(std::uint16_t id, protocol::Bytes body)
 }
 std::string levelChunkToProxy(protocol::Bytes body, std::optional<std::uint64_t> blob)
 {
-    if (!g_ready || !g_levelChunkBlobs || !g_levelChunkLimit) {
+    if (!g_ready.load(std::memory_order_acquire) || !g_levelChunkBlobs || !g_levelChunkLimit) {
         notice::failOnce("GameCodec.proxy", L"Bot: proxy chunk self-check failed; proxy conversion refused", "Bot terrain proxy is unavailable: chunk self-check failed");
         return {};
     }
-    if (!have(g_f.chunkBlobs, g_f.chunkBlobShift, g_f.chunkHasLimit, g_f.chunkLimit) || g_f.chunkBlobShift != 3) return {};
-    Packet p = parse(0x3a, body);
-    if (!p) return {};
-    if (blob) {
-        const auto list = elements(p.object() + g_f.chunkBlobs, std::size_t{1} << g_f.chunkBlobShift, 2);
-        if (!list || list->size() != 1 || !put((*list)[0], *blob)) return {};
-    }
-    if (g_levelChunkLimit) {
-        const auto has = get<std::uint8_t>(p.object() + g_f.chunkHasLimit);
-        if (has && *has == 1 && !put(p.object() + g_f.chunkLimit, std::int32_t{-1})) return {};
-    }
-    return encode(p, 0);
+    return makeProxyChunk(body, blob);
 }
-std::string requestNetworkSettings(std::int32_t)
+std::string requestNetworkSettings()
 {
-    if (!g_ready) return {};
+    if (!g_ready.load(std::memory_order_acquire)) return {};
     const auto body = gameplayer::networkSettingsRequestBody();
     return body.empty() ? std::string() : withHeader(0xc1, body, 0);
 }
@@ -1160,13 +1087,13 @@ std::string login(std::int32_t protocol, std::string_view request)
 }
 std::string clientToServerHandshake()
 {
-    if (!g_ready) return {};
+    if (!g_ready.load(std::memory_order_acquire)) return {};
     Packet p = gamepacket::create(0x04);
     return p ? encode(p, 0) : std::string();
 }
 std::string resourcePackResponse(std::uint8_t response)
 {
-    if (!g_ready || !g_packResponseCtor || (response != 2 && response != 3)) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !g_packResponseCtor || (response != 2 && response != 3)) return {};
     alignas(16) std::byte variant[0x40]{};
     variant[g_packResponseIndex] = static_cast<std::byte>(response);
     alignas(16) std::byte packet[0x200]{};
@@ -1177,7 +1104,7 @@ std::string resourcePackResponse(std::uint8_t response)
 }
 std::optional<NetworkSettings> readNetworkSettings(protocol::Bytes body)
 {
-    if (!g_ready || !have(g_f.networkThreshold, g_f.networkAlgorithm)) return std::nullopt;
+    if (!g_ready.load(std::memory_order_acquire) || !have(g_f.networkThreshold, g_f.networkAlgorithm)) return std::nullopt;
     Packet p = parse(0x8f, body);
     if (!p) return std::nullopt;
     const auto threshold = get<std::uint16_t>(p.object() + g_f.networkThreshold), algorithm = get<std::uint16_t>(p.object() + g_f.networkAlgorithm);
@@ -1275,7 +1202,7 @@ bool rewritePossessList(std::byte* object, const possess::Ids& ids)
 std::optional<std::string> rewritePossessed(std::string_view packet, const possess::Ids& ids, std::uint8_t recipient,
                                           std::uint8_t sender, std::int64_t tickDelta)
 {
-    if (!g_ready) return std::nullopt;
+    if (!g_ready.load(std::memory_order_acquire)) return std::nullopt;
     const auto data = protocol::bytes(packet);
     const auto head = protocol::readHeader(data);
     if (!head) return std::nullopt;
@@ -1348,17 +1275,6 @@ bool compactBlobsGuarded(std::byte* object, const std::vector<std::byte*>& rows,
         return put(object + g_f.scBmE, end);
     } __except (memoryException(GetExceptionCode())) { return false; }
 }
-using DatasetFn = void*(__fastcall*)(void* out, const void* output);
-bool datasetGuarded(void* out, const void* output)
-{
-    auto* site = net::site(Site::ScCommandDataset);
-    std::int32_t relative = 0;
-    if (!site || !memory::copyGuarded(site + 0x2a, &relative, sizeof relative)) return false;
-    __try {
-        reinterpret_cast<DatasetFn>(site + 0x2a + 4 + relative)(out, output);
-        return true;
-    } __except (memoryException(GetExceptionCode())) { return false; }
-}
 }
 
 std::optional<BlobStatus> readBlobStatus(protocol::Bytes body)
@@ -1410,12 +1326,14 @@ std::optional<Publisher> readPublisher(protocol::Bytes body)
 }
 std::optional<ChunkPosition> readChunkPosition(protocol::Bytes body)
 {
-    if (!fieldLayer() || !have(g_f.scLcB, g_f.scLcZ)) return std::nullopt;
+    if (!fieldLayer()) return std::nullopt;
+    const auto zField = fieldSum(g_f.scLcB, g_f.scLcZ), dimensionField = fieldSum(g_f.scLcB, g_f.scLcD);
+    if (!have(zField) || (have(g_f.scLcD) && !have(dimensionField))) return std::nullopt;
     Packet p = parse(0x3a, body);
     if (!p) return std::nullopt;
-    const auto x = get<std::int32_t>(p.object() + g_f.scLcB), z = get<std::int32_t>(p.object() + fieldSum(g_f.scLcB, g_f.scLcZ));
+    const auto x = get<std::int32_t>(p.object() + g_f.scLcB), z = get<std::int32_t>(p.object() + zField);
     if (!x || !z) return std::nullopt;
-    const auto dimension = have(g_f.scLcD) ? get<std::int32_t>(p.object() + fieldSum(g_f.scLcB, g_f.scLcD)) : std::nullopt;
+    const auto dimension = have(dimensionField) ? get<std::int32_t>(p.object() + dimensionField) : std::nullopt;
     return ChunkPosition{*x, *z, dimension};
 }
 std::optional<std::int32_t> readRadius(std::uint16_t id, protocol::Bytes body)
@@ -1461,12 +1379,15 @@ std::optional<std::string> widenRadius(std::uint16_t id, protocol::Bytes body, s
 }
 std::optional<possess::AuthInputHead> readAuthInputHead(protocol::Bytes body)
 {
-    if (!fieldLayer() || !have(g_f.possess90B, g_f.scPaPitch0, g_f.scPaY, g_f.scPaP, g_f.authInputTick)) return std::nullopt;
+    if (!fieldLayer()) return std::nullopt;
+    const auto pitchField = fieldSum(g_f.possess90B, g_f.scPaPitch0), yawField = fieldSum(g_f.possess90B, g_f.scPaY);
+    const auto positionField = fieldSum(g_f.possess90B, g_f.scPaP);
+    if (!have(pitchField, yawField, positionField, g_f.authInputTick)) return std::nullopt;
     Packet p = parse(0x90, body);
     if (!p) return std::nullopt;
     const auto* o = p.object();
-    const auto pitch = get<float>(o + fieldSum(g_f.possess90B, g_f.scPaPitch0)), yaw = get<float>(o + fieldSum(g_f.possess90B, g_f.scPaY));
-    const auto position = getVec(o + fieldSum(g_f.possess90B, g_f.scPaP));
+    const auto pitch = get<float>(o + pitchField), yaw = get<float>(o + yawField);
+    const auto position = getVec(o + positionField);
     const auto tick = get<std::uint64_t>(o + g_f.authInputTick);
     if (!pitch || !yaw || !position || !tick) return std::nullopt;
     return possess::AuthInputHead{*pitch, *yaw, *position, *tick};
@@ -1571,12 +1492,14 @@ std::optional<chat::Output> readCommandOutput(protocol::Bytes body)
 {
     if (!fieldLayer() || !have(g_f.possess4FB, g_f.scCoO, g_f.scCoType0, g_f.scCoC, g_f.scCoL, g_f.scCoSt,
         g_f.scCoLine0, g_f.scCoFalse, g_f.scCoK, g_f.scCoP, g_f.scCoPsh2)) return std::nullopt;
-    const auto stride = shiftedStride(g_f.scCoSt), paramStride = shiftedStride(g_f.scCoPsh2);
+    const auto outputField = fieldSum(g_f.possess4FB, g_f.scCoO);
+    if (!have(outputField)) return std::nullopt;
+    const std::size_t stride = g_f.scCoSt, paramStride = shiftedStride(g_f.scCoPsh2);
     if (stride < sizeof(std::int32_t) || g_f.scCoK > stride || kGameString > stride - g_f.scCoK
         || g_f.scCoP > stride || 3 * sizeof(void*) > stride - g_f.scCoP || paramStride < kGameString) return std::nullopt;
     Packet p = parse(0x4f, body);
     if (!p) return std::nullopt;
-    const auto* output = p.object() + fieldSum(g_f.possess4FB, g_f.scCoO);
+    const auto* output = p.object() + outputField;
     const auto type = get<std::int32_t>(output + g_f.scCoType0);
     const auto count = get<std::uint32_t>(output + g_f.scCoC);
     const auto rows = elements(output + g_f.scCoL, stride, 4096);
@@ -1591,23 +1514,7 @@ std::optional<chat::Output> readCommandOutput(protocol::Bytes body)
         for (auto* at : *params) { auto text = getString(at); if (!text) return std::nullopt; line.params.push_back(std::move(*text)); }
         result.lines.push_back(std::move(line));
     }
-    alignas(8) std::byte data[kGameOptionalString]{};
-    if (!datasetGuarded(data, output)) return std::nullopt;
-    if (data[kGameString] != std::byte{}) {
-        result.dataset = gamestring::read(data);
-        const bool destroyed = gamestring::destroy(data);
-        if (!result.dataset || !destroyed) return std::nullopt;
-    }
     return result;
-}
-std::optional<std::string> readHandshake(protocol::Bytes body)
-{
-    if (!fieldLayer() || !have(g_f.scHsH, g_f.scHsP, g_f.scHsS)) return std::nullopt;
-    Packet p = parse(0x03, body);
-    if (!p) return std::nullopt;
-    const auto header = getString(p.object() + g_f.scHsH), payload = getString(p.object() + g_f.scHsP), signature = getString(p.object() + g_f.scHsS);
-    if (!header || !payload || !signature) return std::nullopt;
-    return *header + "." + *payload + "." + *signature;
 }
 std::optional<Violation> readViolation(protocol::Bytes body)
 {
@@ -1773,7 +1680,7 @@ std::optional<skin::PlayerSkin> readPlayerSkinPacket(protocol::Bytes body)
 
 std::string transferToGame(const relog::ServerAddress& address, bool reloadWorld)
 {
-    if (!g_ready || !have(g_f.transferAddress, g_f.transferPort, g_f.transferReload, g_f.transferExtra)) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !have(g_f.transferAddress, g_f.transferPort, g_f.transferReload, g_f.transferExtra)) return {};
     Packet p = gamepacket::create(0x55);
     if (!p) return {};
     const auto extra = get<std::uint8_t>(p.object() + g_f.transferExtra);
@@ -1823,7 +1730,7 @@ void playerSkinFault()
 }
 std::string playerSkinPacket(std::uint8_t sub, const possess::Uuid& uuid, const skin::Skin& skin)
 {
-    if (!g_ready || !g_playerSkin) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !g_playerSkin) return {};
     std::vector<std::uint8_t> request;
     static const auto key = crypto::EcKey::generate(crypto::Curve::P384);
     if (!key) return {};
@@ -1877,7 +1784,7 @@ std::optional<GameLogin> readLogin(protocol::Bytes body)
 }
 std::string disconnectToGame(const std::string& message)
 {
-    if (!g_ready || !g_disconnectCtor) return {};
+    if (!g_ready.load(std::memory_order_acquire) || !g_disconnectCtor) return {};
     alignas(16) std::byte packet[0x200]{};
     if (!disconnectGuarded(packet, 0, message.c_str())) return {};
     auto body = gamepacket::writeObject(0x05, packet);

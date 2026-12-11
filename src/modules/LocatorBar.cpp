@@ -138,8 +138,16 @@ void LocatorBar::onScansReady()
     bool ok = render != nullptr && list != nullptr && fields != nullptr && visible != nullptr && color != nullptr
               && scanner.found(Target::LocatorBarIconCall);
     if (ok) {
-        ok = memory::copyGuarded(render + kRenderLocalPlayerSlot, &m_localPlayerSlot, sizeof(m_localPlayerSlot))
-             && memory::copyGuarded(list + kListField, &m_listField, sizeof(m_listField))
+        std::uint8_t modrm = 0;
+        ok = readByte(render + kRenderLocalPlayerSlot - 1, modrm);
+        if (ok && modrm == 0x40) {
+            std::uint8_t slot8 = 0;
+            ok = readByte(render + kRenderLocalPlayerSlot, slot8);
+            m_localPlayerSlot = slot8;
+        } else {
+            ok = false;
+        }
+        ok = ok && memory::copyGuarded(list + kListField, &m_listField, sizeof(m_listField))
              && readByte(list + kNodeValue, nodeValue)
              && readByte(fields + kFieldsActive, m_activeField) && readByte(fields + kFieldsPosition, m_positionField)
              && readByte(visible + 8, visibleField) && readByte(color + kColorField, m_colorField)
@@ -152,12 +160,7 @@ void LocatorBar::onScansReady()
          && m_activeField < kActorIdField && readBytes(defaultColor, m_defaultColor, sizeof(m_defaultColor));
     uidraw::resolve();
     if (!ok) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure164", L"LocatorBar: NOT usable (renderer or waypoint fields not found)", "LocatorBar: NOT usable (renderer or waypoint fields not found)");
-            }
-        } while (false);
+        notice::failOnce("LocatorBar.failure164", L"LocatorBar: NOT usable (renderer or waypoint fields not found)", "LocatorBar: NOT usable (renderer or waypoint fields not found)");
         return;
     }
     prepareFaceDirectory();
@@ -180,12 +183,7 @@ void LocatorBar::prepareFaceDirectory()
     const auto dir = paths::dataDir() / "heads";
     std::filesystem::create_directories(dir, error);
     if (error) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure193", L"LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots", "LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots");
-            }
-        } while (false);
+        notice::failOnce("LocatorBar.failure193", L"LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots", "LocatorBar: cannot create the heads folder; waypoints keep the vanilla dots");
         return;
     }
     m_faceDirectory = dir;
@@ -204,15 +202,7 @@ std::string LocatorBar::facePathFor(const std::uint8_t* rgba, int side)
             std::ofstream out(file, std::ios::binary);
             out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
             if (!out) {
-                if (!m_faceWriteLogged) {
-                    m_faceWriteLogged = true;
-                    do {
-                        static std::atomic_bool nbTold{false};
-                        if (!nbTold.exchange(true)) {
-                            notice::failOnce("LocatorBar.failure216", L"LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot", "LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot");
-                        }
-                    } while (false);
-                }
+                notice::failOnce("LocatorBar.failure216", L"LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot", "LocatorBar: cannot write a head image; that waypoint keeps the vanilla dot");
                 return {};
             }
         }
@@ -247,15 +237,9 @@ void LocatorBar::onPlayerViewUpdate()
         if (readPointer(vtable, kLevelFetchSlot, fetch) && playerlist::mem::levelFetchLooksRight(fetch)) {
             m_fetchActor = fetch;
         }
-        if ((m_playersField == 0 || m_fetchActor == nullptr) && !m_levelLogged) {
-            m_levelLogged = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("LocatorBar.notice260", std::format(L"LocatorBar: the Level getters have an unexpected shape (players {}, fetch {}); faces are not shown",
-                       m_playersField != 0, m_fetchActor != nullptr), "LocatorBar: the Level getters have an unexpected shape; faces are not shown");
-                }
-            } while (false);
+        if (m_playersField == 0 || m_fetchActor == nullptr) {
+            notice::failOnce("LocatorBar.notice260", std::format(L"LocatorBar: the Level getters have an unexpected shape (players {}, fetch {}); faces are not shown",
+                m_playersField != 0, m_fetchActor != nullptr), "LocatorBar: the Level getters have an unexpected shape; faces are not shown");
         }
     }
     const void* map = nullptr;
@@ -304,15 +288,7 @@ void LocatorBar::onRender(RenderFn original, void* self, void* ctx, void* client
             constexpr std::size_t kListWalkGuard = std::size_t{1} << 16;
             for (std::size_t walked = 0; node != head; ++walked) {
                 if (walked >= kListWalkGuard) {
-                    if (!m_loggedListGuard) {
-                        m_loggedListGuard = true;
-                        do {
-                            static std::atomic_bool nbTold{false};
-                            if (!nbTold.exchange(true)) {
-                                notice::failOnce("LocatorBar.failure310", std::format(L"LocatorBar: the waypoint list did not end after {} entries; left the rest", walked), "LocatorBar: the waypoint list was too long; the rest was left out");
-                            }
-                        } while (false);
-                    }
+                    notice::failOnce("LocatorBar.failure310", std::format(L"LocatorBar: the waypoint list did not end after {} entries; left the rest", walked), "LocatorBar: the waypoint list was too long; the rest was left out");
                     break;
                 }
                 const void* value = nullptr;
@@ -360,12 +336,9 @@ void LocatorBar::onRender(RenderFn original, void* self, void* ctx, void* client
     } catch(const std::bad_alloc&) {
         restoreSlots();
         m_inRender=false;
-        if (!m_drawBroken.exchange(true)) do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure360", L"LocatorBar: could not allocate waypoint records; left vanilla", "LocatorBar: could not allocate waypoint records; left vanilla");
-            }
-        } while (false);
+        if (!m_drawBroken.exchange(true)) {
+            notice::failOnce("LocatorBar.failure360", L"LocatorBar: could not allocate waypoint records; left vanilla", "LocatorBar: could not allocate waypoint records; left vanilla");
+        }
     }
     m_placed.clear();
     original(self, ctx, client, owner, pass, area);
@@ -385,12 +358,7 @@ void LocatorBar::restoreSlots()
                  && writeGuarded(slot.waypoint + m_activeField, &slot.active, 1) && ok;
         }
         if (!ok && !m_drawBroken.exchange(true)) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("LocatorBar.failure380", L"LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla", "LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla");
-                }
-            } while (false);
+            notice::failOnce("LocatorBar.failure380", L"LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla", "LocatorBar: restoring a waypoint faulted; the locator bar is left vanilla");
         }
         slot = Slot{};
     }
@@ -424,14 +392,8 @@ void LocatorBar::drawPlaced(void* ctx, void* client)
         const float mul = slot.hidden ? kHiddenAlpha : 1.0f;
         const float colorAlpha = static_cast<float>(slot.argb >> 24) / 255.0f;
         if (!slot.facePath.empty() && !drawFace(ctx, slot, slot.rect[0], slot.rect[1], slot.rect[2], slot.rect[3],
-                                                slot.alpha * colorAlpha * mul) && !m_loggedFaceFail) {
-            m_loggedFaceFail = true;
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("LocatorBar.failure421", L"LocatorBar: a face could not be drawn (its waypoint is left empty this frame)", "LocatorBar: a face could not be drawn (its waypoint is left empty this frame)");
-                }
-            } while (false);
+                                                slot.alpha * colorAlpha * mul)) {
+            notice::failOnce("LocatorBar.failure421", L"LocatorBar: a face could not be drawn (its waypoint is left empty this frame)", "LocatorBar: a face could not be drawn (its waypoint is left empty this frame)");
         }
         if (slot.distance >= 0) drawDistance(ctx, client, slot, slot.rect[0], slot.rect[1], slot.rect[2], slot.rect[3], slot.alpha * mul);
     }
@@ -444,12 +406,7 @@ bool LocatorBar::drawFace(void* ctx, const Slot& slot, float x, float y, float w
     bool empty = false;
     if (!uidraw::imageQueueEmptyGuarded(ctx, empty)) return false;
     if (!empty) {
-        if (!m_loggedBusy) { m_loggedBusy = true; do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure437", L"LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed", "LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed");
-            }
-        } while (false); }
+        notice::failOnce("LocatorBar.failure437", L"LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed", "LocatorBar: the UI image queue was not empty; this face replacement was skipped because the queued images cannot be safely flushed");
         return false;
     }
     uidraw::ResourceLocation location;
@@ -470,12 +427,7 @@ bool LocatorBar::drawFace(void* ctx, const Slot& slot, float x, float y, float w
         if (!uidraw::releaseTextureGuarded(texture)) ok = false;
     }
     if (!uidraw::writeShaderColorGuarded(ctx, saved) && !m_drawBroken.exchange(true)) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure459", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
-            }
-        } while (false);
+        notice::failOnce("LocatorBar.failure459", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
         return false;
     }
     if (ok && !m_loggedDraw) {
@@ -518,12 +470,7 @@ bool LocatorBar::drawDistance(void* ctx, void* client, const Slot& slot, float x
         if (!uidraw::fontHandleDtorGuarded(handle)) ok = false;
     }
     if (!uidraw::writeShaderColorGuarded(ctx, saved) && !m_drawBroken.exchange(true)) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("LocatorBar.failure505", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
-            }
-        } while (false);
+        notice::failOnce("LocatorBar.failure505", L"LocatorBar: restoring the UI color faulted; the locator bar is left vanilla", "LocatorBar: restoring the UI color faulted; the locator bar is left vanilla");
         return false;
     }
     return ok;

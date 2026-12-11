@@ -38,6 +38,19 @@ void BotManager::servePaths()
         for (auto& slot : slots_) give(slot);
         for (auto& extra : extras_) for (auto& slot : extra->slots) give(slot);
     }
+    const auto slotOf = [&](const void* session) -> Slot* {
+        for (auto& s : slots_) if (&s.session == session) return &s;
+        for (auto& extra : extras_) for (auto& s : extra->slots) if (&s.session == session) return &s;
+        return nullptr;
+    };
+    if (gameterrain::active()) {
+        const auto* owner = slotOf(gameterrain::owner());
+        if (terrainReleasePending_ || !owner || !online(*owner)) {
+            gameterrain::end(true);
+            net::setTerrainRoute(-1, false);
+        }
+    }
+    terrainReleasePending_ = false;
     if (gameterrain::active()) {
         for (const auto& whole : net::takeTerrainPackets()) {
             const auto body=protocol::bytes(whole);const auto h=protocol::readHeader(body);
@@ -65,7 +78,7 @@ void BotManager::servePaths()
             return;
         }
         const auto mainSees = [&](std::int32_t x, std::int32_t z) {
-            if (!mainDimension || *mainDimension != dimension) return false;
+            if (*mainDimension != dimension) return false;
             const auto dx = std::int64_t{x} - mx, dz = std::int64_t{z} - mz, inner = std::int64_t{radius} - 1;
             return dx * dx + dz * dz <= inner * inner;
         };
@@ -156,11 +169,6 @@ void BotManager::servePaths()
         terrainUsedAt_ = now;
         return true;
     };
-    const auto slotOf = [&](const void* session) -> Slot* {
-        for (auto& s : slots_) if (&s.session == session) return &s;
-        for (auto& extra : extras_) for (auto& s : extra->slots) if (&s.session == session) return &s;
-        return nullptr;
-    };
     const auto waitForTurn = [&](Slot& slot, const auto& chunksNear, int routeSub, std::int32_t dimension) {
         if (now - slot.itemTurnCheckedAt < kItemTurnCheckMs) return;
         slot.itemTurnCheckedAt = now;
@@ -178,7 +186,7 @@ void BotManager::servePaths()
         for (auto& extra : extras_) for (auto& s : extra->slots) earlier(s);
         if (first != &slot) return;
         Slot* const owner = slotOf(gameterrain::owner());
-        if (gameterrain::active() && (!owner || !online(*owner) || !findItemTask(owner->name))) return;
+        if (gameterrain::active() && (!owner || !online(*owner) || owner->session.pathRequest() || !findItemTask(owner->name))) return;
         if (owner) {
             const ItemTask* const ownerTask = findItemTask(owner->name);
             const bool ownerBusy = ownerTask && itemTaskHasWork(*owner, *ownerTask) && now - itemTerrainSince_ < kItemTurnMs;
@@ -206,7 +214,7 @@ void BotManager::servePaths()
             notice::failOnce("BotManager.pathDimension", L"Bot: dimension is unknown; path and surroundings refused", "Bot path refused: dimension is unknown");
             return;
         }
-        const bool otherDimension = botDimension && mine && *botDimension != *mine;
+        const bool otherDimension = *botDimension != *mine;
         const auto isDistant = [&](protocol::Vec3 feet) {
             return GameData::instance().hasPlayerView()
                 && (std::max)(std::abs(chunkOf(feet.x) - chunkOf(view.x)), std::abs(chunkOf(feet.z) - chunkOf(view.z))) > kNearChunks;
@@ -238,14 +246,23 @@ void BotManager::servePaths()
             else slot.session.pathFailed(request->serial, error);
             return;
         }
-        const std::int32_t dimension = botDimension ? *botDimension : -1;
+        const std::int32_t dimension = *botDimension;
         if (dimension < 0) { notice::failOnce("BotManager.pathDimension", L"Bot: dimension is unknown; path refused", "Bot path refused: dimension is unknown"); slot.session.pathFailed(request->serial, "cannot tell which dimension the bot is in"); return; }
         if (routeSub == 0) {
             slot.session.pathFailed(request->serial, "path for this account works only near you in your dimension (straight works anywhere)");
             return;
         }
+        const auto* owner = slotOf(gameterrain::owner());
+        if (owner != &slot) {
+            slot.fedSerial = 0; slot.fedAt = 0; slot.askedAt = 0;
+            if (owner && owner->session.pathRequest()) return;
+        }
         terrainUsedAt_ = now;
-        if (slot.fedSerial != request->serial) {
+        if (slot.fedSerial != request->serial || gameterrain::dimension() != dimension) {
+            if (gameterrain::active() && owner != &slot) {
+                net::setTerrainRoute(-1, false);
+                terrainExtra_.clear();
+            }
             slot.fedSerial = request->serial; slot.fedAt = 0; slot.askedAt = 0;
             std::string error;
             if (!gameterrain::begin(&slot.session, dimension, request->feet, error)) {

@@ -241,6 +241,10 @@ private:
     static int viewInt(std::uintptr_t arg);
     static void viewText(std::uintptr_t arg, char* out, std::size_t cap);
     static void viewButton(std::uintptr_t arg);
+    static void tradeRowProbed(std::uintptr_t arg, const void* bag);
+    bool tradeRowUnderPointer(int& tier, int& index);
+    int m_probedTier = -1;
+    int m_probedIndex = -1;
 
     bool isTradeScreen() const;
     bool tryMoveItemsVillager(const Slot& slot, bool toOther, bool fullStacks);
@@ -267,12 +271,14 @@ private:
     unsigned long long m_offstackTickMs = 0;
     int m_autoTradePhase = 0;
     int m_autoTradeTicks = 0;
-    struct GainBase {
-        int tier = 0;
-        int index = 0;
-        int before = 0;
+    bool m_autoTradeInputsReturned = false;
+    struct TradeGain {
+        Ingredient item;
+        int count = 0;
     };
-    std::vector<GainBase> m_autoTradeGains;
+    std::vector<TradeGain> m_autoTradeGains;
+    void addTradeGain(const Ingredient& item, int count);
+    bool countInPlayer(const Ingredient& item, int& count) const;
     int m_useButton = -1;
     int m_sneakButton = -1;
     bool autoTradeBypassed() const;
@@ -332,7 +338,6 @@ private:
     std::atomic<bool> m_listsPending{false};
     unsigned long long m_cfgCheckMs = 0;
     long long m_cfgStamp = 0;
-    bool m_cfgWarned = false;
 
     struct KeySetting {
         const wchar_t* name;
@@ -426,9 +431,6 @@ private:
     void resyncKeySeqs();
     bool m_middleWas = false;
     RecipeView m_view{};
-    int m_viewHover = -1;
-    POINT m_viewHoverAt{};
-    bool m_viewHoverAtKnown = false;
     int m_viewPress = -1;
     bool m_viewMiddleWas = false;
     std::map<std::string, int> m_idAuxCache;

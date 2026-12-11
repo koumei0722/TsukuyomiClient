@@ -1,6 +1,6 @@
 #include "game/SchematicWorld.h"
 #include "render/WorldMesh.h"
-#include "modules/BlockSelection.h"
+#include "modules/BlockOverlay.h"
 #include "render/MeshKit.h"
 #include "render/GhostMesh.h"
 #include "render/BlockShape.h"
@@ -97,10 +97,10 @@ struct Choice {
     bool multiply;
 };
 constexpr Choice kChoices[] = {
-    {1, "selection_overlay", 0x1088, true},
+    {1, "selection_overlay", 0x1090, true},
     {2, "name_tag", 0, false},
     {5, "name_tag_depth_tested", 0, false},
-    {6, "selection_box", 0x10e8, false},
+    {6, "selection_box", 0x10f0, false},
     {7, "name_tag_text", 0, false},
     {8, "name_text_depth_tested", 0, false},
 };
@@ -2079,7 +2079,7 @@ void __fastcall detourNameTagStage(void* lrp, void* ctx, void* view, void* extra
     if (g_teardown.load(std::memory_order_acquire)) {
         return;
     }
-    BlockSelection::drawLate(lrp, ctx);
+    BlockOverlay::drawLate(lrp, ctx);
     if (g_inside.exchange(true, std::memory_order_seq_cst)) {
         return;
     }

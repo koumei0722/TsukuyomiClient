@@ -28,8 +28,27 @@ namespace {
 
 namespace cui = containerui;
 
-constexpr std::size_t kEffectIconName = 0xb0;
-constexpr std::size_t kEffectIconOverride = 0xd0;
+constexpr std::size_t kIconOverrideLengthDisp = 0x39, kIconNameLengthDisp = 0x48;
+constexpr int kStringLengthField = 0x10;
+int g_effectIconName = -1;
+int g_effectIconOverride = -1;
+
+bool readIconFields()
+{
+    const std::byte* const site = Scanner::instance().address(Target::MobEffectIconNameSite);
+    int over = 0;
+    int name = 0;
+    if (site == nullptr || !memory::copyGuarded(site + kIconOverrideLengthDisp, &over, sizeof(over))
+        || !memory::copyGuarded(site + kIconNameLengthDisp, &name, sizeof(name))) {
+        return false;
+    }
+    over -= kStringLengthField;
+    name -= kStringLengthField;
+    if (name <= 0 || name >= 0x400 || over != name + 0x20) return false;
+    g_effectIconName = name;
+    g_effectIconOverride = over;
+    return true;
+}
 
 constexpr const char* kInfiniteKey = "effect.duration.infinite";
 constexpr const char* kBackground = "textures/ui/effect_background";
@@ -61,7 +80,7 @@ void InventoryEffects::onScansReady()
 {
     auto& scanner = Scanner::instance();
     mobeffects::resolve();
-    const bool fields = scanner.found(Target::MobEffectIconNameSite) && scanner.found(Target::MobEffectColorStore);
+    const bool fields = scanner.found(Target::MobEffectIconNameSite) && scanner.found(Target::MobEffectColorStore) && readIconFields();
     cui::onScansReady();
     m_ready = mobeffects::ready() && fields && cui::available();
     if (!m_ready) {
@@ -188,7 +207,7 @@ const std::string& InventoryEffects::iconOf(int id, const void* effect)
     std::string name;
     std::string over;
     auto* const base = static_cast<char*>(const_cast<void*>(effect));
-    if (!gamestring::read(base + kEffectIconOverride, over)) {
+    if (!gamestring::read(base + g_effectIconOverride, over)) {
         do {
             static std::atomic_bool nbFixedTold{false};
             if (!nbFixedTold.exchange(true)) {
@@ -199,7 +218,7 @@ const std::string& InventoryEffects::iconOf(int id, const void* effect)
     }
     if (!over.empty()) {
         name = std::move(over);
-    } else if (!gamestring::read(base + kEffectIconName, name)) {
+    } else if (!gamestring::read(base + g_effectIconName, name)) {
         name.clear();
     }
     std::string path = name.empty() ? std::string() : invfx::iconPath(name);
@@ -240,11 +259,7 @@ void InventoryEffects::refresh()
     for (const std::size_t i : order) {
         const RawEffect& e = raw[i];
         Row row;
-        row.id = e.id;
-        row.duration = e.duration;
-        row.amplifier = e.amplifier;
         row.ambient = e.ambient;
-        row.color = e.color;
         row.name = nameOf(e.id, e.amplifier);
         row.time = timeOf(e.duration);
         row.icon = iconOf(e.id, e.effect);

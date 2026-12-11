@@ -49,6 +49,7 @@ private:
     Patch m_patches[kPatchCount];
 
     std::atomic<bool> m_patchesReady{false};
+    std::timed_mutex m_patchMutex;
     std::atomic<bool> m_alwaysShow{true};
     std::atomic<bool> m_showPlatform{true};
 

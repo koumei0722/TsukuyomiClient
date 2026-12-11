@@ -9,5 +9,6 @@ void PlayerInventory::onScansReady()
     bot::playerinteract::readLayout();
     bot::playerinteract::setEnabled(available() && enabled());
 }
+void PlayerInventory::shutdown() { bot::playerinteract::shutdown(); }
 void PlayerInventory::onEnabledChanged(bool enabled) { bot::playerinteract::setEnabled(enabled && available()); }
 }

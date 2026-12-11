@@ -19,7 +19,7 @@ public:
 
     void saveConfig(tsukuyomi::Json& section) const override;
 
-    int onUseItem(void* gameMode, void* itemStack, int extra);
+    void* onUseItem(void* gameMode, void* result, void* itemStack, int extra);
 
     int onUseItemTransaction(void* gameMode, void* itemStack, int extra);
 
@@ -42,14 +42,15 @@ private:
 
     static constexpr std::size_t kItemStackCountOffset = 0x22;
 
-    bool m_repeating = false;
+    static thread_local bool m_repeating;
     int m_useButton = -1;
 
-    bool m_inTransaction = false;
+    static thread_local bool m_inTransaction;
+    bool ownsGameMode(const void* gameMode) const;
     std::atomic_bool m_sneakOnly = true;
 
-    mutable bool m_notSneakingLogged = false;
-    mutable bool m_missingSneakingLogged = false;
+    mutable std::atomic_bool m_notSneakingLogged{false};
+    mutable std::atomic_bool m_missingSneakingLogged{false};
 };
 
 }

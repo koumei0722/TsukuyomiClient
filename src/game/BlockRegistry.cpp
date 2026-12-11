@@ -1,4 +1,5 @@
 #include "game/BlockRegistry.h"
+#include "game/ChunkMemory.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include "core/Notice.h"
 #include "core/Strings.h"
 #include "game/ItemIcon.h"
+#include "hooks/Detours.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 
@@ -30,7 +32,7 @@ constexpr std::ptrdiff_t kNodeLeft = 0x00;
 constexpr std::ptrdiff_t kNodeParent = 0x08;
 constexpr std::ptrdiff_t kNodeRight = 0x10;
 constexpr std::ptrdiff_t kNodeName = 0x28;
-constexpr std::ptrdiff_t kNodeValue = 0x50;
+constexpr std::ptrdiff_t kNodeValue = 0x58;
 constexpr std::ptrdiff_t kLegacyDefaultBlock = 0x240;
 constexpr std::ptrdiff_t kBlockLegacyAt = 0x68;
 
@@ -139,7 +141,7 @@ const void* transformedBlock(const void* block, int quarters, int mirror, bool* 
     if (!scanner.found(Target::BlockTransform)) {
         return nullptr;
     }
-    if (!memory::isReadable(block, 0x128)) {
+    if (!memory::isReadable(block, 0x130)) {
         return nullptr;
     }
     const void* const legacy = readPointer(block, 0x68);
@@ -337,7 +339,7 @@ nbt::Tag tagKind(const void* tag)
     }
 }
 
-bool callStateValue(StateValueNameFn fn, const void* desc, std::uint8_t* holder, unsigned int value)
+bool callStateValue(StateValueNameFn fn, const void* desc, void* holder, unsigned int value)
 {
     __try {
         fn(desc, holder, value);
@@ -345,53 +347,64 @@ bool callStateValue(StateValueNameFn fn, const void* desc, std::uint8_t* holder,
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-bool stateValueName(const void* desc, unsigned int value, std::string& out)
-{
-    out.clear();
-    if (desc == nullptr || !memory::isReadable(desc, sizeof(void*))) {
-        return false;
-    }
-    const void* vtable = nullptr;
-    if (!safeCopy(&vtable, desc, sizeof(vtable)) || vtable == nullptr
-        || !memory::isReadable(vtable, 0x10)) {
-        return false;
-    }
-    StateValueNameFn fn = nullptr;
-    if (!safeCopy(&fn, static_cast<const std::uint8_t*>(vtable) + 8, sizeof(fn))
-        || fn == nullptr) {
-        return false;
-    }
-    alignas(8) std::uint8_t holder[0x20] = {};
-    if (!callStateValue(fn, desc, holder, value)) return false;
+using DeleteTagFn = void*(__fastcall*)(void*, unsigned int);
 
-    const void* tag = nullptr;
-    std::memcpy(&tag, holder, sizeof(tag));
-    if (tag == nullptr || !memory::isReadable(tag, 0x28)) {
+bool callDeleteStateTag(DeleteTagFn destroy, void* tag)
+{
+    __try {
+        destroy(tag, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    const nbt::Tag kind = tagKind(tag);
-    if (kind != nbt::Tag::String) {
-        return false;
+}
+
+bool deleteStateTag(void* tag)
+{
+    const void* vtable = nullptr;
+    DeleteTagFn destroy = nullptr;
+    return memory::isReadable(tag, sizeof(vtable)) && safeCopy(&vtable, tag, sizeof(vtable))
+        && memory::isReadable(vtable, sizeof(destroy)) && safeCopy(&destroy, vtable, sizeof(destroy))
+        && memory::inGameModule(reinterpret_cast<const void*>(destroy)) && callDeleteStateTag(destroy, tag);
+}
+
+struct StateTag {
+    void* tag = nullptr;
+    std::byte storage[0x18]{};
+
+    ~StateTag()
+    {
+        if (tag != nullptr && !deleteStateTag(tag)) {
+            notice::failOnce("BlockRegistry.stateTagDelete", L"BlockRegistry: the block state tag could not be destroyed",
+                             "Block state lookup stopped: a state tag could not be released");
+            failed.store(true, std::memory_order_relaxed);
+        }
     }
-    return readStdString(static_cast<const std::uint8_t*>(tag) + 0x08, out);
+    static inline std::atomic_bool failed{false};
+};
+
+nbt::Tag readStateValue(const void* desc, unsigned int value, std::string* name)
+{
+    const void* vtable = nullptr;
+    StateValueNameFn fn = nullptr;
+    if (StateTag::failed.load(std::memory_order_relaxed) || desc == nullptr
+        || !safeCopy(&vtable, desc, sizeof(vtable)) || vtable == nullptr
+        || !safeCopy(&fn, static_cast<const std::uint8_t*>(vtable) + 8, sizeof(fn)) || fn == nullptr) {
+        return nbt::Tag::End;
+    }
+    StateTag holder;
+    if (!callStateValue(fn, desc, &holder, value)) return nbt::Tag::End;
+    const nbt::Tag kind = tagKind(holder.tag);
+    if (name != nullptr && kind == nbt::Tag::String
+        && !readStdString(static_cast<const std::uint8_t*>(holder.tag) + 0x08, *name)) {
+        return nbt::Tag::End;
+    }
+    return kind;
 }
 
 nbt::Tag stateValueTagType(const void* desc, unsigned int value)
 {
-    if (desc == nullptr || !memory::isReadable(desc, sizeof(void*))) {
-        return nbt::Tag::End;
-    }
-    const void* vtable = nullptr;
-    StateValueNameFn fn = nullptr;
-    if (!safeCopy(&vtable, desc, sizeof(vtable)) || vtable == nullptr
-        || !safeCopy(&fn, static_cast<const std::uint8_t*>(vtable) + 8, sizeof(fn)) || fn == nullptr) {
-        return nbt::Tag::End;
-    }
-    alignas(8) std::uint8_t holder[0x20] = {};
-    if (!callStateValue(fn, desc, holder, value)) return nbt::Tag::End;
-    const void* tag = nullptr;
-    std::memcpy(&tag, holder, sizeof(tag));
-    return tagKind(tag);
+    return readStateValue(desc, value, nullptr);
 }
 
 std::vector<std::string> readStateValueNames(const void* desc, std::uint32_t count)
@@ -403,7 +416,7 @@ std::vector<std::string> readStateValueNames(const void* desc, std::uint32_t cou
     out.reserve(count);
     std::string one;
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (!stateValueName(desc, i, one)) {
+        if (readStateValue(desc, i, &one) != nbt::Tag::String) {
             return {};
         }
         out.push_back(one);
@@ -532,7 +545,7 @@ void forgetWorldLookups()
 
 int statesOfBlock(const void* block, char out[][kStateTextBytes], int maxStates)
 {
-    if (block == nullptr || out == nullptr || maxStates <= 0 || !memory::isReadable(block, 0x128)) {
+    if (block == nullptr || out == nullptr || maxStates <= 0 || !memory::isReadable(block, 0x130)) {
         return 0;
     }
     const void* const legacy = readPointer(block, kBlockLegacyAt);
@@ -540,7 +553,7 @@ int statesOfBlock(const void* block, char out[][kStateTextBytes], int maxStates)
         return 0;
     }
     std::uint16_t index = 0;
-    if (!safeCopy(&index, static_cast<const std::uint8_t*>(block) + 0x120, sizeof(index))) {
+    if (!safeCopy(&index, static_cast<const std::uint8_t*>(block) + 0x128, sizeof(index))) {
         return 0;
     }
     std::lock_guard<std::mutex> lock(g_blockLookupMutex);
@@ -570,11 +583,11 @@ int statesOfBlock(const void* block, char out[][kStateTextBytes], int maxStates)
 bool typedStatesOfBlock(const void* block,std::vector<structure::StateValue>& out)
 {
     out.clear();
-    if (!block || !memory::isReadable(block,0x128)) return false;
+    if (!block || !memory::isReadable(block,0x130)) return false;
     const void* legacy=readPointer(block,kBlockLegacyAt);
     if (!legacy || !memory::isReadable(legacy,0x248)) return false;
     std::uint16_t index=0;
-    if (!safeCopy(&index,static_cast<const std::uint8_t*>(block)+0x120,sizeof(index))) return false;
+    if (!safeCopy(&index,static_cast<const std::uint8_t*>(block)+0x128,sizeof(index))) return false;
     std::lock_guard lock(g_blockLookupMutex);
     const auto& slots=cachedStateSlots(legacy);
     if (!slots.complete) return false;
@@ -597,8 +610,7 @@ int tagsOfBlock(const void* block, char out[][kStateTextBytes], int maxTags)
 {
     constexpr std::ptrdiff_t kTagsBegin = 0x1a0;
     constexpr std::ptrdiff_t kTagsEnd = 0x1a8;
-    constexpr std::uintptr_t kTagBytes = 0x30;
-    constexpr std::ptrdiff_t kTagText = 0x08;
+    constexpr std::uintptr_t kTagBytes = 0x38;
     if (block == nullptr || out == nullptr || maxTags <= 0) {
         return 0;
     }
@@ -611,12 +623,11 @@ int tagsOfBlock(const void* block, char out[][kStateTextBytes], int maxTags)
     }
     int rows = 0;
     for (std::uintptr_t at = begin; at < end && rows < maxTags; at += kTagBytes) {
-        std::string tag;
-        if (!readStdString(reinterpret_cast<const void*>(at + kTagText), tag)) {
+        char tag[kStateTextBytes - 16] = {};
+        if (!chunkmem::readGameHashedString(reinterpret_cast<const void*>(at), tag, sizeof(tag))) {
             continue;
         }
-        std::snprintf(out[rows], kStateTextBytes, tag.find(':') == std::string::npos ? "#minecraft:%s" : "#%s",
-                      tag.c_str());
+        std::snprintf(out[rows], kStateTextBytes, std::strchr(tag, ':') == nullptr ? "#minecraft:%s" : "#%s", tag);
         ++rows;
     }
     return rows;
@@ -648,13 +659,33 @@ __declspec(noinline) bool useEventTypeGuarded(UseEventTypeFn fn, const void* han
 }
 }
 
+int canContainLiquid(const void* block)
+{
+    static const std::int32_t field = [] {
+        std::int32_t out = 0;
+        const auto* at = Scanner::instance().address(Target::BlockCanContainLiquidSite);
+        if (at == nullptr || !safeCopy(&out, at + 7, sizeof(out)) || out <= 0 || out >= 0x1000) {
+            log().warn(L"Block can-contain-liquid flag: the field could not be read");
+            return 0;
+        }
+        return out;
+    }();
+    if (field == 0 || block == nullptr) return -1;
+    std::uint8_t flags = 0;
+    if (!safeCopy(&flags, static_cast<const std::uint8_t*>(block) + field, 1)) return -1;
+    return (flags & 1) != 0 ? 1 : 0;
+}
+
 int usedByClick(const void* block)
 {
     static const auto site = [] {
         struct Site { std::int32_t tableAt = 0; std::uint8_t event = 0; bool ok = false; } out;
         const auto* at = Scanner::instance().address(Target::BlockUseListenerSite);
-        if (at == nullptr || !safeCopy(&out.tableAt, at + 1, sizeof(out.tableAt)) || !safeCopy(&out.event, at + 10, 1)) return out;
-        out.ok = out.tableAt > 0 && out.tableAt < 0x1000 && out.tableAt % 8 == 0;
+        std::int32_t beginAt = 0, endAt = 0;
+        if (at == nullptr || !safeCopy(&beginAt, at + 3, sizeof(beginAt)) || !safeCopy(&endAt, at + 10, sizeof(endAt))
+            || !safeCopy(&out.event, at + 58, 1)) return out;
+        out.tableAt = beginAt - 8;
+        out.ok = out.tableAt > 0 && out.tableAt < 0x1000 && out.tableAt % 8 == 0 && endAt == beginAt + 8;
         if (!out.ok) log().warn(L"Block use listener: unexpected table offset {:#x}", out.tableAt);
         return out;
     }();
@@ -694,6 +725,7 @@ __declspec(noinline) bool blockUseGuarded(BlockUseFn fn, const void* block, void
         return false;
     }
 }
+
 }
 
 int clickUses(void* gameMode, const void* block, const std::int32_t pos[3], int face, const float click[3])
@@ -707,8 +739,18 @@ int clickUses(void* gameMode, const void* block, const std::int32_t pos[3], int 
     for (int i = 0; i < 3; ++i) hit.point[i] = static_cast<float>(pos[i]) + click[i];
     hit.has = true;
     const std::int32_t at[3]{pos[0], pos[1], pos[2]};
-    bool used = false;
-    if (!blockUseGuarded(fn, block, player, at, static_cast<std::uint8_t>(face), &hit, used)) {
+    bool used = false, asked = false;
+    {
+        hooks::DryRun dry(false, true);
+        if (!dry.ok() && !hooks::dryRunActive()) {
+            static std::atomic<int> said{0};
+            if (said.fetch_add(1, std::memory_order_relaxed) < 4)
+                log().warn(L"Blocks: not asking Block::use at {}, {}, {} (the trial run could not start; the block write hook is off)", pos[0], pos[1], pos[2]);
+            return -1;
+        }
+        asked = blockUseGuarded(fn, block, player, at, static_cast<std::uint8_t>(face), &hit, used);
+    }
+    if (!asked) {
         static std::atomic<int> said{0};
         if (said.fetch_add(1, std::memory_order_relaxed) < 4) log().warn(L"Blocks: Block::use faulted at {}, {}, {}", pos[0], pos[1], pos[2]);
         return -1;
@@ -722,7 +764,7 @@ const void* stateVariant(const void* block, const std::vector<WantedState>& want
     if (missing != nullptr) {
         *missing = want.size();
     }
-    if (block == nullptr || !memory::isReadable(block, 0x128)) return nullptr;
+    if (block == nullptr || !memory::isReadable(block, 0x130)) return nullptr;
     if (want.empty()) { if (missing) *missing = 0; return block; }
     const void* const legacy = readPointer(block, 0x68);
     if (legacy == nullptr || !memory::isReadable(legacy, 0x248)) {
@@ -739,7 +781,7 @@ const void* stateVariant(const void* block, const std::vector<WantedState>& want
     }
 
     std::uint16_t index = 0;
-    if (!safeCopy(&index, static_cast<const std::uint8_t*>(block) + 0x120, sizeof(index))) {
+    if (!safeCopy(&index, static_cast<const std::uint8_t*>(block) + 0x128, sizeof(index))) {
         return nullptr;
     }
 
@@ -808,22 +850,17 @@ bool hasBlockEntity(const void* block)
         return false;
     }
     const void* const legacy = readPointer(block, 0x68);
-    if (legacy == nullptr || !memory::isReadable(legacy, 0x162)) {
+    if (legacy == nullptr || !memory::isReadable(legacy, 0x172)) {
         return false;
     }
     std::uint8_t kind = 0;
-    if (!safeCopy(&kind, static_cast<const std::uint8_t*>(legacy) + 0x161, 1)) {
+    if (!safeCopy(&kind, static_cast<const std::uint8_t*>(legacy) + 0x171, 1)) {
         return false;
     }
     return kind != 0;
 }
 
 namespace {
-constexpr std::ptrdiff_t kLegacyIdGuess = 0x17e;
-constexpr std::size_t kLegacyImageBytes = 0x300;
-constexpr std::size_t kLegacySearchFrom = 0x100;
-constexpr std::size_t kLegacySearchTo = 0x300;
-
 std::atomic<std::ptrdiff_t> g_legacyIdOffset{-1};
 std::atomic<int> g_itemIdState{0};
 
@@ -848,6 +885,14 @@ bool calibrateItemIds()
     if (state != 0) {
         return state == 1;
     }
+    const auto* const site = Scanner::instance().address(Target::BlockLegacyItemIdSite);
+    std::int32_t offset = 0;
+    if (site == nullptr || !memory::isReadable(site + 3, sizeof(offset))
+        || !safeCopy(&offset, site + 3, sizeof(offset)) || offset <= 0) {
+        g_itemIdState.store(2, std::memory_order_release);
+        notice::failOnce("BlockRegistry.iconField", L"BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.", "BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.");
+        return false;
+    }
     std::vector<std::string> names;
     for (const KnownLegacyId& one : kKnownLegacyIds) {
         names.emplace_back(one.name);
@@ -856,63 +901,17 @@ bool calibrateItemIds()
     if (!resolve(names, table)) {
         return false;
     }
-    std::vector<std::vector<std::uint8_t>> images;
-    std::vector<std::uint16_t> want;
-    std::size_t large = 0;
     for (const KnownLegacyId& one : kKnownLegacyIds) {
         const auto found = table.find(one.name);
-        if (found == table.end()) {
-            continue;
+        const auto* legacy = found == table.end() ? nullptr
+            : static_cast<const std::byte*>(readPointer(found->second, 0x68));
+        std::uint16_t id = 0;
+        if (legacy == nullptr || !memory::isReadable(legacy + offset, sizeof(id))
+            || !safeCopy(&id, legacy + offset, sizeof(id)) || id != one.id) {
+            g_itemIdState.store(2, std::memory_order_release);
+            notice::failOnce("BlockRegistry.iconSamples", L"BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.", "BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.");
+            return false;
         }
-        const void* const legacy = readPointer(found->second, 0x68);
-        if (legacy == nullptr) {
-            continue;
-        }
-        std::vector<std::uint8_t> image(kLegacyImageBytes);
-        if (!safeCopy(image.data(), legacy, image.size())) {
-            continue;
-        }
-        images.push_back(std::move(image));
-        want.push_back(one.id);
-        if (one.id > 255) {
-            ++large;
-        }
-    }
-    if (images.size() < 3 || large == 0) {
-        g_itemIdState.store(2, std::memory_order_release);
-        {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("BlockRegistry.iconSamples", L"BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.", "BlockRegistry: material icons are unavailable because the icon ID could not be calibrated.");
-            }
-        }
-        return false;
-    }
-    std::vector<const std::uint8_t*> pointers;
-    for (const auto& image : images) {
-        pointers.push_back(image.data());
-    }
-    bool guessOk = true;
-    constexpr auto kGuessAt = static_cast<std::size_t>(kLegacyIdGuess);
-    for (std::size_t i = 0; i < images.size() && guessOk; ++i) {
-        const std::uint16_t got = static_cast<std::uint16_t>(
-            images[i][kGuessAt] | (images[i][kGuessAt + 1] << 8));
-        guessOk = (got == want[i]);
-    }
-    const std::ptrdiff_t offset =
-        guessOk ? kLegacyIdGuess
-                : itemicon::findUniqueU16Offset(pointers.data(), want.data(), pointers.size(),
-                                                kLegacyImageBytes, kLegacySearchFrom,
-                                                kLegacySearchTo, 2);
-    if (offset < 0) {
-        g_itemIdState.store(2, std::memory_order_release);
-        {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("BlockRegistry.iconField", L"BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.", "BlockRegistry: material icons are unavailable because the icon ID field is missing or ambiguous.");
-            }
-        }
-        return false;
     }
     g_legacyIdOffset.store(offset, std::memory_order_relaxed);
     g_itemIdState.store(1, std::memory_order_release);
@@ -924,7 +923,7 @@ namespace {
 std::atomic<std::ptrdiff_t> g_registryTlsAt{-1};
 
 constexpr std::ptrdiff_t kItemMaxStackAt = 0xa8;
-constexpr std::ptrdiff_t kItemNameAt = 0x128;
+constexpr std::ptrdiff_t kItemNameAt = 0x130;
 constexpr std::ptrdiff_t kCounterObject = 0x00;
 constexpr std::ptrdiff_t kCounterWeak = 0x0c;
 

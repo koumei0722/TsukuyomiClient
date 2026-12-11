@@ -624,16 +624,12 @@ private:
     void refreshAvailableCounts();
     void resolveMaterialItems();
 
-public:
-private:
-
     static constexpr int kMinAlpha = 10;
     static constexpr int kMaxAlpha = 100;
 
     void resolvePalette(const std::vector<schematic::Placement>& live);
 
     std::atomic<bool> m_reloadPending{false};
-    std::atomic<bool> m_redrawPending{false};
 
     std::uint64_t m_regionGeneration = 0;
 
@@ -655,7 +651,6 @@ private:
     std::atomic<bool> m_enabledAtShutdown{false};
 
     std::vector<std::wstring> m_fileStems;
-    std::vector<std::wstring> m_fileNames;
 
     mutable std::mutex m_mutex;
 

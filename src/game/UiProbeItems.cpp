@@ -1,4 +1,5 @@
 #include "game/UiProbeInternal.h"
+#include "game/OreUiScript.h"
 
 #include "core/Strings.h"
 #include "core/TextKey.h"
@@ -508,7 +509,7 @@ int g_keyRowCount = 0;
 
 bool useOwnKeyGroups()
 {
-    return oreui::patchReady() && oreui::ownGroupIdCount() > 0;
+    return oreuiscript::keyGroupsReady() && oreui::ownGroupIdCount() > 0;
 }
 
 int ownKeyGroupIndex(const char* id)
@@ -564,8 +565,10 @@ void buildOwnItems()
                 skipKeyRowNumber(child);
                 continue;
             }
-            if (child.kind == MenuItemKind::Keybind
-                && !useOwnKeyGroups()) {
+            if (child.kind == MenuItemKind::Keybind && !useOwnKeyGroups()) {
+                notice::failOnce("UiProbe.keyGroupsUnavailable",
+                                 L"UiProbe: the settings key rows require the Ore UI script hook and key group IDs.",
+                                 "Key rows are unavailable in the Tsukuyomi settings (use /tk set to change keys).");
                 skipKeyRowNumber(child);
                 continue;
             }

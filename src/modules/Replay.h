@@ -11,6 +11,7 @@ public:
     bool writeBlocked() const override;
     void onPlayerViewUpdate();
     bool wantsBlockWriteHook() const { return enabled(); }
+    void setEnabled(bool value) override;
     void shutdown() override;
 protected:
     bool persistEnabled() const override { return false; }
@@ -19,6 +20,7 @@ protected:
 private:
     Replay() = default;
     std::mutex mutex_;
+    bool stopping_ = false;
     replay::ReplayCapture capture_;
 };
 }

@@ -14,9 +14,9 @@ inline constexpr std::uint32_t kSprint = 1u << 8;
 
 class ToggleInput {
 public:
-    std::uint32_t apply(std::uint32_t raw, bool sneakOn, bool sprintOn, bool forceSneak = false)
+    std::uint32_t apply(std::uint32_t raw, bool sneakOn, bool sprintOn, bool forceSneak = false, bool alwaysSprint = false)
     {
-        return applySprint(applySneak(raw, sneakOn, forceSneak), raw, sprintOn);
+        return applySprint(applySneak(raw, sneakOn, forceSneak), raw, sprintOn, alwaysSprint);
     }
 
     void passThrough(std::uint32_t raw)
@@ -59,11 +59,16 @@ private:
         return out;
     }
 
-    std::uint32_t applySprint(std::uint32_t out, std::uint32_t raw, bool on)
+    std::uint32_t applySprint(std::uint32_t out, std::uint32_t raw, bool on, bool always)
     {
         const bool held = (raw & kSprint) != 0;
         const bool rose = held && !m_sprintRawPrev;
         m_sprintRawPrev = held;
+        if (always) {
+            m_sprintLatched = false;
+            m_sprintSwallow = false;
+            return out | kSprint;
+        }
         if (m_sprintSwallow && !held) {
             m_sprintSwallow = false;
         }

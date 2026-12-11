@@ -51,6 +51,5 @@ struct MovePlayer { std::uint64_t runtimeId; Vec3 position; float pitch, yaw; st
 struct Correction { std::uint8_t type; Vec3 position, delta; bool onGround; std::uint64_t tick; };
 struct Respawn { Vec3 position; std::uint8_t state; std::uint64_t runtimeId; };
 struct ChangeDimension { std::int32_t dimension; Vec3 position; bool respawn; std::optional<std::uint32_t> screenId; };
-struct Latency { std::int64_t timestamp; bool needsResponse; };
 struct Disconnect { std::int32_t reason; bool skipMessage; std::string message; };
 }

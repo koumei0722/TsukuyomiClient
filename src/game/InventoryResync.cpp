@@ -16,23 +16,6 @@
 
 namespace tsukuyomi {
 
-namespace {
-
-bool readArrived(const std::byte* entry, std::ptrdiff_t itemAt, std::ptrdiff_t countAt, std::ptrdiff_t netAt,
-                 bool& present, std::uint16_t& count, std::int32_t& net)
-{
-    const void* item = nullptr;
-    if (!memory::copyGuarded(entry + itemAt, &item, sizeof(item))
-        || !memory::copyGuarded(entry + countAt, &count, sizeof(count))
-        || !memory::copyGuarded(entry + netAt, &net, sizeof(net))) {
-        return false;
-    }
-    present = item != nullptr && count > 0;
-    return true;
-}
-
-}
-
 InventoryResync& InventoryResync::instance()
 {
     static InventoryResync object;
@@ -88,10 +71,18 @@ void InventoryResync::onInventoryContent(int containerId, const void* packet)
     for (int slot = 0; slot < wanted; ++slot) {
         const auto* const entry = reinterpret_cast<const std::byte*>(range[0]) + kEntrySize * slot;
         Entry& one = slots[slot];
-        if (!readArrived(entry, kEntryItemOffset, kEntryCountOffset, kEntryNetIdOffset, one.present, one.count, one.net)) {
-            return;
+        const void* item = nullptr;
+        std::uint8_t hasId = 0, kind = 0;
+        if (!memory::copyGuarded(entry + kEntryItemOffset, &item, sizeof(item))
+            || !memory::copyGuarded(entry + kEntryCountOffset, &one.count, sizeof(one.count))) return;
+        one.present = item != nullptr && one.count > 0;
+        if (one.present) {
+            if (!memory::copyGuarded(entry + kEntryHasNetIdOffset, &hasId, sizeof(hasId))
+                || !memory::copyGuarded(entry + kEntryNetIdKindOffset, &kind, sizeof(kind))) return;
+            one.integerNet = hasId == 1 && kind == 0;
+            if (one.integerNet
+                && !memory::copyGuarded(entry + kEntryNetIdOffset, &one.net, sizeof(one.net))) return;
         }
-        if (!one.present) one = Entry{};
     }
     const std::lock_guard<std::mutex> lock(m_arrivedLock);
     if (m_sentAtMs.load(std::memory_order_acquire)!=sentAt) return;
@@ -206,7 +197,7 @@ bool InventoryResync::lineUp(std::byte* stack, const Entry& arrived, const inven
                              std::int32_t& before)
 {
     Entry now;
-    if (!readClient(stack, now) || !now.present || !arrived.present) return false;
+    if (!arrived.present || !arrived.integerNet || !readClient(stack, now) || !now.present) return false;
     before = now.net;
     if (!inventoryresync::sameItem(now.identity, sent)
         || now.count != arrived.count || now.net == arrived.net || now.net < 0) return false;
@@ -258,6 +249,7 @@ void InventoryResync::checkArrived()
             if (!readClient(inventory.slots+kStackSize*slot,now) || now.present) ++differed;
             continue;
         }
+        if (!slots[slot].integerNet) { ++differed; continue; }
         std::byte* const stack = inventory.slots + kStackSize * slot;
         Entry now;
         if (!readClient(stack, now)) { ++differed; continue; }
@@ -296,7 +288,8 @@ void InventoryResync::checkArrived()
             offhandDone = readClient(inventory.offhand,now) && !now.present;
             offhandResult = offhandDone ? L"empty" : L"differs";
         }
-        else if (readClient(inventory.offhand, now) && now.present && now.net == offhand.net && now.count == offhand.count) { offhandResult = L"matched";offhandDone=true; }
+        else if (offhand.integerNet && readClient(inventory.offhand, now) && now.present
+                 && now.net == offhand.net && now.count == offhand.count) { offhandResult = L"matched";offhandDone=true; }
         else if (lineUp(inventory.offhand, offhand, m_beforeOffhand, before)) { offhandResult = L"lined up";offhandDone=true; }
         else offhandResult = L"differs";
     }

@@ -37,7 +37,7 @@ using SizeFn = int(__fastcall*)(void* container);
 using DeleteFn = void*(__fastcall*)(void* self, std::uint32_t flags);
 using DispatchFn = void(__fastcall*)(void* dispatcher, void* networkId, void* callback, void* shared);
 
-constexpr std::size_t kSubClientBoxes = 0x1e0, kPlayerConnection = 0x810, kConnectionNetworkId = 0x18;
+constexpr std::size_t kSubClientBoxes = 0x1e0, kPlayerConnection = 0x828, kConnectionNetworkId = 0x18;
 constexpr std::size_t kPacketDispatcher = 0x20, kDispatchSlot = 1;
 constexpr std::size_t kEntityContext = 0x08;
 constexpr std::size_t kDeleteSlot = 8;
@@ -65,9 +65,9 @@ std::atomic<bool> g_ready{false};
 bool g_tried = false;
 
 void** g_patchedSlot = nullptr;
-GetLocalPlayerFn g_getLocalPlayer = nullptr;
+std::atomic<GetLocalPlayerFn> g_getLocalPlayer{nullptr};
 thread_local void* t_override = nullptr;
-void* __fastcall detourGetLocalPlayer(void* client) { return t_override ? t_override : g_getLocalPlayer(client); }
+void* __fastcall detourGetLocalPlayer(void* client) { return t_override ? t_override : g_getLocalPlayer.load(std::memory_order_acquire)(client); }
 bool callGetLocalPlayer(GetLocalPlayerFn fn, void* client, void*& out)
 {
     __try {
@@ -105,11 +105,16 @@ std::byte* functionStart(std::byte* site)
     const auto* entry = site ? RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(site), &imageBase, nullptr) : nullptr;
     return entry ? reinterpret_cast<std::byte*>(imageBase + entry->BeginAddress) : nullptr;
 }
-std::byte* findIn(std::byte* begin, std::size_t size, const std::uint8_t* pattern, std::size_t n)
+constexpr std::uint16_t W = 0x100;
+std::byte* findIn(std::byte* begin, std::size_t size, const std::uint16_t* pattern, std::size_t n)
 {
     if (!begin || size < n) return nullptr;
-    for (std::size_t i = 0; i + n <= size; ++i)
-        if (std::memcmp(begin + i, pattern, n) == 0) return begin + i;
+    for (std::size_t i = 0; i + n <= size; ++i) {
+        std::size_t k = 0;
+        for (; k < n; ++k)
+            if (pattern[k] != W && static_cast<std::uint8_t>(begin[i + k]) != pattern[k]) break;
+        if (k == n) return begin + i;
+    }
     return nullptr;
 }
 std::uint32_t strideFromMagic(std::uint32_t magic)
@@ -165,14 +170,12 @@ bool stacksGuarded(std::byte* player, Stacks* out)
         for (int i = 0; i < 36; ++i) if (!out->slots[i]) return false;
         void* const armor = g_l.armorContainer(player + g_l.handEntity);
         if (!armor) return false;
-        if (armor) {
-            const auto armorItem = *reinterpret_cast<const GetItemFn*>(*static_cast<std::byte**>(armor) + g_l.getItemSlot);
-            for (int i = 0; i < 4; ++i) out->armor[i] = armorItem(armor, i);
-        }
+        const auto armorItem = *reinterpret_cast<const GetItemFn*>(*static_cast<std::byte**>(armor) + g_l.getItemSlot);
+        for (int i = 0; i < 4; ++i) out->armor[i] = armorItem(armor, i);
         for (int i = 0; i < 4; ++i) if (!out->armor[i]) return false;
         void* const hand = g_l.handContainer(player + g_l.handEntity);
         if (!hand) return false;
-        if (hand) out->offhand = (*reinterpret_cast<const GetItemFn*>(*static_cast<std::byte**>(hand) + g_l.getItemSlot))(hand, static_cast<int>(g_l.offhandSlot));
+        out->offhand = (*reinterpret_cast<const GetItemFn*>(*static_cast<std::byte**>(hand) + g_l.getItemSlot))(hand, static_cast<int>(g_l.offhandSlot));
         if (!out->offhand) return false;
         auto* const begin = *reinterpret_cast<std::byte**>(player + g_l.cursorItems);
         auto* const end = *reinterpret_cast<std::byte**>(player + g_l.cursorItems + 8);
@@ -226,55 +229,91 @@ void* realPlayer()
     return player;
 }
 
+template<class Fn>
+bool patchSlot(void** slot, void* detour, std::atomic<Fn>& original, void* expected = nullptr)
+{
+    void* current = nullptr;
+    if (!memory::copyGuarded(slot, &current, 8) || !memory::inGameModule(current) || (expected && current != expected)) return false;
+    DWORD protect = 0;
+    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protect)) return false;
+    original.store(reinterpret_cast<Fn>(current), std::memory_order_release);
+    const bool installed = InterlockedCompareExchangePointer(slot, detour, current) == current;
+    VirtualProtect(slot, 8, protect, &protect);
+    return installed;
+}
+bool unpatchSlot(void** slot, void* original, void* detour)
+{
+    DWORD protect = 0;
+    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protect)) {
+        void* current = nullptr;
+        if (!memory::copyGuarded(slot, &current, sizeof(current)) || current == detour) {
+            notice::failOnce("GamePlayer.unpatch", L"Bot: a patched vtable slot could not be restored; the DLL stays loaded",
+                             "Bot: a patched vtable slot could not be restored; the DLL stays loaded");
+            Client::instance().markUnsafeToUnload();
+            return false;
+        }
+        return true;
+    }
+    InterlockedCompareExchangePointer(slot, original, detour);
+    VirtualProtect(slot, 8, protect, &protect);
+    return true;
+}
 bool patchGetLocalPlayer(void* client)
 {
     if (g_patchedSlot) return true;
     void** vtable = nullptr;
     if (!memory::copyGuarded(client, &vtable, 8) || !vtable) return false;
     void** const slot = vtable + g_l.getLocalPlayerSlot / 8;
-    void* original = nullptr;
-    if (!memory::copyGuarded(slot, &original, 8) || !memory::inGameModule(original)) return false;
-    DWORD protect = 0;
-    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protect)) return false;
-    g_getLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(original);
-    InterlockedExchangePointer(slot, reinterpret_cast<void*>(&detourGetLocalPlayer));
-    VirtualProtect(slot, 8, protect, &protect);
+    if (!patchSlot(slot, reinterpret_cast<void*>(&detourGetLocalPlayer), g_getLocalPlayer)) return false;
     g_patchedSlot = slot;
     return true;
 }
 
+bool readHandlerHead(const std::byte* head, std::uint8_t& client, std::uint32_t& slot, std::uint32_t* level)
+{
+    std::uint8_t modrm = 0;
+    std::uint8_t narrow = 0;
+    if (!head || !readAt(head + 9, client) || !readAt(head + 15, modrm) || modrm != 0x40
+        || !readAt(head + 16, narrow)) return false;
+    slot = narrow;
+    return !level || readAt(head + 0x37, *level);
+}
+
+const char* g_layoutFailure = nullptr;
+bool fail(const char* step) { g_layoutFailure = step; return false; }
+
 bool readLayout()
 {
     auto* const ctorSite = net::site(Site::GamePlayerCtorSite);
-    if (!ctorSite || !readAt(ctorSite + 1, g_l.playerSize)) return false;
+    if (!ctorSite || !readAt(ctorSite + 1, g_l.playerSize)) return fail("ctor");
     g_l.ctor = reinterpret_cast<CtorFn>(rel32(ctorSite + 0x9b));
-    static const std::uint8_t kEntity[] = {0x48, 0x3D, 0xFF, 0xFF, 0x03, 0x00, 0x0F, 0x92, 0xC0, 0x08, 0xC8, 0x75, 0x0B, 0xC7, 0x04, 0x25,
-                                           0x00, 0x00, 0x00, 0x00, 0xDE, 0xC0, 0xAD, 0xDE, 0x48, 0x8D, 0x8F};
+    static const std::uint16_t kEntity[] = {0x48, 0x3D, 0xFF, 0xFF, 0x03, 0x00, 0x0F, 0x92, 0xC0, 0x08, 0xC8, 0x75, W, 0x48, 0x8B, 0x05, W, W, W, W,
+                                            0xC7, 0x00, 0xDE, 0xC0, 0xAD, 0xDE, 0x48, 0x8D, 0x8F};
     auto* const startGame = functionStart(ctorSite);
     const std::size_t startGameSize = startGame ? memory::functionSize(startGame) : 0;
-    auto* const entity = findIn(startGame, startGameSize, kEntity, sizeof(kEntity));
+    auto* const entity = findIn(startGame, startGameSize, kEntity, std::size(kEntity));
     std::uint8_t call = 0;
-    if (!entity || !readAt(entity + sizeof(kEntity), g_l.entityStorage) || !readAt(entity + sizeof(kEntity) + 11, call) || call != 0xE8) return false;
-    g_l.createEntity = reinterpret_cast<CreateEntityFn>(rel32(entity + sizeof(kEntity) + 12));
+    if (!entity || !readAt(entity + std::size(kEntity), g_l.entityStorage) || !readAt(entity + std::size(kEntity) + 11, call) || call != 0xE8) return fail("entity");
+    g_l.createEntity = reinterpret_cast<CreateEntityFn>(rel32(entity + std::size(kEntity) + 12));
     auto* const handlerCtor = net::site(Site::TerrainHandlerCtor);
-    g_l.handlerVtable = handlerCtor ? rel32(handlerCtor + 0xa7c) : nullptr;
+    g_l.handlerVtable = handlerCtor ? rel32(handlerCtor + 0x31) : nullptr;
     auto* const head = net::site(Site::GamePlayerHandlerHead);
-    if (!head || !readAt(head + 9, g_l.handlerClient) || !readAt(head + 16, g_l.getLocalPlayerSlot) || !readAt(head + 0x3d, g_l.playerLevel))
-        return false;
+    if (!readHandlerHead(head, g_l.handlerClient, g_l.getLocalPlayerSlot, &g_l.playerLevel)) return fail("handler head");
     auto* const supplies = net::site(Site::GamePlayerSupplies);
     if (!supplies || !readAt(supplies + 3, g_l.supplies) || !readAt(supplies + 10, g_l.suppliesContainer) || !readAt(supplies + 20, g_l.containerSize)
-        || !readAt(supplies + 0x37, g_l.getItemSlot)) return false;
+        || !readAt(supplies + 0x37, g_l.getItemSlot)) return fail("supplies");
     auto* const hand = net::site(Site::GamePlayerOffhand);
     auto* const armor = net::site(Site::GamePlayerArmor);
     auto* const cursor = net::site(Site::GamePlayerCursor);
     std::uint8_t armorGetItem = 0, handGetItem = 0;
     std::uint32_t magic = 0;
     if (!hand || !armor || !cursor || !readAt(hand + 10, g_l.handEntity) || !readAt(hand + 0x1c, g_l.offhandSlot) || !readAt(hand + 0x17, handGetItem)
-        || !readAt(armor + 0x1a, armorGetItem) || !readAt(cursor + 3, g_l.cursorItems) || !readAt(cursor + 0x17, magic)) return false;
+        || !readAt(armor + 0x1a, armorGetItem) || !readAt(cursor + 3, g_l.cursorItems) || !readAt(cursor + 0x17, magic)) return fail("hand/armor/cursor");
     g_l.handContainer = reinterpret_cast<ContainerFn>(rel32(hand + 12));
     g_l.armorContainer = reinterpret_cast<ContainerFn>(rel32(armor + 15));
     g_l.stackStride = strideFromMagic(magic);
-    if (armorGetItem != g_l.getItemSlot || handGetItem != g_l.getItemSlot) return false;
+    if (armorGetItem != g_l.getItemSlot || handGetItem != g_l.getItemSlot) return fail("getItem slot");
+    g_layoutFailure = "sizes";
     return g_l.ctor && g_l.createEntity && g_l.handlerVtable && g_l.playerSize >= 0x1000 && g_l.playerSize < 0x4000 && g_l.stackStride >= 0x60
         && g_l.stackStride < 0x200 && g_l.getLocalPlayerSlot % 8 == 0 && g_l.getItemSlot % 8 == 0 && g_l.containerSize % 8 == 0;
 }
@@ -301,7 +340,9 @@ void Handle::reset()
 bool initialize()
 {
     if (std::exchange(g_tried, true)) return g_ready.load(std::memory_order_acquire);
-    if (!gamepacket::available() || !readLayout()) {
+    const bool packets = gamepacket::available();
+    if (!packets || !readLayout()) {
+        log().warn(L"Bot: the game's player for bots failed at {}", packets ? (g_layoutFailure ? std::wstring(g_layoutFailure, g_layoutFailure + std::strlen(g_layoutFailure)) : std::wstring(L"?")) : std::wstring(L"packets"));
         notice::failOnce("BotGamePlayer", L"Bot: the game's player for bots is unavailable - bots' inventories are not updated",
             "Bot: the game's player for bots is unavailable");
         return false;
@@ -311,6 +352,38 @@ bool initialize()
 }
 bool available() { return g_ready.load(std::memory_order_acquire); }
 
+bool handlerClientLayout(std::size_t& clientOffset, std::size_t& localPlayerSlot)
+{
+    std::uint8_t clientField = 0;
+    std::uint32_t slot = 0;
+    if (!readHandlerHead(net::site(Site::GamePlayerHandlerHead), clientField, slot, nullptr) || clientField == 0 || clientField % 8 != 0
+        || slot == 0 || slot % 8 != 0 || slot >= 0x1000) return false;
+    clientOffset = clientField;
+    localPlayerSlot = slot / 8;
+    return true;
+}
+
+std::size_t handlerSize()
+{
+    static std::atomic<std::uint32_t> cached{0};
+    if (const std::uint32_t known = cached.load(std::memory_order_relaxed)) return known;
+    void* const handler = realHandler();
+    void** vtable = nullptr;
+    void* dtor = nullptr;
+    if (!handler || !memory::copyGuarded(handler, &vtable, 8) || !vtable || !memory::copyGuarded(vtable, &dtor, 8) || !memory::inGameModule(dtor)) return 0;
+    DWORD64 imageBase = 0;
+    const auto* const entry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(dtor), &imageBase, nullptr);
+    if (!entry || reinterpret_cast<void*>(imageBase + entry->BeginAddress) != dtor) return 0;
+    const std::size_t length = entry->EndAddress - entry->BeginAddress;
+    if (length == 0 || length > 0x4000) return 0;
+    std::vector<std::byte> code(length);
+    if (!memory::copyGuarded(dtor, code.data(), length)) return 0;
+    const auto size = networklayout::readSizedDelete(code);
+    if (!size || *size < 0x100) return 0;
+    cached.store(*size, std::memory_order_relaxed);
+    return *size;
+}
+
 void* clientLocalPlayer(void* client)
 {
     if (!memory::plausiblePointer(client)) return nullptr;
@@ -318,10 +391,11 @@ void* clientLocalPlayer(void* client)
     std::uint32_t slot = slotBytes.load(std::memory_order_relaxed);
     if (slot == 0) {
         auto* const head = net::site(Site::GamePlayerHandlerHead);
-        if (!head || !readAt(head + 16, slot) || slot == 0 || slot % 8 != 0 || slot >= 0x1000) return nullptr;
+        std::uint8_t clientField = 0;
+        if (!readHandlerHead(head, clientField, slot, nullptr) || slot == 0 || slot % 8 != 0 || slot >= 0x1000) return nullptr;
         slotBytes.store(slot, std::memory_order_relaxed);
     }
-    GetLocalPlayerFn fn = g_patchedSlot ? g_getLocalPlayer : nullptr;
+    GetLocalPlayerFn fn = g_patchedSlot ? g_getLocalPlayer.load(std::memory_order_acquire) : nullptr;
     if (!fn) {
         void** vtable = nullptr;
         void* original = nullptr;
@@ -337,13 +411,8 @@ void shutdownActions();
 void shutdown()
 {
     shutdownActions();
-    if (!g_patchedSlot) return;
-    DWORD protect = 0;
-    if (VirtualProtect(g_patchedSlot, 8, PAGE_READWRITE, &protect)) {
-        InterlockedCompareExchangePointer(g_patchedSlot, reinterpret_cast<void*>(g_getLocalPlayer), reinterpret_cast<void*>(&detourGetLocalPlayer));
-        VirtualProtect(g_patchedSlot, 8, protect, &protect);
-        g_patchedSlot = nullptr;
-    }
+    if (g_patchedSlot && unpatchSlot(g_patchedSlot, reinterpret_cast<void*>(g_getLocalPlayer.load(std::memory_order_acquire)),
+                                      reinterpret_cast<void*>(&detourGetLocalPlayer))) g_patchedSlot = nullptr;
     std::lock_guard lock(g_mutex);
     g_released.clear();
 }
@@ -543,6 +612,8 @@ std::vector<void*> g_prepared;
 std::mutex g_idsMutex;
 std::vector<std::pair<void*, std::uint64_t>> g_idsSet;
 }
+namespace { void clearPlayerActions(void* player); }
+
 void tick()
 {
     std::vector<std::pair<void*, unsigned long long>> released;
@@ -560,6 +631,7 @@ void tick()
         { std::lock_guard lock(g_mutex); std::erase(g_bots, player); }
         { std::lock_guard lock(g_preparedMutex); std::erase(g_prepared, player); }
         { std::lock_guard lock(g_idsMutex); std::erase_if(g_idsSet, [&](const auto& entry) { return entry.first == player; }); }
+        clearPlayerActions(player);
         --g_live;
         if (!inWorld || madeIn != world) { ++g_leaked; continue; }
         if (deleteGuarded(player)) ++g_destroyed;
@@ -633,7 +705,6 @@ bool containsImmediate(const std::byte* begin, std::size_t size, std::uint32_t v
         if (std::memcmp(code + i, &value, 4) == 0) return true;
     return false;
 }
-constexpr std::uint16_t W = 0x100;
 std::byte* findWild(std::byte* begin, std::size_t size, const std::uint16_t* pattern, std::size_t n)
 {
     if (!begin || size < n) return nullptr;
@@ -1009,7 +1080,7 @@ bool setIds(const Handle& handle, std::uint64_t runtimeId, std::int64_t uniqueId
 
 namespace {
 using BuildFn = bool(__fastcall*)(void* gameMode, const std::int32_t* pos, std::uint8_t face, std::uint8_t extra, bool simTick);
-using UseFn = int(__fastcall*)(void* gameMode, void* stack, int trigger);
+using UseFn = void*(__fastcall*)(void* gameMode, void* result, void* stack, int trigger);
 using ReleaseFn = void(__fastcall*)(void* gameMode);
 using SelectFn = void(__fastcall*)(void* inventory, int slot, std::uint8_t container);
 using ManagerCtorFn = void*(__fastcall*)(void* self, void* player, std::uint8_t clientSide, std::uint8_t flag);
@@ -1080,41 +1151,17 @@ bool g_actionsTried = false;
 constexpr std::uint32_t kNoHit = 3;
 alignas(16) std::byte g_noHit[0x100]{};
 thread_local bool t_noHit = false;
-HitFn g_hit = nullptr, g_liquidHit = nullptr;
+std::atomic<HitFn> g_hit{nullptr};
+std::atomic<HitFn> g_liquidHit{nullptr};
 void** g_hitVtable = nullptr;
-void* __fastcall detourHit(void* level) { return t_noHit ? static_cast<void*>(g_noHit) : g_hit(level); }
-void* __fastcall detourLiquidHit(void* level) { return t_noHit ? static_cast<void*>(g_noHit) : g_liquidHit(level); }
+void* __fastcall detourHit(void* level) { return t_noHit ? static_cast<void*>(g_noHit) : g_hit.load(std::memory_order_acquire)(level); }
+void* __fastcall detourLiquidHit(void* level) { return t_noHit ? static_cast<void*>(g_noHit) : g_liquidHit.load(std::memory_order_acquire)(level); }
 struct NoHitScope {
     bool previous;
     NoHitScope() : previous(t_noHit) { t_noHit = true; }
     ~NoHitScope() { t_noHit = previous; }
 };
 
-bool patchSlot(void** slot, void* detour, void** original)
-{
-    void* current = nullptr;
-    if (!memory::copyGuarded(slot, &current, 8) || !memory::inGameModule(current)) return false;
-    DWORD protect = 0;
-    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protect)) return false;
-    *original = current;
-    InterlockedExchangePointer(slot, detour);
-    VirtualProtect(slot, 8, protect, &protect);
-    return true;
-}
-void unpatchSlot(void** slot, void* original, void* detour)
-{
-    DWORD protect = 0;
-    if (!VirtualProtect(slot, 8, PAGE_READWRITE, &protect)) {
-        void* current = nullptr;
-        if (!memory::copyGuarded(slot, &current, sizeof(current)) || current == detour) {
-            log().warn(L"Bot: a patched vtable slot could not be restored; the DLL stays loaded");
-            Client::instance().markUnsafeToUnload();
-        }
-        return;
-    }
-    InterlockedCompareExchangePointer(slot, original, detour);
-    VirtualProtect(slot, 8, protect, &protect);
-}
 bool patchHitResult()
 {
     if (g_hitVtable) return true;
@@ -1122,15 +1169,11 @@ bool patchHitResult()
     void* level = nullptr;
     void** vtable = nullptr;
     if (!real || !memory::copyGuarded(real + g_l.playerLevel, &level, 8) || !level || !memory::copyGuarded(level, &vtable, 8) || !vtable) return false;
-    void* hit = nullptr;
-    void* liquid = nullptr;
-    if (!patchSlot(vtable + g_x.hitSlot / 8, reinterpret_cast<void*>(&detourHit), &hit)) return false;
-    if (!patchSlot(vtable + g_x.liquidSlot / 8, reinterpret_cast<void*>(&detourLiquidHit), &liquid)) {
-        unpatchSlot(vtable + g_x.hitSlot / 8, hit, reinterpret_cast<void*>(&detourHit));
+    if (!patchSlot(vtable + g_x.hitSlot / 8, reinterpret_cast<void*>(&detourHit), g_hit)) return false;
+    if (!patchSlot(vtable + g_x.liquidSlot / 8, reinterpret_cast<void*>(&detourLiquidHit), g_liquidHit)) {
+        unpatchSlot(vtable + g_x.hitSlot / 8, reinterpret_cast<void*>(g_hit.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourHit));
         return false;
     }
-    g_hit = reinterpret_cast<HitFn>(hit);
-    g_liquidHit = reinterpret_cast<HitFn>(liquid);
     g_hitVtable = vtable;
     return true;
 }
@@ -1164,7 +1207,7 @@ bool readActionLayout(const char*& why)
     if (!loadingSystem || !loadingGuard || !readAt(loadingSystem + 1, g_x.loadingSystemSize) || g_x.loadingSystemSize < 0x40 || g_x.loadingSystemSize > 0x400) {
         why = "the loading screen system"; return false;
     }
-    g_x.loadingSystemVtable = rel32(loadingSystem + 0x39);
+    g_x.loadingSystemVtable = rel32(loadingSystem + 0x3c);
     g_x.loadingEndGuard = reinterpret_cast<GuardDtorFn>(loadingGuard);
     if (!memory::inGameModule(g_x.loadingSystemVtable)) { why = "the loading screen system"; return false; }
     if (!readAt(dimRequest + 0x11, g_x.dimensionRequestSlot) || !readAt(dimDone + 0x13, g_x.transferField) || !readAt(dimDone + 0x1a, g_x.dimensionDoneSlot)
@@ -1175,7 +1218,7 @@ bool readActionLayout(const char*& why)
         static const std::uint16_t kPending[] = {0x48, 0x8B, 0x0F, 0x48, 0x89, 0xDA, 0x49, 0x89, 0xF0, 0xE8, W, W, W, W, 0x89, 0xC5};
         static const std::uint16_t kRegistered[] = {0x48, 0x8B, 0x0F, 0x48, 0x89, 0xDA, 0x49, 0x89, 0xF0, 0x49, 0x89, 0xF9, 0xE8};
         static const std::uint16_t kAdd[] = {0x48, 0x8B, 0x0F, 0x48, 0x8D, 0x54, 0x24, W, 0x49, 0x89, 0xF0, 0x49, 0x89, 0xF9, 0xE8};
-        static const std::uint16_t kRemove[] = {0x48, 0x8B, 0x30, 0x48, 0x89, 0x38, 0x48, 0x85, 0xF6, 0x74, W, 0x48, 0x8B, 0x0E, 0x48, 0x89, 0xF2, 0xE8};
+        static const std::uint16_t kRemove[] = {0x48, 0x8B, W, 0x48, 0x89, W, 0x48, 0x85, W, 0x74, W, 0x48, 0x8B, W, 0x48, 0x89, W, 0xE8};
         const std::size_t askSize = memory::functionSize(ask);
         auto* const pendingAt = findWild(ask, askSize, kPending, std::size(kPending));
         auto* const registeredAt = findWild(ask, askSize, kRegistered, std::size(kRegistered));
@@ -1202,7 +1245,7 @@ bool readActionLayout(const char*& why)
     g_x.select = reinterpret_cast<SelectFn>(scanner.address(Target::SetSelectedSlot));
     g_x.release = reinterpret_cast<ReleaseFn>(release);
     g_x.chunkRadius = reinterpret_cast<ChunkRadiusFn>(rel32(radius + 0x36));
-    if (!readAt(spawnSite + 0x23, g_x.playerReadySlot) || !readAt(spawnSite + 0x54, g_x.localSpawnedSlot) || !readAt(respawnHandler + 0x62, g_x.screenEventSlot)
+    if (!readAt(spawnSite + 0x20, g_x.playerReadySlot) || !readAt(spawnSite + 0x4e, g_x.localSpawnedSlot) || !readAt(respawnHandler + 0x5f, g_x.screenEventSlot)
         || g_x.playerReadySlot % 8 || g_x.localSpawnedSlot % 8 || g_x.screenEventSlot % 8 || g_x.playerReadySlot >= 0x2000
         || g_x.localSpawnedSlot >= 0x2000 || g_x.screenEventSlot >= 0x2000) { why = "the spawn handlers"; return false; }
     {
@@ -1219,7 +1262,7 @@ bool readActionLayout(const char*& why)
     {
         g_x.openInventory = reinterpret_cast<OpenInventoryFn>(open);
         const std::size_t size = memory::functionSize(open);
-        static const std::uint16_t kGetTime[] = {0x48, 0x8B, 0x06, 0x48, 0x8B, 0x80, W, W, W, W, 0x48, 0x8D, 0x55, W, 0x48, 0x89, 0xF1, 0xFF, 0x15};
+        static const std::uint16_t kGetTime[] = {0x48, 0x8B, 0x06, 0x48, 0x8B, 0x80, W, W, W, W, 0x48, 0x8D, 0x54, 0x24, W, 0x48, 0x89, 0xF1, 0xFF, 0x15};
         static const std::uint16_t kGate[] = {0x48, 0x8B, 0x06, 0x48, 0x8B, 0x80, W, W, W, W, 0x48, 0x89, 0xF1, 0xFF, 0x15, W, W, W, W, 0x84, 0xC0, 0x0F, 0x84};
         static const std::uint16_t kSetTime[] = {0x48, 0x8B, 0x06, 0x48, 0x8B, 0x80, W, W, W, W, 0x48, 0x89, 0xF1, 0xFF, 0x15, W, W, W, W, 0x90, 0x48, 0x81, 0xC4};
         auto* const getAt = findWild(open, size, kGetTime, std::size(kGetTime));
@@ -1314,7 +1357,7 @@ int buildActionGuarded(void* gameMode, const std::int32_t* pos, std::uint8_t fac
 }
 int useActionGuarded(void* gameMode, void* stack)
 {
-    __try { g_x.use(gameMode, stack, 0); return 1; }
+    __try { alignas(8) std::uint8_t result[16] = {}; g_x.use(gameMode, result, stack, 0); return 1; }
     __except (memoryException(GetExceptionCode())) { return 0; }
 }
 bool releaseActionGuarded(void* gameMode)
@@ -1335,16 +1378,16 @@ bool chunkRadiusGuarded(std::byte* player, std::int32_t radius)
     __try { g_x.chunkRadius(player, radius); return true; }
     __except (memoryException(GetExceptionCode())) { return false; }
 }
-GateFn g_gate = nullptr;
-GetTimeFn g_getTime = nullptr;
-SetTimeFn g_setTime = nullptr;
+std::atomic<GateFn> g_gate{nullptr};
+std::atomic<GetTimeFn> g_getTime{nullptr};
+std::atomic<SetTimeFn> g_setTime{nullptr};
 void** g_openVtable = nullptr;
 std::mutex g_openTimesMutex;
 std::vector<std::pair<void*, std::int64_t>> g_openTimes;
-bool __fastcall detourGate(void* client) { return t_override ? true : g_gate(client); }
+bool __fastcall detourGate(void* client) { return t_override ? true : g_gate.load(std::memory_order_acquire)(client); }
 std::int64_t* __fastcall detourGetTime(void* client, std::int64_t* out)
 {
-    if (!t_override) return g_getTime(client, out);
+    if (!t_override) return g_getTime.load(std::memory_order_acquire)(client, out);
     std::lock_guard lock(g_openTimesMutex);
     const auto it = std::find_if(g_openTimes.begin(), g_openTimes.end(), [](const auto& e) { return e.first == t_override; });
     *out = it != g_openTimes.end() ? it->second : 0;
@@ -1352,7 +1395,7 @@ std::int64_t* __fastcall detourGetTime(void* client, std::int64_t* out)
 }
 void __fastcall detourSetTime(void* client, std::int64_t value)
 {
-    if (!t_override) return g_setTime(client, value);
+    if (!t_override) return g_setTime.load(std::memory_order_acquire)(client, value);
     std::lock_guard lock(g_openTimesMutex);
     const auto it = std::find_if(g_openTimes.begin(), g_openTimes.end(), [](const auto& e) { return e.first == t_override; });
     if (it != g_openTimes.end()) it->second = value;
@@ -1363,65 +1406,51 @@ bool patchOpenInventory()
     if (g_openVtable) return true;
     if (!g_patchedSlot) return false;
     void** const vtable = g_patchedSlot - g_l.getLocalPlayerSlot / 8;
-    void* gate = nullptr;
-    void* get = nullptr;
-    void* set = nullptr;
-    if (!patchSlot(vtable + g_x.gateSlot / 8, reinterpret_cast<void*>(&detourGate), &gate)) return false;
-    if (!patchSlot(vtable + g_x.getTimeSlot / 8, reinterpret_cast<void*>(&detourGetTime), &get)) {
-        unpatchSlot(vtable + g_x.gateSlot / 8, gate, reinterpret_cast<void*>(&detourGate));
+    if (!patchSlot(vtable + g_x.gateSlot / 8, reinterpret_cast<void*>(&detourGate), g_gate)) return false;
+    if (!patchSlot(vtable + g_x.getTimeSlot / 8, reinterpret_cast<void*>(&detourGetTime), g_getTime)) {
+        unpatchSlot(vtable + g_x.gateSlot / 8, reinterpret_cast<void*>(g_gate.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourGate));
         return false;
     }
-    if (!patchSlot(vtable + g_x.setTimeSlot / 8, reinterpret_cast<void*>(&detourSetTime), &set)) {
-        unpatchSlot(vtable + g_x.gateSlot / 8, gate, reinterpret_cast<void*>(&detourGate));
-        unpatchSlot(vtable + g_x.getTimeSlot / 8, get, reinterpret_cast<void*>(&detourGetTime));
+    if (!patchSlot(vtable + g_x.setTimeSlot / 8, reinterpret_cast<void*>(&detourSetTime), g_setTime)) {
+        unpatchSlot(vtable + g_x.gateSlot / 8, reinterpret_cast<void*>(g_gate.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourGate));
+        unpatchSlot(vtable + g_x.getTimeSlot / 8, reinterpret_cast<void*>(g_getTime.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourGetTime));
         return false;
     }
-    g_gate = reinterpret_cast<GateFn>(gate);
-    g_getTime = reinterpret_cast<GetTimeFn>(get);
-    g_setTime = reinterpret_cast<SetTimeFn>(set);
     g_openVtable = vtable;
     return true;
 }
-HandlerNetFn g_playerReady = nullptr;
-ClientPlayerFn g_localSpawned = nullptr;
-ClientEventFn g_screenEvent = nullptr;
+std::atomic<HandlerNetFn> g_playerReady{nullptr};
+std::atomic<ClientPlayerFn> g_localSpawned{nullptr};
+std::atomic<ClientEventFn> g_screenEvent{nullptr};
 void** g_handlerVtable = nullptr;
 void** g_hostClientVtable = nullptr;
-void __fastcall detourPlayerReady(void* handler, void* networkId) { if (!t_override) g_playerReady(handler, networkId); }
-void __fastcall detourLocalSpawned(void* client, void* player) { if (!t_override) g_localSpawned(client, player); }
-void __fastcall detourScreenEvent(void* client, std::int32_t event) { if (!t_override) g_screenEvent(client, event); }
-GateFn g_initializedGate = nullptr;
-bool __fastcall detourInitializedGate(void* client) { return t_override ? true : g_initializedGate(client); }
+void __fastcall detourPlayerReady(void* handler, void* networkId) { if (!t_override) g_playerReady.load(std::memory_order_acquire)(handler, networkId); }
+void __fastcall detourLocalSpawned(void* client, void* player) { if (!t_override) g_localSpawned.load(std::memory_order_acquire)(client, player); }
+void __fastcall detourScreenEvent(void* client, std::int32_t event) { if (!t_override) g_screenEvent.load(std::memory_order_acquire)(client, event); }
+std::atomic<GateFn> g_initializedGate{nullptr};
+bool __fastcall detourInitializedGate(void* client) { return t_override ? true : g_initializedGate.load(std::memory_order_acquire)(client); }
 bool patchHostSide()
 {
     if (g_handlerVtable) return true;
     if (!g_patchedSlot || !g_l.handlerVtable) return false;
     void** const client = g_patchedSlot - g_l.getLocalPlayerSlot / 8;
     void** const handler = reinterpret_cast<void**>(g_l.handlerVtable);
-    void* ready = nullptr;
-    void* spawned = nullptr;
-    void* event = nullptr;
-    if (!patchSlot(handler + g_x.playerReadySlot / 8, reinterpret_cast<void*>(&detourPlayerReady), &ready)) return false;
-    if (!patchSlot(client + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(&detourLocalSpawned), &spawned)) {
-        unpatchSlot(handler + g_x.playerReadySlot / 8, ready, reinterpret_cast<void*>(&detourPlayerReady));
+    if (!patchSlot(handler + g_x.playerReadySlot / 8, reinterpret_cast<void*>(&detourPlayerReady), g_playerReady)) return false;
+    if (!patchSlot(client + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(&detourLocalSpawned), g_localSpawned)) {
+        unpatchSlot(handler + g_x.playerReadySlot / 8, reinterpret_cast<void*>(g_playerReady.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourPlayerReady));
         return false;
     }
-    if (!patchSlot(client + g_x.screenEventSlot / 8, reinterpret_cast<void*>(&detourScreenEvent), &event)) {
-        unpatchSlot(handler + g_x.playerReadySlot / 8, ready, reinterpret_cast<void*>(&detourPlayerReady));
-        unpatchSlot(client + g_x.localSpawnedSlot / 8, spawned, reinterpret_cast<void*>(&detourLocalSpawned));
+    if (!patchSlot(client + g_x.screenEventSlot / 8, reinterpret_cast<void*>(&detourScreenEvent), g_screenEvent)) {
+        unpatchSlot(handler + g_x.playerReadySlot / 8, reinterpret_cast<void*>(g_playerReady.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourPlayerReady));
+        unpatchSlot(client + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(g_localSpawned.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourLocalSpawned));
         return false;
     }
-    void* gate = nullptr;
-    if (!patchSlot(client + g_x.initializedGateSlot / 8, reinterpret_cast<void*>(&detourInitializedGate), &gate)) {
-        unpatchSlot(handler + g_x.playerReadySlot / 8, ready, reinterpret_cast<void*>(&detourPlayerReady));
-        unpatchSlot(client + g_x.localSpawnedSlot / 8, spawned, reinterpret_cast<void*>(&detourLocalSpawned));
-        unpatchSlot(client + g_x.screenEventSlot / 8, event, reinterpret_cast<void*>(&detourScreenEvent));
+    if (!patchSlot(client + g_x.initializedGateSlot / 8, reinterpret_cast<void*>(&detourInitializedGate), g_initializedGate)) {
+        unpatchSlot(handler + g_x.playerReadySlot / 8, reinterpret_cast<void*>(g_playerReady.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourPlayerReady));
+        unpatchSlot(client + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(g_localSpawned.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourLocalSpawned));
+        unpatchSlot(client + g_x.screenEventSlot / 8, reinterpret_cast<void*>(g_screenEvent.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourScreenEvent));
         return false;
     }
-    g_initializedGate = reinterpret_cast<GateFn>(gate);
-    g_playerReady = reinterpret_cast<HandlerNetFn>(ready);
-    g_localSpawned = reinterpret_cast<ClientPlayerFn>(spawned);
-    g_screenEvent = reinterpret_cast<ClientEventFn>(event);
     g_handlerVtable = handler;
     g_hostClientVtable = client;
     return true;
@@ -1468,14 +1497,14 @@ int subChunkGuarded(std::byte* player, SubChunkCall* call)
     } __except (subChunkFault(GetExceptionInformation(), call)) { return 0; }
 }
 constexpr std::size_t kDimensionRequestBytes = 0x30;
-DimensionRequestFn g_dimensionRequest = nullptr;
+std::atomic<DimensionRequestFn> g_dimensionRequest{nullptr};
 void** g_levelVtable = nullptr;
 std::mutex g_dimensionMutex;
 std::vector<std::pair<void*, std::array<std::byte, kDimensionRequestBytes>>> g_dimensionRequests;
 thread_local bool t_dimensionRequested = false;
 void __fastcall detourDimensionRequest(void* level, void* player, void* request)
 {
-    if (!t_override) return g_dimensionRequest(level, player, request);
+    if (!t_override) return g_dimensionRequest.load(std::memory_order_acquire)(level, player, request);
     std::array<std::byte, kDimensionRequestBytes> copy{};
     if (memory::copyGuarded(request, copy.data(), copy.size())) {
         std::memset(copy.data() + 0x28, 0, 8);
@@ -1493,14 +1522,14 @@ bool patchDimensionRequest()
     void** vtable = nullptr;
     if (!real || !memory::copyGuarded(real + g_l.playerLevel, &level, 8) || !level || !memory::copyGuarded(level, &vtable, 8) || !vtable) return false;
     void* original = nullptr;
-    if (!patchSlot(vtable + g_x.dimensionRequestSlot / 8, reinterpret_cast<void*>(&detourDimensionRequest), &original)) return false;
+    void** const slot = vtable + g_x.dimensionRequestSlot / 8;
+    if (!readAt(reinterpret_cast<const std::byte*>(slot), original) || !memory::inGameModule(original)) return false;
     const auto* const code = static_cast<const std::uint8_t*>(original);
     std::uint8_t head[3] = {};
     if (!memory::copyGuarded(code, head, 3) || head[0] != 0x48 || head[1] != 0x8B || head[2] != 0x89 || !readAt(reinterpret_cast<const std::byte*>(code) + 3, g_x.dimensionManagerField)) {
-        unpatchSlot(vtable + g_x.dimensionRequestSlot / 8, original, reinterpret_cast<void*>(&detourDimensionRequest));
         return false;
     }
-    g_dimensionRequest = reinterpret_cast<DimensionRequestFn>(original);
+    if (!patchSlot(slot, reinterpret_cast<void*>(&detourDimensionRequest), g_dimensionRequest, original)) return false;
     g_levelVtable = vtable;
     return true;
 }
@@ -1685,7 +1714,7 @@ std::optional<bool> localScreenGate()
     void* const handler = realHandler();
     void* client = nullptr;
     if (!handler || !memory::copyGuarded(static_cast<std::byte*>(handler) + g_l.handlerClient, &client, 8) || !client) return std::nullopt;
-    GateFn gate = g_gate;
+    GateFn gate = g_gate.load(std::memory_order_acquire);
     if (!gate) {
         void** vtable = nullptr;
         if (!memory::copyGuarded(client, &vtable, 8) || !vtable || !memory::copyGuarded(vtable + g_x.gateSlot / 8, &gate, 8) || !gate) return std::nullopt;
@@ -1830,7 +1859,8 @@ void primeNetworkSettingsRequest()
     auto* const site = net::site(Site::GameConnectedSite);
     void* const handler = realHandler();
     if (!site || !handler) return;
-    constexpr auto kCopy = networklayout::kHandlerSize;
+    const std::size_t kCopy = handlerSize();
+    if (kCopy == 0) { notice::failOnce("GamePlayer.handlerSize", L"Bot: the size of the game's network handler was not found", "Bot: the size of the game's network handler was not found"); return; }
     std::uint32_t flagField = 0;
     if (!readAt(site + 0x11, flagField) || flagField >= kCopy) { notice::failOnce("GamePlayer.settingsSite", L"Bot: unexpected connection settings field", "Bot: unexpected connection settings field"); return; }
     auto copy = std::make_unique<std::byte[]>(kCopy);
@@ -1889,29 +1919,45 @@ Bodies selectSlotBodies(std::uint8_t slot, std::string& why)
     return runAction(why, [&](std::byte* player, void*) { return selectGuarded(player, slot); });
 }
 
+namespace {
+void clearPlayerActions(void* player)
+{
+    {
+        std::lock_guard lock(g_openTimesMutex);
+        if (player) std::erase_if(g_openTimes, [&](const auto& entry) { return entry.first == player; });
+        else g_openTimes.clear();
+    }
+    {
+        std::lock_guard lock(g_dimensionMutex);
+        if (player) std::erase_if(g_dimensionRequests, [&](const auto& entry) { return entry.first == player; });
+        else g_dimensionRequests.clear();
+    }
+}
+}
 void shutdownActions()
 {
+    clearPlayerActions(nullptr);
     if (g_levelVtable) {
-        unpatchSlot(g_levelVtable + g_x.dimensionRequestSlot / 8, reinterpret_cast<void*>(g_dimensionRequest), reinterpret_cast<void*>(&detourDimensionRequest));
+        unpatchSlot(g_levelVtable + g_x.dimensionRequestSlot / 8, reinterpret_cast<void*>(g_dimensionRequest.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourDimensionRequest));
         g_levelVtable = nullptr;
     }
     if (g_handlerVtable) {
-        unpatchSlot(g_handlerVtable + g_x.playerReadySlot / 8, reinterpret_cast<void*>(g_playerReady), reinterpret_cast<void*>(&detourPlayerReady));
-        unpatchSlot(g_hostClientVtable + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(g_localSpawned), reinterpret_cast<void*>(&detourLocalSpawned));
-        unpatchSlot(g_hostClientVtable + g_x.screenEventSlot / 8, reinterpret_cast<void*>(g_screenEvent), reinterpret_cast<void*>(&detourScreenEvent));
-        unpatchSlot(g_hostClientVtable + g_x.initializedGateSlot / 8, reinterpret_cast<void*>(g_initializedGate),
+        unpatchSlot(g_handlerVtable + g_x.playerReadySlot / 8, reinterpret_cast<void*>(g_playerReady.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourPlayerReady));
+        unpatchSlot(g_hostClientVtable + g_x.localSpawnedSlot / 8, reinterpret_cast<void*>(g_localSpawned.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourLocalSpawned));
+        unpatchSlot(g_hostClientVtable + g_x.screenEventSlot / 8, reinterpret_cast<void*>(g_screenEvent.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourScreenEvent));
+        unpatchSlot(g_hostClientVtable + g_x.initializedGateSlot / 8, reinterpret_cast<void*>(g_initializedGate.load(std::memory_order_acquire)),
                     reinterpret_cast<void*>(&detourInitializedGate));
         g_handlerVtable = nullptr;
     }
     if (g_openVtable) {
-        unpatchSlot(g_openVtable + g_x.gateSlot / 8, reinterpret_cast<void*>(g_gate), reinterpret_cast<void*>(&detourGate));
-        unpatchSlot(g_openVtable + g_x.getTimeSlot / 8, reinterpret_cast<void*>(g_getTime), reinterpret_cast<void*>(&detourGetTime));
-        unpatchSlot(g_openVtable + g_x.setTimeSlot / 8, reinterpret_cast<void*>(g_setTime), reinterpret_cast<void*>(&detourSetTime));
+        unpatchSlot(g_openVtable + g_x.gateSlot / 8, reinterpret_cast<void*>(g_gate.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourGate));
+        unpatchSlot(g_openVtable + g_x.getTimeSlot / 8, reinterpret_cast<void*>(g_getTime.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourGetTime));
+        unpatchSlot(g_openVtable + g_x.setTimeSlot / 8, reinterpret_cast<void*>(g_setTime.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourSetTime));
         g_openVtable = nullptr;
     }
     if (!g_hitVtable) return;
-    unpatchSlot(g_hitVtable + g_x.hitSlot / 8, reinterpret_cast<void*>(g_hit), reinterpret_cast<void*>(&detourHit));
-    unpatchSlot(g_hitVtable + g_x.liquidSlot / 8, reinterpret_cast<void*>(g_liquidHit), reinterpret_cast<void*>(&detourLiquidHit));
+    unpatchSlot(g_hitVtable + g_x.hitSlot / 8, reinterpret_cast<void*>(g_hit.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourHit));
+    unpatchSlot(g_hitVtable + g_x.liquidSlot / 8, reinterpret_cast<void*>(g_liquidHit.load(std::memory_order_acquire)), reinterpret_cast<void*>(&detourLiquidHit));
     g_hitVtable = nullptr;
 }
 

@@ -16,10 +16,6 @@ bool inventoryViewAvailable();
 std::string containerCloseToGame(std::uint8_t window, std::uint8_t type, bool serverInitiated);
 std::string inventorySlotToGame(std::uint8_t window, std::uint32_t slot, const Item& item);
 Item itemFromStack(const void* stack);
-std::string stackFailureToGame(std::span<const std::int32_t> ids);
-using SlotMap = std::function<bool(std::uint8_t& container, std::uint8_t& slot)>;
-std::optional<std::string> translateStackRequest(protocol::Bytes body, std::uint8_t sub, const SlotMap& map,
-                                               std::vector<std::int32_t>& ids);
 
 std::optional<std::string> rewritePossessed(std::string_view packet, const possess::Ids& ids, std::uint8_t recipient,
                                           std::uint8_t sender, std::int64_t tickDelta);
@@ -48,7 +44,6 @@ struct ListedIdentity { bool add; possess::Uuid uuid; std::int64_t unique; };
 std::optional<std::vector<ListedIdentity>> readListedIdentities(protocol::Bytes body);
 std::optional<std::pair<std::uint64_t, std::uint64_t>> readTakeItem(protocol::Bytes body);
 std::optional<chat::Output> readCommandOutput(protocol::Bytes body);
-std::optional<std::string> readHandshake(protocol::Bytes body);
 struct Violation { std::int32_t type, severity, id; std::string context; };
 std::optional<Violation> readViolation(protocol::Bytes body);
 
@@ -67,7 +62,7 @@ std::uint32_t blockNetworkId(const void* block);
 bool blockNetworkIdAvailable();
 bool roundTrips(std::uint16_t id, protocol::Bytes body);
 
-std::string requestNetworkSettings(std::int32_t protocol);
+std::string requestNetworkSettings();
 std::string login(std::int32_t protocol, std::string_view request);
 std::string clientToServerHandshake();
 std::string resourcePackResponse(std::uint8_t response);

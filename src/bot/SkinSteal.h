@@ -22,8 +22,6 @@ public:
     bool observe(std::uint16_t id, protocol::Bytes body);
     std::optional<ListedPlayer> find(const std::string& name) const;
     std::vector<std::string> names() const;
-    std::size_t size() const { return players_.size(); }
-    void clear() { players_.clear(); serial_ = 0; }
 private:
     struct Entry { ListedPlayer player; std::uint64_t serial = 0; };
     void evict();

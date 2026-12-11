@@ -81,8 +81,11 @@ namespace {
 
 struct CacheState {
     std::mutex lock;
+    std::mutex saveLock;
     bool loaded = false;
-    bool dirty = false;
+    bool saveFailureLogged = false;
+    std::uint64_t revision = 0;
+    std::uint64_t savedRevision = 0;
     std::string identity;
     scancache::Entries entries;
 };
@@ -208,10 +211,10 @@ size_t scanMainModuleBatch(std::span<ScanRequest> requests)
         if (request.hit.count == 1) {
             state.entries.insert_or_assign(std::string(request.signature),
                                            static_cast<std::uint32_t>(request.hit.address - base));
-            state.dirty = true;
+            ++state.revision;
         } else if (const auto stale = state.entries.find(request.signature); stale != state.entries.end()) {
             state.entries.erase(stale);
-            state.dirty = true;
+            ++state.revision;
         }
     }
     return cached;
@@ -220,29 +223,24 @@ size_t scanMainModuleBatch(std::span<ScanRequest> requests)
 void saveScanCache()
 {
     CacheState& state = cacheState();
+    const std::lock_guard saveGuard(state.saveLock);
     std::string contents;
+    std::uint64_t revision;
     {
         const std::lock_guard guard(state.lock);
-        if (!state.dirty) {
+        if (state.revision == state.savedRevision) {
             return;
         }
-        state.dirty = false;
         contents = scancache::format(state.identity, state.entries);
+        revision = state.revision;
     }
     const std::filesystem::path path = cachePath();
-    std::filesystem::path temporary = path;
-    temporary += std::format(L".{}.tmp", GetCurrentProcessId());
-    bool written = false;
-    {
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-        file.flush();
-        written = file.good();
-    }
-    if (!written || MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        log().warn(L"Could not write {} (the next injection scans again)", path.wstring());
+    if (paths::replaceFile(path, contents)) {
+        const std::lock_guard guard(state.lock);
+        state.savedRevision = revision;
+    } else if (!state.saveFailureLogged) {
+        state.saveFailureLogged = true;
+        log().warn(L"Could not write {}; will retry", path.wstring());
     }
 }
 

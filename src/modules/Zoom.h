@@ -32,7 +32,7 @@ public:
 
     bool zooming() const { return m_zooming.load(std::memory_order_acquire); }
 
-    bool suppressHotbar(const void* returnAddress) const;
+    bool suppressHotbar(void* holder) const;
 
 protected:
     void onUpdate() override;
@@ -51,7 +51,7 @@ private:
 
     Hotkey m_zoomKey;
 
-    float m_factor = kDefaultFactor;
+    std::atomic<float> m_factor{kDefaultFactor};
 
     std::atomic<float> m_activeFactor{kDefaultFactor};
 
@@ -61,6 +61,8 @@ private:
 
     int m_wheelLeftButton = -1;
     int m_wheelRightButton = -1;
+    int m_spectatorWheelLeftButton = -1;
+    int m_spectatorWheelRightButton = -1;
     std::uint64_t m_wheelLeftSeen = 0;
     std::uint64_t m_wheelRightSeen = 0;
 };

@@ -179,7 +179,7 @@ ItemInstance descriptorItem(View descriptor)
     require(have(f.rpItemRegslot, f.rpItemLevel, f.rpItemSize) && f.rpItemSize != 0 && f.rpItemRegslot % 8 == 0);
     void* level = View{static_cast<const std::byte*>(player)}.value<void*>(f.rpItemLevel); require(level != nullptr);
     void* registry = nullptr; require(registryGuarded(level, f.rpItemRegslot, &registry));
-    auto* fn = callTarget(Site::FieldRpItemRestoreFn, 0xe);
+    auto* fn = callTarget(Site::FieldRpItemRestoreFn, 0x10);
     require(fn != nullptr);
     std::vector<std::max_align_t> storage((f.rpItemSize + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
     require(restoreGuarded(fn, const_cast<std::byte*>(descriptor.data), storage.data(), registry));
@@ -232,27 +232,32 @@ ContainerName container(View v)
     if (v.value<bool>(relative(f.rpIcDhas, f.rpIcCid))) out.dynamicId = v.value<std::uint32_t>(relative(f.rpIcDid, f.rpIcCid));
     return out;
 }
-bool soundNameGuarded(void* fn, std::int32_t id, const void** out)
+bool soundNodeGuarded(std::int32_t id, const void** out)
 {
-    __try { *out = reinterpret_cast<const void*(__fastcall*)(std::int32_t)>(fn)(id); return true; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try {
+        auto* const mask = static_cast<const std::uint64_t*>(callTarget(Site::FieldRpSndMap, 3));
+        auto* const buckets = static_cast<const std::byte* const*>(callTarget(Site::FieldRpSndMap, 0xd));
+        auto* const end = static_cast<const void* const*>(callTarget(Site::FieldRpSndMapHead, 0x1d));
+        if (!mask || !buckets || !end || !*buckets || !*end) return false;
+        std::uint64_t hash = 0xcbf29ce484222325ull;
+        for (int i = 0; i < 4; ++i) hash = (hash ^ ((static_cast<std::uint32_t>(id) >> (8 * i)) & 0xff)) * 0x100000001b3ull;
+        const auto* const bucket = *buckets + (hash & *mask) * 16;
+        const void* const first = *reinterpret_cast<const void* const*>(bucket);
+        const auto* node = *reinterpret_cast<const std::byte* const*>(bucket + 8);
+        *out = nullptr;
+        for (int guard = 0; node && node != *end && guard < 4096; ++guard) {
+            if (*reinterpret_cast<const std::int32_t*>(node + 0x10) == id) { *out = node + 0x18; return true; }
+            if (node == first) break;
+            node = *reinterpret_cast<const std::byte* const*>(node + 8);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 std::string soundName(std::int32_t id)
 {
-    static void* const fn = [] {
-        auto* entry = net::site(Site::FieldRpSndNameFn);
-        return entry && callTarget(Site::FieldRpSndNameCall, 1) == entry ? static_cast<void*>(entry) : nullptr;
-    }();
-    require(fn != nullptr && have(fields().rpSndUndefined));
-    const auto table = [](Site site, std::uint32_t at) -> bool {
-        auto* var = callTarget(site, at);
-        const std::byte* value = nullptr;
-        return var && memory::copyGuarded(var, &value, sizeof value) && value != nullptr;
-    };
-    require(table(Site::FieldRpSndMap, 0xd) && table(Site::FieldRpSndMapHead, 0x8));
-    const void* name = nullptr; const void* fallback = nullptr;
-    require(soundNameGuarded(fn, id, &name) && name != nullptr);
-    require(soundNameGuarded(fn, static_cast<std::int32_t>(fields().rpSndUndefined), &fallback) && name != fallback);
+    require(have(fields().rpSndUndefined) && static_cast<std::uint32_t>(id) != fields().rpSndUndefined);
+    const void* name = nullptr;
+    require(soundNodeGuarded(id, &name) && name != nullptr);
     std::string out; require(tsukuyomi::gamestring::read(const_cast<void*>(name), out) && !out.empty());
     return out;
 }
@@ -311,7 +316,11 @@ Packet packetValue(std::uint16_t id, View p)
     }
     case 0x1d: {
         UpdateAttributes x; x.runtimeId = p.value<std::uint64_t>(f.possess1DID); x.tick = p.value<std::uint64_t>(f.rpUaTick);
-        for (auto row : p.rows(f.rpUaVec,f.rpUalStride)) x.attributes.push_back({row.string(f.rpUalName),row.value<float>(f.rpUalValue),row.value<float>(f.rpUalMin),row.value<float>(f.rpUalMax),row.value<float>(f.rpUalDefault)}); return x;
+        for (auto row : p.rows(f.rpUaVec,f.rpUalStride)) {
+            require(row.value<std::uint8_t>(sum(f.rpUalName, 0x20)) == 0);
+            x.attributes.push_back({row.string(f.rpUalName),row.value<float>(f.rpUalValue),row.value<float>(f.rpUalMin),row.value<float>(f.rpUalMax),row.value<float>(f.rpUalDefault)});
+        }
+        return x;
     }
     case 0x1f: return MobEquipment{p.value<std::uint64_t>(f.mobRuntime),descriptorItem(p.at(sum(f.mobRuntime,f.rpEqItem))),p.value<std::uint8_t>(f.mobSlot),p.value<std::uint8_t>(f.mobHotbar),p.value<std::uint8_t>(f.mobWindow)};
     case 0x20: return MobArmourEquipment{p.value<std::uint64_t>(f.possess20ID),descriptorItem(p.at(f.rpArmHelmet)),descriptorItem(p.at(f.rpArmChest)),descriptorItem(p.at(f.rpArmLegs)),descriptorItem(p.at(f.rpArmBoots)),descriptorItem(p.at(f.rpArmBody))};
@@ -392,7 +401,7 @@ Packet packetValue(std::uint16_t id, View p)
     }
     case 0x97: return UpdatePlayerGameType{p.value<int>(f.rpUgMode),p.value<std::int64_t>(f.possess97U),p.value<std::uint64_t>(f.possess97T)};
     case 0xa2: {
-        ItemRegistry x; for (auto row : p.rows(f.rpRegVec,f.rpRegStride)) x.items.emplace_back(row.value<std::int16_t>(f.rpRegId),row.string(sum(f.rpRegRow0,f.rpRegName))); return x;
+        ItemRegistry x; for (auto row : p.rows(f.rpRegVec,sum(f.rpRegStride,f.rpRegStrideHead))) x.items.emplace_back(row.value<std::int16_t>(f.rpRegId),row.string(sum(f.rpRegRow0,f.rpRegName))); return x;
     }
     default: throw Unreadable{};
     }

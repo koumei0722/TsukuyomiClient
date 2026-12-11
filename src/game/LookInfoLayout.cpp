@@ -76,14 +76,22 @@ json mobPreview()
     json variants = json::array();
     for (int i = 0; i < kMobVariants; ++i) {
         const int width = kMobWidths[i];
-        const json custom = {{"type", "custom"},
-                             {"renderer", "live_horse_renderer"},
-                             {"size", {width, width}},
-                             {"offset", {0, kMobSize / 2 - kMobFoot}},
-                             {"layer", 2},
-                             {"bindings", json::array({bind(kBindEntityId, "#entity_id", "always_when_visible"),
-                                                       bind(mobVariantBinding(i).c_str(), "#visible")})}};
-        variants.push_back(named("tk_li_m" + std::to_string(i), custom));
+        json renderers = json::array();
+        for (const bool player : {false, true}) {
+            const json custom = {{"type", "custom"},
+                                 {"renderer", "live_horse_renderer"},
+                                 {"size", {width, width}},
+                                 {"offset", {0, mobOffsetY(width, player)}},
+                                 {"layer", 2},
+                                 {"bindings", json::array({bind(kBindEntityId, "#entity_id", "always_when_visible"),
+                                                           bind(player ? kBindMobPlayer : kBindMobOther, "#visible")})}};
+            renderers.push_back(named(player ? "p" : "o", custom));
+        }
+        const json variant = {{"type", "panel"},
+                              {"size", {"100%", "100%"}},
+                              {"bindings", json::array({bind(mobVariantBinding(i).c_str(), "#visible")})},
+                              {"controls", renderers}};
+        variants.push_back(named("tk_li_m" + std::to_string(i), variant));
     }
     return {{"type", "panel"},
             {"size", {kMobSize, kMobSize}},
@@ -186,6 +194,12 @@ std::string layoutJson()
                                                   {"binding_type", "global"}}})},
                        {"controls", json::array({named("tk_li_on", on)})}};
     return json::array({named("tk_li", root)}).dump();
+}
+
+int mobOffsetY(int width, bool player)
+{
+    const int lift = player ? static_cast<int>(std::lround(kPlayerEyeLift * static_cast<float>(width))) : 0;
+    return kMobSize / 2 - kMobFoot - lift;
 }
 
 std::string mobVariantBinding(int variant)

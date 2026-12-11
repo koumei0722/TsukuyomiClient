@@ -36,9 +36,11 @@ private:
     void* m_localPlayerVtable = nullptr;
     std::size_t m_playerOff = 0;
     std::size_t m_untilOff = 0;
+    std::size_t m_progressOff = 0;
 
     void* m_armedGm = nullptr;
     fastblockbreak::BlockPos m_brokenPos{};
+    bool m_brokeInstantly = false;
     unsigned int m_skipLogs = 0;
 };
 

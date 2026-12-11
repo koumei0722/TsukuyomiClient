@@ -24,7 +24,7 @@
 #include <type_traits>
 #include <unordered_set>
 
-extern "C" float tsukuyomiCallCaptureXmm3(void* fn, void* level, int dim, float* xmm3Out);
+extern "C" float tsukuyomiCallCaptureXmm2(void* fn, void* level, int dim, float* xmm2Out);
 
 namespace tsukuyomi::debugworld {
 using namespace chunkmem;
@@ -62,16 +62,6 @@ bool readInt32(const void* at, std::int32_t& out)
 {
     __try {
         out = *static_cast<const std::int32_t*>(at);
-        return true;
-    } __except (accessFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool readByte(const void* at, std::uint8_t& out)
-{
-    __try {
-        out = *static_cast<const std::uint8_t*>(at);
         return true;
     } __except (accessFilter(GetExceptionCode())) {
         return false;
@@ -127,9 +117,9 @@ void publish(const Sample& in)
 constexpr std::ptrdiff_t kBlockSourceLevel = 0x20;
 constexpr std::ptrdiff_t kBlockSourceChunkSource = 0x28;
 constexpr std::ptrdiff_t kLevelData = 0x90;
-constexpr std::ptrdiff_t kLevelDataTime = 0x340;
-constexpr std::ptrdiff_t kLevelDataSimulationDistance = 0x368;
-constexpr std::ptrdiff_t kLevelDataDifficulty = 0x3b8;
+constexpr std::ptrdiff_t kLevelDataTime = 0x348;
+constexpr std::ptrdiff_t kLevelDataSimulationDistance = 0x370;
+constexpr std::ptrdiff_t kLevelDataDifficulty = 0x3c0;
 std::atomic<std::int32_t> g_regionalDifficultySlot{0};
 std::atomic<const void*> g_regionalDifficultyTail{nullptr};
 
@@ -264,7 +254,7 @@ constexpr std::uint32_t kAabbTypeId = 0xBAC1B3CFu;
 constexpr std::size_t kAabbStride = 0x20;
 
 constexpr std::uint32_t kActorDefinitionTypeId = 0xDEB6534Fu;
-constexpr std::size_t kActorDefinitionStride = 0xb0;
+constexpr std::size_t kActorDefinitionStride = 0xb8;
 constexpr std::ptrdiff_t kActorDefinitionName = 0x88;
 
 bool findStore(std::uintptr_t registry, std::uint32_t typeId, std::uintptr_t& store)
@@ -444,7 +434,7 @@ constexpr std::int32_t kHitKindEntity = 1;
 constexpr std::uint32_t kActorUniqueIdTypeId = 0x18F957AFu;
 constexpr std::size_t kActorUniqueIdStride = 8;
 constexpr std::size_t kActorOwnerStride = 8;
-constexpr std::ptrdiff_t kActorDefinition = 0x98;
+constexpr std::ptrdiff_t kActorDefinition = 0xa0;
 constexpr std::ptrdiff_t kDefinitionPartsBegin = 0x1f0;
 constexpr std::ptrdiff_t kDefinitionPartsEnd = 0x1f8;
 constexpr std::ptrdiff_t kPartName = 0x08;
@@ -484,7 +474,7 @@ int readFamilySet(const std::uint8_t* head, std::uint64_t size, char out[][kText
             node = stack[--top];
             ++visited;
             char name[kTextBytes] = {};
-            if (!readGameString(node + 0x28, name, sizeof(name))) {
+            if (!readGameHashedString(node + 0x20, name, sizeof(name))) {
                 return 0;
             }
             std::snprintf(out[rows], kTextBytes, std::strchr(name, ':') == nullptr ? "#minecraft:%s" : "#%s", name);
@@ -825,7 +815,6 @@ constexpr std::ptrdiff_t kActorDimension = 0x1f0;
 constexpr std::ptrdiff_t kDimensionBlockSource = 0xf0;
 constexpr std::ptrdiff_t kServerChunkMapHead = 0x78;
 constexpr std::ptrdiff_t kServerChunkMapSize = 0x80;
-constexpr std::ptrdiff_t kChunkMapNodeKey = 0x10;
 constexpr std::ptrdiff_t kChunkMapNodeChunk = 0x18;
 
 constexpr std::ptrdiff_t kLevelChunkLoading = 0x10;
@@ -856,15 +845,20 @@ void noteServerMiss(int reason, void* a, void* b)
 
 bool tickingManagerOffset(void* level, std::int32_t& disp)
 {
+
     __try {
         void** const vtable = *reinterpret_cast<void***>(level);
-        const auto* const getter = static_cast<const std::uint8_t*>(vtable[0x5c0 / 8]);
-        if (!memory::inGameModule(getter) || getter[0] != 0x48 || getter[1] != 0x8B || getter[2] != 0x81
-            || getter[7] != 0xC3) {
-            return false;
+        int found = 0;
+        for (std::size_t slot = 0x400 / 8; slot < 0x800 / 8; ++slot) {
+            const auto* const getter = static_cast<const std::uint8_t*>(vtable[slot]);
+            if (!memory::inGameModule(getter) || getter[0] != 0x48 || getter[1] != 0x8B || getter[2] != 0x81
+                || getter[7] != 0xC3) {
+                continue;
+            }
+            std::memcpy(&disp, getter + 3, sizeof(disp));
+            ++found;
         }
-        std::memcpy(&disp, getter + 3, sizeof(disp));
-        return disp > 0 && disp < 0x10000;
+        return found == 1 && disp > 0 && disp < 0x10000;
     } __except (accessFilter(GetExceptionCode())) {
         return false;
     }
@@ -916,7 +910,7 @@ bool serverView(void* clientRegion, ServerView& out)
 }
 
 bool callRegionalDifficulty(void* level, std::int32_t slot, int dimensionId, float& out,
-                            float& xmm3, bool& captured)
+                            float& xmm2, bool& captured)
 {
     void* vtable = nullptr;
     void* function = nullptr;
@@ -933,7 +927,7 @@ bool callRegionalDifficulty(void* level, std::int32_t slot, int dimensionId, flo
     const bool capture = tail != nullptr && tailAddress >= fnAddress && tailAddress - fnAddress < 0x400;
     __try {
         if (capture) {
-            out = tsukuyomiCallCaptureXmm3(function, level, dimensionId, &xmm3);
+            out = tsukuyomiCallCaptureXmm2(function, level, dimensionId, &xmm2);
             captured = true;
         } else {
             out = reinterpret_cast<float(__fastcall*)(void*, int)>(function)(level, dimensionId);
@@ -957,22 +951,21 @@ void collectLocalDifficulty(void* region, void* clientLevel, int dimensionId, in
         level = view.level;
     } else level = clientLevel;
     float value = 0.0f;
-    float xmm3 = 0.0f;
+    float xmm2 = 0.0f;
     bool captured = false;
-    if (level != nullptr && callRegionalDifficulty(level, slot, dimensionId, value, xmm3, captured)
+    if (level != nullptr && callRegionalDifficulty(level, slot, dimensionId, value, xmm2, captured)
         && std::isfinite(value) && value >= 0.0f && value <= 1.0f) {
         out.hasLocalDifficulty = true;
         out.localDifficulty = value;
         float raw = 0.0f;
-        if (captured && dbgtext::regionalRaw(difficulty, value, xmm3, raw)) {
+        if (captured && dbgtext::regionalRaw(difficulty, value, xmm2, raw)) {
             out.hasLocalDifficultyRaw = true;
             out.localDifficultyRaw = raw;
         }
     }
 }
 
-bool walkServerChunks(const std::uint8_t* source, int wantX, int wantZ, bool findOne, std::uint64_t& count,
-                      const std::uint8_t*& found, int& loading)
+bool walkServerChunks(const std::uint8_t* source, std::uint64_t& count, int& loading)
 {
     __try {
         const auto* const head = *reinterpret_cast<const std::uint8_t* const*>(source + kServerChunkMapHead);
@@ -989,12 +982,6 @@ bool walkServerChunks(const std::uint8_t* source, int wantX, int wantZ, bool fin
             const auto* const chunk = *reinterpret_cast<const std::uint8_t* const*>(node + kChunkMapNodeChunk);
             if (chunk != nullptr && *reinterpret_cast<const std::int32_t*>(chunk + kLevelChunkLoading) == 1) {
                 ++loading;
-            }
-            if (findOne) {
-                const auto* const key = reinterpret_cast<const std::int32_t*>(node + kChunkMapNodeKey);
-                if (key[0] == wantX && key[1] == wantZ) {
-                    found = *reinterpret_cast<const std::uint8_t* const*>(node + kChunkMapNodeChunk);
-                }
             }
             node = *reinterpret_cast<const std::uint8_t* const*>(node);
         }
@@ -1312,7 +1299,6 @@ struct SurfaceTargets {
     std::int32_t factoryFromSub = 0;
     std::int32_t noBlendFlag = 0;
     const void* densityGrid = nullptr;
-    dbgsurface::SurfaceConstants k{};
     bool ready = false;
 };
 SurfaceTargets g_surface{};
@@ -1604,25 +1590,21 @@ void collectServer(void* clientRegion, const Wanted& wanted, int feetX, int feet
         return;
     }
     std::uint64_t count = 0;
-    const std::uint8_t* chunk = nullptr;
     int loading = 0;
-    if (!walkServerChunks(static_cast<const std::uint8_t*>(view.chunkSource), feetX >> 4, feetZ >> 4, false, count,
-                          chunk, loading)) {
+    if (!walkServerChunks(static_cast<const std::uint8_t*>(view.chunkSource), count, loading)) {
         noteServerMiss(7, view.chunkSource, nullptr);
         return;
     }
-    if (wanted.serverChunks) {
-        out.hasServerChunks = true;
-        out.serverChunks = static_cast<int>(count);
-        out.serverLoadingChunks = loading;
-        int pending = 0;
-        if (g_discard.dbVtable != nullptr && readDiscardCount(static_cast<const std::uint8_t*>(view.chunkSource), pending)) {
-            out.hasServerUnload = true;
-            out.serverUnloadChunks = pending;
-        }
-        if (simulationDistance > 0) {
-            collectServerEntities(feetX >> 4, feetZ >> 4, simulationDistance, out);
-        }
+    out.hasServerChunks = true;
+    out.serverChunks = static_cast<int>(count);
+    out.serverLoadingChunks = loading;
+    int pending = 0;
+    if (g_discard.dbVtable != nullptr && readDiscardCount(static_cast<const std::uint8_t*>(view.chunkSource), pending)) {
+        out.hasServerUnload = true;
+        out.serverUnloadChunks = pending;
+    }
+    if (simulationDistance > 0) {
+        collectServerEntities(feetX >> 4, feetZ >> 4, simulationDistance, out);
     }
 }
 
@@ -1746,10 +1728,8 @@ bool actorEyeRaw(void* actor, float headYaw, float eye[3], float look[3])
         float at[4]{};
         float dir[4]{};
         g_attachPos(actor, at, kEyesLocation, 1.0F);
-        const float* rotation = g_rotationField != 0 && std::isfinite(headYaw)
-                                    ? *reinterpret_cast<float* const*>(static_cast<std::byte*>(actor) + g_rotationField)
-                                    : nullptr;
         if (std::isfinite(headYaw)) {
+            const float* const rotation = *reinterpret_cast<float* const*>(static_cast<std::byte*>(actor) + g_rotationField);
             if (rotation == nullptr || !std::isfinite(rotation[0])) return false;
             debuglines::viewVector(rotation[0], headYaw, dir);
         } else {
@@ -2133,8 +2113,8 @@ bool countLegacyParticles(const void* engine, int& out)
 
 namespace {
 
-constexpr std::ptrdiff_t kFrameArgToThis = 0x658;
-constexpr std::ptrdiff_t kThisParticleOwner = 0x1180;
+constexpr std::ptrdiff_t kFrameArgToThis = 0x660;
+constexpr std::ptrdiff_t kThisParticleOwner = 0x1188;
 constexpr std::ptrdiff_t kOwnerLegacyEngine = 0x3b8;
 constexpr std::ptrdiff_t kOwnerSystemControl = 0x3c0;
 constexpr std::ptrdiff_t kOwnerSystemEngine = 0x3d0;
@@ -2231,7 +2211,6 @@ void setSurfaceTargets(const SurfaceTargetsIn& targets, const SurfaceConstantsIn
     g_surface.factoryFromSub = targets.factoryFromSubObject;
     g_surface.noBlendFlag = targets.factoryNoBlendFlag;
     g_surface.densityGrid = memory::inGameModule(targets.densityGrid) ? targets.densityGrid : nullptr;
-    g_surface.k = k;
     g_surface.ready = true;
 }
 

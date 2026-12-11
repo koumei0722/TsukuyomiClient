@@ -13,7 +13,7 @@ class Login;
 class Host;
 using Sign = std::function<std::optional<std::vector<std::uint8_t>>(const std::string&, const std::string&)>;
 std::optional<Login> fromGame(const std::string& gameRequest, const Sign& sign, std::uint8_t seat);
-std::optional<Login> fromHost(const Host& host, const std::string& name);
+std::optional<Login> fromHost(const Host& host, const std::string& name, const std::string& language);
 
 class Login {
 public:
@@ -23,7 +23,7 @@ public:
 private:
     explicit Login(std::string bytes) : bytes_(std::move(bytes)) {}
     friend std::optional<Login> fromGame(const std::string&, const Sign&, std::uint8_t);
-    friend std::optional<Login> fromHost(const Host&, const std::string&);
+    friend std::optional<Login> fromHost(const Host&, const std::string&, const std::string&);
     std::string bytes_;
 };
 
@@ -34,7 +34,7 @@ public:
         : token_(std::move(token)), key_(std::move(key)), address_(std::move(address)) {}
     bool known() const { return !token_.empty() && key_; }
 private:
-    friend std::optional<Login> fromHost(const Host&, const std::string&);
+    friend std::optional<Login> fromHost(const Host&, const std::string&, const std::string&);
     std::string token_;
     std::shared_ptr<crypto::EcKey> key_;
     std::string address_;

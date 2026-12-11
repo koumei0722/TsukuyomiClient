@@ -63,7 +63,7 @@ constexpr std::uint64_t kStartDelayMs = 2000;
 constexpr std::uint64_t kFaceRetryMs = 1000;
 constexpr int kFaceWarnAfter = 10;
 constexpr int kMaxMobSightings = 512;
-constexpr std::size_t kActorPosition = 0x240, kActorRotation = 0x250;
+constexpr std::size_t kActorPosition = 0x248, kActorRotation = 0x258;
 constexpr std::size_t kActorDimension = 0x1F0;
 constexpr std::size_t kDimensionIdSlot = 0x18;
 constexpr std::size_t kBlockSourceLevel = 0x20, kLevelPlayersSlot = 0x9F8, kLevelFetchSlot = 0x1F0;
@@ -398,10 +398,17 @@ const MiniMap::Face& MiniMap::faceOf(const void* skin, const char* name, std::ui
             const auto shape = playerlist::mem::skinShape(skin);
             const std::wstring who = toUtf16(name != nullptr ? name : "");
             const std::wstring what = skin == nullptr ? std::wstring(L"no skin")
-                : std::format(L"image format {} {}x{} {} bytes{}", shape.format, shape.width, shape.height, shape.size,
-                              shape.pixels ? L"" : L" without pixels");
+                : std::format(L"image format {} {}x{} {} bytes{}, geometry {}", shape.format, shape.width, shape.height,
+                              shape.size, shape.pixels ? L"" : L" without pixels",
+                              shape.geometry.empty() ? std::wstring(L"unknown") : toUtf16(shape.geometry));
             static std::atomic<int> quiet{0};
-            if (read || !shape.empty) {
+            static std::atomic<int> unusual{0};
+            if (!read && !shape.empty && shape.pixels && !shape.supported) {
+                if (unusual.fetch_add(1) < 8) {
+                    log().info(L"MiniMap: the skin of {} has a size the face reader does not handle ({}); that player keeps an arrow",
+                               who, what);
+                }
+            } else if (read || !shape.empty) {
                 if (m_loggedFace) return face;
                 m_loggedFace = true;
                 notice::failOnce("MiniMap.notice349",
@@ -1102,13 +1109,22 @@ void MiniMap::requestSavedForPyramid(const mm::BigView& view, int dimension, int
 {
     TerrainCache& cache = TerrainCache::instance();
     if (m_savedListState == 0) {
-        cache.requestMapList(dimension);
-        m_savedListState = 1;
+        if (now - m_savedLastRequest >= kSavedRequestMs && cache.requestMapList(dimension)) {
+            m_savedLastRequest = now;
+            m_savedListState = 1;
+        }
         return;
     }
     if (m_savedListState == 1) {
-        if (cache.takeMapList(dimension, m_savedList)) {
+        switch (cache.takeMapList(dimension, m_savedList)) {
+        case TerrainCache::MapListStatus::Pending:
+            break;
+        case TerrainCache::MapListStatus::Ready:
             m_savedListState = 2;
+            break;
+        case TerrainCache::MapListStatus::Failed:
+            m_savedListState = 0;
+            break;
         }
         return;
     }

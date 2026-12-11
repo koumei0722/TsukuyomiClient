@@ -49,7 +49,7 @@ public:
     std::shared_ptr<RecordingIssues> issues() const { return issues_; }
     bool takeResult(Result& out);
 private:
-    void run(std::filesystem::path workDir, std::filesystem::path zipPath);
+    void run(std::filesystem::path workDir, Result result);
     std::shared_ptr<RecordingIssues> issues_ = std::make_shared<RecordingIssues>();
     std::thread thread_;
     std::mutex mutex_;

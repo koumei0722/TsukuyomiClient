@@ -24,19 +24,7 @@ enum class Site {
     PeerUpdateSite,
     CompressionPeerSite,
     CompressionFieldsSite,
-    EnableEncryption,
-    RakPeerCreateSite,
-    RakPeerStartupSite,
-    RakPeerConnectSite,
-    RakPeerShutdownSite,
-    RakPeerReceiveSite,
-    RakPacketGuidSite,
-    RakPacketDataSite,
-    RakPeerDeallocSite,
-    RakNetPeerSendSite,
-    RakNetPeerAddressSite,
     NetherNetIdentityCtorSite,
-    ClientHandshakeSecretSite,
     CreatePacket,
     BinaryStreamVtableSite,
     NetworkSystemSendSite,
@@ -69,6 +57,7 @@ enum class Site {
     LevelContainerWeakRefSite,
     ContainerNameAt,
     ContainerCustomNameAt,
+    ContainerNameMakeSite,
     MinecraftGameUpdate,
     FriendWorldJoinHandler,
     FriendWorldJoinerCtor,
@@ -96,8 +85,6 @@ enum class Site {
     GamePlayerChunkRadiusSite,
     GameDisconnectSite,
     GameBlobStatusSite,
-    GamePlayerOpenInventory,
-    GamePlayerRespawnReady,
     GamePlayerSpawnSite,
     GamePlayerRespawnHandler,
     GamePlayerInitializedSite,
@@ -241,6 +228,8 @@ enum class Site {
     FieldPossessZ4F,
     FieldPossessZPL,
     FieldPossessZAbility,
+    GamePlayerRespawnReady,
+    GamePlayerOpenInventory,
     FieldScBsM,
     FieldScBsH,
     FieldScBsSh,
@@ -276,10 +265,6 @@ enum class Site {
     FieldScCoPsh2,
     FieldScCoType0,
     FieldScCoLine0,
-    ScCommandDataset,
-    FieldScHsH,
-    FieldScHsP,
-    FieldScHsS,
     FieldScVwT,
     FieldScVwI,
     FieldScPlN,
@@ -301,8 +286,8 @@ enum class Site {
     SkinReadJsonCtor,
     SkinReadJsonDestroy,
     BotScreenStackFlush,
-    ContainerOpenActorLock,
     BotAbilitiesApply,
+    ContainerOpenActorLock,
     FieldTcLcN,
     FieldTcLcS,
     FieldTcScB,
@@ -528,8 +513,6 @@ enum class Site {
     FieldRpApMode,
     FieldRpApMeta,
     FieldRpItemRestoreFn,
-    FieldRpSndNameFn,
-    FieldRpSndNameCall,
     FieldRpSndMap,
     FieldRpSndMapHead,
     FieldRpSndUndefined,
@@ -562,20 +545,24 @@ inline constexpr SiteInfo kSites[] = {
     {Site::PeerSendSite, L"PeerSendSite", L"peer sendPacket fields (Bot)",
      "41 80 BE 99 01 00 00 00 75 ? 49 8B 8E 18 01 00 00 48 85 C9 74 ? 44 8B 47 0C 44 8B 4F 28 48 8B 01 48 8B 40 08 4C 8B 15 ? ? ? ? 48 8B 55 D0"},
     {Site::SenderToServerSite, L"SenderToServerSite", L"server connection vector fields (Bot)",
-     "80 79 28 00 0F 85 ? ? ? ? 48 89 D6 48 8B 79 20 48 8B 87 E8 00 00 00 48 3B 87 F0 00 00 00 74 ? 4C 8B 20 41 0F 10 04 24"},
+     "80 79 ? 00 0F 85 ? ? ? ? 48 8B 79 ? 48 8B 87 ? ? 00 00 48 3B 87 ? ? 00 00 74 ?"},
     {Site::SenderSubIdSite, L"SenderSubIdSite", L"sender SubClientId field (Bot)",
-     "0F B6 41 18 88 42 10 80 79 28 00 0F 85 ? ? ? ? 48 89 D6 48 8B 79 20 48 8B 87 E8 00 00 00"},
+     "0F B6 41 ? 88 42 ? 80 79 ? 00 74 ? 48 8B 05 ? ? ? ? C7 00 DE C0 AD DE 80 79 ? 00 0F "
+     "85"},
     {Site::NetherNetCreateTransport, L"NetherNetCreateTransport", L"NetherNet transport factory (Bot extra connections)",
-     "55 41 56 56 57 53 48 81 EC 10 0D 00 00 48 8D AC 24 80 00 00 00 48 C7 85 88 0C 00 00 "
-     "FE FF FF FF 4C 89 CB 4D 89 C6"},
+     "55 41 56 56 57 53 48 81 EC ? ? 00 00 48 8D AC 24 80 00 00 00 48 C7 85 ? ? 00 00 FE "
+     "FF FF FF 4C 89 CB 4D 89 C6 48 89 D6 48 89 CF 8B 05 ? ? ? ? 8D 48 01 89 0D ? ? ? ? 85 "
+     "C0 75 ?"},
     {Site::NetherNetPeerSendSite, L"NetherNetPeerSendSite", L"NetherNet peer send (Bot extra connections)",
      "31 D2 41 83 F8 01 0F 94 C2 48 8B 41 28 4C 8B 41 48 4C 8B 51 40 4C 89 54 24 40 0F 10 41 30 0F 29 44 24 30 48 8B 88 E8 00 00 00 48 8B 01 48 8B 40 08 89 54 24 20 48 8D 54 24 30"},
     {Site::NetherNetConnectFlagSite, L"NetherNetConnectFlagSite", L"NetherNet trickle ICE flag (Bot extra connections)",
-     "48 8B 8E E8 00 00 00 48 8B 01 80 BE E1 04 00 00 01 75 ? 48 8B 80 90 00 00 00 FF 15 ? ? ? ? 90 EB ? 48 8B 80 88 00 00 00 FF 15 ? ? ? ? 90"},
+     "48 8B 8E ? ? 00 00 48 8B 01 80 BE ? ? ? ? 01 75 ? 48 8B 80 ? ? 00 00 FF 15 ? ? ? ? "
+     "90 EB ? 48 8B 80 ? ? 00 00 FF 15"},
     {Site::NetherNetSetSignalingSite, L"NetherNetSetSignalingSite", L"NetherNet signaling slot (Bot extra connections)",
-     "48 8B 8E E8 00 00 00 48 8B 01 48 8B 40 40 48 8D 55 10 FF 15 ? ? ? ? 90 48 8B 7D 18"},
+     "48 8B 8E ? ? 00 00 48 8B 01 48 8B 40 ? 4C 8B 85 ? ? ? ? 41 0F 10 80"},
     {Site::NetherNetOpenSessionSite, L"NetherNetOpenSessionSite", L"NetherNet open session slot (Bot extra connections)",
-     "48 8B 01 48 8B 40 20 48 8D 55 D0 4C 8D 45 C0 FF 15 ? ? ? ? 90 48 8B 45 20 48 8B 70 08 48 85 F6"},
+     "48 8B 01 48 8B 40 ? 48 8D 55 D0 4C 8D 45 C0 FF 15 ? ? ? ? 90 48 8B 85 ? ? ? ? 48 8B "
+     "70 08 48 85 F6"},
     {Site::NetherNetAvailableSite, L"NetherNetAvailableSite", L"NetherNet available slot (Bot extra connections)",
      "48 8B 43 28 4C 8B 43 48 48 8B 4B 40 48 89 4D E0 0F 10 43 30 0F 29 45 D0 48 8B 88 E8 00 00 00 48 8B 01 48 8B 40 10 4C 8D 65 D0 4C 8D 75 FC 4C 89 E2"},
     {Site::NetherNetReadSite, L"NetherNetReadSite", L"NetherNet read slot (Bot extra connections)",
@@ -583,11 +570,15 @@ inline constexpr SiteInfo kSites[] = {
     {Site::HttpSignalingVtableSite, L"HttpSignalingVtableSite", L"HttpSignalingClient vtable (Bot extra connections)",
      "48 8D 05 ? ? ? ? 48 89 06 48 C7 45 C8 00 00 00 00 48 C7 45 D0 0D 00 00 00 48 C7 45 D8 0F 00 00 00 48 B8 48 74 74 70 53 69 67 6E 48 89 45 C0"},
     {Site::HttpSignalingPeerIdSite, L"HttpSignalingPeerIdSite", L"HttpSignalingClient peer id (Bot extra connections)",
-     "48 89 86 58 01 00 00 C6 86 68 01 00 00 01 0F 28 45 50 0F 28 4D 60 0F 11 8E 80 01 00 00 0F 11 86 70 01 00 00 48 C7 45 60 00 00 00 00 48 C7 45 68 0F 00 00 00 C6 45 50 00"},
+     "48 89 86 ? ? 00 00 C6 86 ? ? 00 00 01 0F 28 85 ? ? ? ? 0F 28 8D ? ? ? ? 0F 11 8E"},
     {Site::RequestNetworkSettingsSite, L"RequestNetworkSettingsSite", L"network protocol version (Bot extra connections)",
-     "48 8D 05 ? ? ? ? 48 89 44 24 28 48 B8 ? ? ? ? 01 00 00 00 48 89 44 24 58 48 8B 4E 78"},
+     "48 8D 05 ? ? ? ? 48 89 44 24 28 48 B8 ? ? ? ? 01 00 00 00 48 89 44 24 58 48 8B 8E ? "
+     "? ? ? 48 8B 01"},
     {Site::NetworkConnectionCreateSite, L"NetworkConnectionCreateSite", L"NetworkConnection constructor (Bot extra connections)",
-     "E8 ? ? ? ? 90 4C 8B BE 48 01 00 00 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA E0 01 00 00 FF 15 ? ? ? ? 90 49 89 C4 48 85 C0 0F 84 ? ? ? ? C6 45 08 00 48 8B 4D 60 80 79 28 01 75 ? 8B 01 89 45 E0 0F 10 41 08 0F 10 49 18 0F 11 4D F8 0F 11 45 E8 48 C7 41 18 00 00 00 00 48 C7 41 20 0F 00 00 00 C6 41 08 00 C6 45 08 01 48 8D 86 14 02 00 00 0F 28 45 20 0F 29 45 10 0F 57 C0 0F 29 45 20 0F 29 45 30 48 8B 8E 38 01 00 00 48 85 C9 74 ? F0 FF 41 08 48 8B 8E 38 01 00 00 EB ? 31 C9 48 8B 96 30 01 00 00 48 89 55 30 48 89 4D 38 48 8B 8E 40 01 00 00 48 89 4D 40 0F 10 0B 0F 29 4D D0 0F 11 03 48 8D 4D E0 48 89 4C 24 40 48 8D 4D 10 48 89 4C 24 38 48 89 44 24 30 4C 89 7C 24 28 48 8D 45 30 48 89 44 24 20 4C 8D 45 D0 4C 89 E1 48 89 FA 45 89 F1 4C 89 65 68 E8 ? ? ? ? 90 48 8B 45 68"},
+     "48 8B 05 ? ? ? ? 48 8D 4D ? 31 D2 49 89 F8 FF 15 ? ? ? ? 90 EB ? 31 C9 48 8B 96 ? ? "
+     "00 00 48 8B 05 ? ? ? ? 48 89 55 ? 48 89 4D ? 0F 29 45 ? 48 8D 4D ? 4C 8D 4D ? 31 D2 "
+     "49 89 F8 FF 15 ? ? ? ? 90 4C 8B BE ? ? 00 00 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 "
+     "BA ? ? 00 00 FF 15"},
     {Site::NetworkConnectionOptionsSite, L"NetworkConnectionOptionsSite", L"NetworkConnection optional argument (Bot extra connections)",
      "48 8B 8D 80 00 00 00 80 79 28 01 75 ? 8B 01 89 87 B0 01 00 00 0F 11 87 C8 01 00 00 0F 11 87 B8 01 00 00 0F 10 41 08 0F 10 49 18 0F 11 8F C8 01 00 00 0F 11 87 B8 01 00 00 48 C7 41 18 00 00 00 00 48 C7 41 20 0F 00 00 00 C6 41 08 00 C6 87 D8 01 00 00 01"},
     {Site::NetworkConnectionDestroySite, L"NetworkConnectionDestroySite", L"NetworkConnection destructor (Bot extra connections)",
@@ -597,38 +588,15 @@ inline constexpr SiteInfo kSites[] = {
     {Site::CompressionPeerSite, L"CompressionPeerSite", L"compression peer of a connection (Bot extra connections)",
      "48 8B 88 ? ? ? ? 48 85 C9 0F 84 ? ? ? ? 4C 8B B0 ? ? ? ? F0 FF 41 0C"},
     {Site::CompressionFieldsSite, L"CompressionFieldsSite", L"compression settings fields (Bot extra connections)",
-     "66 83 7F 32 FF 41 0F 95 46 58 41 89 46 68 66 41 C7 46 6C 00 00 41 C7 46 70 00 00 00 00 66 41 C7 46 74 00 00 41 C7 46 78 00 00 00 00 48 85 DB 74 ?"},
-    {Site::EnableEncryption, L"EnableEncryption", L"Bedrock encryption (Bot extra connections)",
-     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 48 89 D7 48 89 CE 48 8B 49 08 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 84 C0"},
-    {Site::RakPeerCreateSite, L"RakPeerCreateSite", L"RakPeer factory (Bot extra connections)",
-     "48 83 3D ? ? ? ? 00 75 ? 48 8D 05 ? ? ? ? 48 89 05 ? ? ? ? 48 8D 4D 70 E8 ? ? ? ? 90 48 8B 7D 78 48 8B B5 A0 01 00 00 48 8B 8E 28 04 00 00 48 89 BE 28 04 00 00 48 85 C9 74 ? 48 8B 85 68 01 00 00 48 8B 00 FF 15 ? ? ? ? 90 48 8B BE 28 04 00 00 48 8B 45 70 48 8B 8D 68 01 00 00 48 89 01 48 8D 15 ? ? ? ? 48 8D 5D A8 41 B8 88 00 00 00 48 89 D9 E8 ? ? ? ? 48 8B 07 48 8B 80 B0 01 00 00 48 89 F9 BA 10 27 00 00 49 89 D8 FF 15 ? ? ? ? 90 48 8B 85 A0 01 00 00 48 8B 88 28 04 00 00 48 8B 01 48 8B 80 50 01 00 00 B2 01 FF 15 ? ? ? ? 90"},
-    {Site::RakPeerStartupSite, L"RakPeerStartupSite", L"RakPeer::Startup (Bot extra connections)",
-     "8B 53 0C 49 8B 06 48 8B 40 10 C7 44 24 20 61 79 FE FF 4C 8D 45 E0 4C 89 F1 41 B9 01 "
-     "00 00 00 FF 15 ? ? ? ?"},
-    {Site::RakPeerConnectSite, L"RakPeerConnectSite", L"RakPeer::Connect (Bot extra connections)",
-     "48 8B 01 48 8B 40 ? 4C 8B 15 ? ? ? ? 89 54 24 30 C7 44 24 48 00 00 00 00 C7 44 24 40 ? ? ? ? C7 44 24 38 ? ? ? ? 48 C7 44 24 28 00 00 00 00 C7 44 24 20 00 00 00 00 48 89 F2 45 31 C9 41 FF D2"},
-    {Site::RakPeerShutdownSite, L"RakPeerShutdownSite", L"RakPeer::Shutdown (Bot extra connections)",
-     "48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 ? 31 D2 FF 15 ? ? ? ? 48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 ? BA ? ? ? ? 45 31 C0 41 B9 ? ? ? ? FF 15"},
-    {Site::RakPeerReceiveSite, L"RakPeerReceiveSite", L"RakPeer::Receive (Bot extra connections)",
-     "48 8B 8E 28 04 00 00 48 8B 01 48 8B 80 C8 00 00 00 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 49 89 C5 8B 88 98 00 00 00 8D 81 00 00 00 E0 3D 00 00 00 E0 77 ?"},
-    {Site::RakPacketGuidSite, L"RakPacketGuidSite", L"RakNet Packet guid (Bot extra connections)",
-     "49 8B 95 88 00 00 00 48 89 95 28 01 00 00 45 0F B7 85 90 00 00 00 66 44 89 85 30 01 00 00 C7 85 B8 01 00 00 00 00 00 00 81 FF 8D 00 00 00"},
-    {Site::RakPacketDataSite, L"RakPacketDataSite", L"RakNet Packet data (Bot extra connections)",
-     "41 8B 9D 9C 00 00 00 83 C3 07 C1 EB 03 FF CB 4D 8B BD A0 00 00 00 66 0F 7F B5 40 03 00 00 41 BE 0F 00 00 00"},
-    {Site::RakPeerDeallocSite, L"RakPeerDeallocSite", L"RakPeer::DeallocatePacket (Bot extra connections)",
-     "48 8B 8E 28 04 00 00 48 8B 01 48 8B 80 D0 00 00 00 4C 89 EA FF 15 ? ? ? ? 90 80 7D D8 01"},
-    {Site::RakNetPeerSendSite, L"RakNetPeerSendSite", L"RakNet peer send (Bot extra connections)",
-     "BA 03 00 00 00 83 FD 03 77 0C 89 E8 48 8D 15 ? ? ? ? 8B 14 82 44 8B 43 10 41 FF C0 48 83 BF ? ? ? ? 10 72 07 48 8B B7 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 4C 8D 4C 24 48 4C 89 4C 24 30 89 54 24 20 C7 44 24 40 00 00 00 00 C6 44 24 38 00 C6 44 24 28 00 48 89 F2 41 B9 ? ? ? ? FF 15"},
-    {Site::RakNetPeerAddressSite, L"RakNetPeerAddressSite", L"RakNet peer remote address (Bot extra connections)",
-     "48 8B 49 ? 0F 10 46 ? 0F 29 44 24 20 48 8B 01 48 8B 80 ? ? ? ? 48 8D BC 24 ? ? ? ? 4C 8D 44 24 20 48 89 FA FF 15"},
+     "66 83 7F 32 FF 8B 47 30 41 0F 95 46 ? 41 89 46 ? 66 41 C7 46 ? 00 00 48 8B 85 ? ? ? "
+     "? 49 89 46 ? 0F B6 85 ? ? ? ? 41 88 46 ? 41 C7 46 ? 00 00 00 00"},
     {Site::NetherNetIdentityCtorSite, L"NetherNetIdentityCtorSite", L"the game's WebRTC identity (Bot switching to a bot on its own connection)",
      "4C 89 85 C0 00 00 00 48 89 D7 48 89 CE 48 8D 05 ? ? ? ? 48 89 01 48 8D 59 08 48 89 D9 BA 05 00 00 00 E8 ? ? ? ? 90 48 8D 46 58 48 89 85 98 00 00 00 0F 57 C0"},
-    {Site::ClientHandshakeSecretSite, L"ClientHandshakeSecretSite", L"the game's key exchange (Bot switching on RakNet servers)",
-     "4C 8B B6 A0 00 00 00 48 8D 95 00 01 00 00 4C 89 F9 E8 ? ? ? ? 90 48 8D 8D D0 01 00 00 48 8D 95 00 01 00 00 41 B8 05 00 00 00 E8 ? ? ? ? 90 48 8D 55 30 4C 8D 85 D0 01 00 00 4C 89 F1 E8 ? ? ? ? 90 48 8D 05 ? ? ? ? 48 89 85 D0 01 00 00 48 8B 8D F8 01 00 00"},
     {Site::CreatePacket, L"CreatePacket", L"the game's packet factory (Bot packets)",
      "56 48 83 EC 20 48 89 CE 81 FA ? ? 00 00 77 ? 89 D0 48 8D 0D ? ? ? ? 48 63 04 81 48 01 C8 FF E0"},
     {Site::BinaryStreamVtableSite, L"BinaryStreamVtableSite", L"the game's BinaryStream (Bot packets)",
-     "48 8D 05 ? ? ? ? 49 89 84 24 90 01 00 00 48 89 4D 18 49 89 8C 24 D8 01 00 00 49 8D 84 24 E0 01 00 00 48 89 45 28 41 0F 11 B4 24 E0 01 00 00"},
+     "48 8D 05 ? ? ? ? 49 89 86 90 01 00 00 48 89 4D ? 49 89 8E D8 01 00 00 49 8D 86 E0 01 "
+     "00 00 48 89 45 ? 41 0F 11 B6 E0 01 00 00"},
     {Site::NetworkSystemSendSite, L"NetworkSystemSendSite", L"the game's packet serialization context (Bot packets)",
      "4C 8B B3 38 02 00 00 48 89 8B B8 01 00 00 48 89 83 C0 01 00 00 48 C7 83 C8 01 00 00 00 00 00 00 48 8B 06 48 8B 40 08 48 89 F1 FF 15 ? ? ? ? 90 49 8B 0E 4C 8B 49 08 48 8D 55 58 4C 89 F1 41 89 C0 4C 89 C8 FF 15 ? ? ? ? 90 4C 8B BB 30 02 00 00 4C 8B 65 58 44 0F B6 76 10"},
     {Site::TransactionFromType, L"TransactionFromType", L"the game's inventory transaction factory (Bot actions)",
@@ -640,7 +608,7 @@ inline constexpr SiteInfo kSites[] = {
      "66 41 89 46 10 48 8D 05 ? ? ? ? 49 89 06 0F B6 46 18"},
 
     {Site::BlockNetworkIdSite, L"BlockNetworkIdSite", L"block network id field (Bot actions)",
-     "48 8B 46 18 48 85 C0 74 ? 8B 80 14 01 00 00 89 43 38 48 89 5D F8 48 8D 43 40"},
+     "48 8B 46 18 48 85 C0 74 ? 8B 80 ? ? ? ? 89 43 38 48 89 5D F8 48 8D 43 40"},
 
     {Site::PathFinderSite, L"PathFinderSite", L"the game's pathfinder (Bot walk path)",
      "48 8D 4D B8 48 89 C2 4D 89 F0 E8 ? ? ? ? 90 4C 8D 05 ? ? ? ? 48 8D 95 50 01 00 00 48 89 "
@@ -653,131 +621,31 @@ inline constexpr SiteInfo kSites[] = {
     {Site::BlockSourceCtorSite, L"BlockSourceCtorSite", L"the game's BlockSource constructor (Bot walk path)",
      "0F 57 F6 0F 11 71 08 48 8D 05 ? ? ? ? 48 89 01 E8 ? ? ? ? 41 89 46 18 45 88 6E 1C 45 88 7E 1D 45 88 66 1E 49 89 76 20 49 89 5E 28 49 89 7E 30 0F B7 87 CA 00 00 00 66 41 89 46 38"},
     {Site::DimensionChunkSourceSite, L"DimensionChunkSourceSite", L"the dimension's chunk source field (Bot walk path)",
-     "56 48 83 EC 20 48 89 CE 48 8B 8A D8 01 00 00 48 85 C9 75 ? C7 04 25 00 00 00 00 DE C0 AD DE 48 8B 01 48 8B 40 10 FF 15 ? ? ? ? 84 C0 75 ? 48 8B 4E 10 C6 01 00 48 83 C4 20 5E C3"},
+     "56 48 83 EC 20 48 89 CE 48 8B 8A ? ? ? ? 48 85 C9 75 ? 48 8B 05 ? ? ? ? C7 00 DE C0 AD DE 48 8B 8A "
+     "? ? ? ? 48 8B 01 48 8B 40 10"},
 
     {Site::SubChunkAskSite, L"SubChunkAskSite", L"the game's sub-chunk request queue (Bot walk path for far bots)",
-     "42 83 7C 23 18 02 75 ? 42 0F BE 44 23 61 8B 4D A0 8B 55 A4 89 4D F8 89 45 FC 89 55 00 4C 8B B6 "
-     "00 11 00 00 4D 85 F6 74 ? 48 89 F1 4C 8D 7D B4 4C 89 FA E8 ? ? ? ? 49 8B 0E 4C 89 FA 4C 8D "
-     "45 F8 E8 ? ? ? ? 90 41 88 C7 49 8B 0E 48 8D 55 B4 4C 8D 45 F8 4D 89 F1 E8 ? ? ? ? 90 41 "
-     "84 C7 75 ? 49 8B 0E 48 8D 55 B4 4C 8D 45 F8 4D 89 F1 E8 ? ? ? ? 90"},
+     "42 83 7C 23 18 02 75 ? 42 0F BE 44 23 ? 8B 4D A0 8B 55 A4 89 4D D0 89 45 D4 89 55 D8 4C 8B B6 ? ? ? "
+     "? 4D 85 F6 74 ? 48 89 F1 4C 8D 7D B4 4C 89 FA E8 ? ? ? ? 49 8B 0E 4C 89 FA"},
 
     {Site::TerrainHandlerCtor, L"TerrainHandlerCtor", L"the game's chunk receiver constructor (Bot walk path for far bots)",
-     "55 41 57 41 56 41 54 56 57 53 48 81 EC 10 01 00 00 48 8D AC 24 80 00 00 00 0F 29 B5 "
-     "80 00 00 00 48 C7 45 78 FE FF FF FF 48 89 D6 48 89 CB 48 8D 05 ? ? ? ? 48 89 01 "
-     "48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 18 00 00 00 FF 15 ? ? ? ? 48 85 C0 "
-     "0F 84 ? ? ? ? 49 BE 01 00 00 00 01 00 00 00 4C 89 70 08 48 8D 0D ? ? ? ? 48 "
-     "89 08 48 89 C1 48 83 C1 10 C6 40 10 01 48 89 4B 08 48 89 43 10 48 8D 05 ? ? ? ? "
-     "48 89 03 48 8D 43 18 48 89 45 F8 0F 57 C0 0F 11 43 18 48 8B 46 58 48 89 43 18 48 8B "
-     "46 60 48 89 5D 68 48 89 43 20 0F 11 46 58 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 "
-     "BA 78 02 00 00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 4C 89 77 08 "
-     "48 8D 1D ? ? ? ? 48 89 1F 48 89 7D 70 48 83 C7 10 41 B8 68 02 00 00 48 89 F9 31 "
-     "D2 E8 ? ? ? ? 90 48 89 F9 E8 ? ? ? ? 90 48 8B 45 68 48 8D 48 28 48 89 4D 00 "
-     "48 89 78 28 48 8B 4D 70 48 89 48 30 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 78 "
-     "02 00 00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 4C 89 77 08 48 89 "
-     "1F 48 89 7D 70 48 83 C7 10 41 B8 68 02 00 00 48 89 F9 31 D2 E8 ? ? ? ? 90 48 89 "
-     "F9 E8 ? ? ? ? 90 48 8B 55 68 48 89 7A 38 48 8B 45 70 48 89 42 40 0F 57 C0 0F 11 "
-     "42 48 48 8B 46 30 48 89 42 58 0F 11 42 60 48 8B 46 40 48 85 C0 74 ? F0 FF 40 08 48 "
-     "8B 46 40 EB ? 31 C0 48 8B 4E 38 48 89 4A 60 48 89 42 68 48 8B 46 48 48 89 42 70 48 "
-     "85 C9 0F 84 ? ? ? ? 80 39 00 0F 84 ? ? ? ? 48 8B 46 20 48 89 42 78 0F 11 82 "
-     "80 00 00 00 48 83 7E 08 00 74 ? 48 8B 06 48 89 82 80 00 00 00 48 8B 46 08 48 89 82 "
-     "88 00 00 00 F0 FF 40 0C 48 8D 42 38 48 89 45 08 48 8D 42 48 48 89 45 10 48 8D 42 50 "
-     "48 89 45 18 48 8D 42 60 48 89 45 20 48 8B 46 10 48 89 82 90 00 00 00 48 8B 46 18 48 "
-     "89 82 98 00 00 00 48 8B 46 28 48 89 82 A0 00 00 00 48 8B 46 50 48 89 82 A8 00 00 00 "
-     "48 8D 82 B0 00 00 00 48 89 45 28 0F 11 82 B0 00 00 00 0F 11 82 B9 00 00 00 66 C7 82 "
-     "C9 00 00 00 01 00 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 18 00 00 00 FF 15 ? "
-     "? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 48 8B 4D 68 48 8D 81 D0 00 00 00 48 "
-     "89 45 B0 4C 89 77 08 4C 8D 3D ? ? ? ? 4C 89 3F 48 89 F8 48 83 C0 10 C6 47 10 01 "
-     "48 89 81 D0 00 00 00 48 89 B9 D8 00 00 00 C6 81 E0 00 00 00 00 C7 81 E8 00 00 00 00 "
-     "00 00 00 0F 57 C0 0F 11 81 F0 00 00 00 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA "
-     "28 00 00 00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 48 8B 45 68 48 "
-     "8D 88 F0 00 00 00 48 89 4D 70 48 89 3F 48 89 7F 08 48 89 B8 F0 00 00 00 48 8D 88 00 "
-     "01 00 00 48 89 4D 60 0F 57 C0 0F 11 80 00 01 00 00 48 C7 80 10 01 00 00 00 00 00 00 "
-     "48 C7 80 18 01 00 00 07 00 00 00 48 C7 80 20 01 00 00 08 00 00 00 C7 80 E8 00 00 00 "
-     "00 00 80 3F 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 80 00 00 00 FF 15 ? ? ? "
-     "? 90 48 89 C3 48 85 C0 0F 84 ? ? ? ? 4C 8B 65 68 49 8B 8C 24 00 01 00 00 49 8B "
-     "94 24 10 01 00 00 48 29 CA 74 ? 48 81 FA 00 10 00 00 72 ? 48 8B 41 F8 48 83 C1 F8 "
-     "48 29 C1 48 83 F9 20 0F 83 ? ? ? ? 48 83 C2 27 48 89 C1 E8 ? ? ? ? 49 8D 84 "
-     "24 E8 00 00 00 48 89 45 B8 49 89 9C 24 00 01 00 00 48 89 D8 48 83 E8 80 49 89 84 24 "
-     "08 01 00 00 49 89 84 24 10 01 00 00 48 89 3B 48 89 7B 08 48 89 7B 10 48 89 7B 18 48 "
-     "89 7B 20 48 89 7B 28 48 89 7B 30 48 89 7B 38 48 89 7B 40 48 89 7B 48 48 89 7B 50 48 "
-     "89 7B 58 48 89 7B 60 48 89 7B 68 48 89 7B 70 48 89 7B 78 41 C7 84 24 28 01 00 00 00 "
-     "00 00 00 0F 57 C0 41 0F 11 84 24 30 01 00 00 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 "
-     "08 BA 10 01 00 00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 48 8B 45 "
-     "68 48 8D 88 30 01 00 00 48 89 4D 70 48 89 3F 48 89 7F 08 48 89 B8 30 01 00 00 48 8D "
-     "88 40 01 00 00 48 89 4D 60 0F 57 C0 0F 11 80 40 01 00 00 48 C7 80 50 01 00 00 00 00 "
-     "00 00 48 C7 80 58 01 00 00 07 00 00 00 48 C7 80 60 01 00 00 08 00 00 00 C7 80 28 01 "
-     "00 00 00 00 80 3F 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 80 00 00 00 FF 15 ? "
-     "? ? ? 90 48 89 C3 48 85 C0 0F 84 ? ? ? ? 4C 8B 65 68 49 8B 8C 24 40 01 00 00 "
-     "49 8B 94 24 50 01 00 00 48 29 CA 74 ? 48 81 FA 00 10 00 00 72 ? 48 8B 41 F8 48 83 "
-     "C1 F8 48 29 C1 48 83 F9 20 0F 83 ? ? ? ? 48 83 C2 27 48 89 C1 E8 ? ? ? ? 49 "
-     "89 9C 24 40 01 00 00 48 89 D8 48 83 E8 80 49 89 84 24 48 01 00 00 49 89 84 24 50 01 "
-     "00 00 48 89 3B 48 89 7B 08 48 89 7B 10 48 89 7B 18 48 89 7B 20 48 89 7B 28 48 89 7B "
-     "30 48 89 7B 38 48 89 7B 40 48 89 7B 48 48 89 7B 50 48 89 7B 58 48 89 7B 60 48 89 7B "
-     "68 48 89 7B 70 48 89 7B 78 0F 57 C0 41 0F 11 84 24 68 01 00 00 49 C7 84 24 78 01 00 "
-     "00 00 00 00 00 48 8B 46 68 49 89 84 24 70 01 00 00 48 8B 46 70 49 89 84 24 78 01 00 "
-     "00 0F 11 46 68 48 8B 46 78 49 89 84 24 80 01 00 00 48 C7 46 78 00 00 00 00 41 0F 11 "
-     "84 24 88 01 00 00 48 8B 86 68 01 00 00 48 85 C0 74 ? F0 FF 40 08 48 8B 86 68 01 00 "
-     "00 EB ? 31 C0 48 8B 8E 60 01 00 00 49 89 8C 24 88 01 00 00 49 89 84 24 90 01 00 00 "
-     "48 8B 86 70 01 00 00 49 89 84 24 98 01 00 00 48 85 C9 0F 84 ? ? ? ? 80 39 00 0F "
-     "84 ? ? ? ? 48 8B 86 90 00 00 00 49 89 84 24 B0 01 00 00 0F 10 86 80 00 00 00 41 "
-     "0F 11 84 24 A0 01 00 00 0F 57 C0 41 0F 11 84 24 B8 01 00 00 48 8B 86 A0 00 00 00 48 "
-     "85 C0 74 ? F0 FF 40 08 48 8B 86 A0 00 00 00 EB ? 31 C0 48 8B 8E 98 00 00 00 49 89 "
-     "8C 24 B8 01 00 00 49 89 84 24 C0 01 00 00 48 8B 86 A8 00 00 00 49 89 84 24 C8 01 00 "
-     "00 48 85 C9 0F 84 ? ? ? ? 80 39 00 0F 84 ? ? ? ? 48 8B 86 B0 00 00 00 49 89 "
-     "84 24 D0 01 00 00 48 8B 86 B8 00 00 00 48 C7 86 B8 00 00 00 00 00 00 00 49 89 84 24 "
-     "D8 01 00 00 0F 57 F6 41 0F 11 B4 24 E0 01 00 00 48 8B 86 C0 00 00 00 48 85 C0 74 ? "
-     "49 8D 94 24 E0 01 00 00 48 8D BE C0 00 00 00 48 8B 00 48 89 F9 FF 15 ? ? ? ? 48 "
-     "8B 07 EB ? 31 C0 48 C7 86 C0 00 00 00 00 00 00 00 49 89 84 24 E0 01 00 00 41 0F 11 "
-     "B4 24 20 02 00 00 48 8B 86 00 01 00 00 48 85 C0 74 ? 49 8D 94 24 20 02 00 00 48 8D "
-     "BE 00 01 00 00 48 8B 00 48 89 F9 FF 15 ? ? ? ? 48 8B 07 EB ? 31 C0 49 8D 8C 24 "
-     "28 01 00 00 48 89 4D C0 49 8D 8C 24 68 01 00 00 48 89 4D 60 49 8D 8C 24 70 01 00 00 "
-     "48 89 4D C8 49 8D 8C 24 88 01 00 00 48 89 4D D0 49 8D 8C 24 A0 01 00 00 48 89 4D D8 "
-     "48 C7 86 00 01 00 00 00 00 00 00 49 89 84 24 20 02 00 00 49 8D 84 24 60 02 00 00 48 "
-     "89 45 E0 0F 57 C0 41 0F 11 84 24 60 02 00 00 48 8B 86 40 01 00 00 49 89 84 24 60 02 "
-     "00 00 48 8B 86 48 01 00 00 49 89 84 24 68 02 00 00 0F 11 86 40 01 00 00 49 8D 84 24 "
-     "70 02 00 00 48 89 45 E8 41 0F 11 84 24 70 02 00 00 48 8B 86 50 01 00 00 49 89 84 24 "
-     "70 02 00 00 48 8B 86 58 01 00 00 49 89 84 24 78 02 00 00 0F 11 86 50 01 00 00 49 8D "
-     "84 24 80 02 00 00 48 89 45 F0 41 0F 11 84 24 80 02 00 00 48 8B 86 78 01 00 00 49 89 "
-     "84 24 80 02 00 00 48 8B 86 80 01 00 00 49 89 84 24 88 02 00 00 0F 11 86 78 01 00 00 "
-     "48 8B 86 88 01 00 00 49 89 84 24 90 02 00 00 48 C7 86 88 01 00 00 00 00 00 00 4C 8B "
-     "25 ? ? ? ? 4D 85 E4 75 ? 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 70 00 00 "
-     "00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? 48 8D 05 ? ? ? ? 48 "
-     "89 45 30 48 C7 45 38 0B 00 00 00 48 8D 55 30 48 89 F9 66 41 B8 3C 00 48 89 7D 70 E8 "
-     "? ? ? ? 90 48 8B 0D ? ? ? ? 4C 8B 65 70 4C 89 25 ? ? ? ? 48 85 C9 74 ? "
-     "48 8B 01 48 8B 00 BA 01 00 00 00 FF 15 ? ? ? ? 4C 8B 25 ? ? ? ? 48 8B 05 ? "
-     "? ? ? 48 85 C0 0F 84 ? ? ? ? 80 38 00 75 ? C7 04 25 00 00 00 00 DE C0 AD DE "
-     "48 8B 3D ? ? ? ? 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 50 01 00 00 FF 15 "
-     "? ? ? ? 90 48 89 C3 48 85 C0 0F 84 ? ? ? ? 48 89 5D 70 0F 57 C0 0F 29 45 40 "
-     "0F 29 45 30 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 20 00 00 00 FF 15 ? ? ? "
-     "? 90 48 89 C3 48 85 C0 0F 84 ? ? ? ? 48 89 5D 30 48 C7 45 40 1D 00 00 00 48 C7 "
-     "45 48 1F 00 00 00 0F 10 05 ? ? ? ? 0F 11 43 0D 0F 10 05 ? ? ? ? 0F 11 03 C6 "
-     "43 1D 00 4C 8D 4D 30 48 8B 4D 70 48 89 FA 4D 89 E0 E8 ? ? ? ? 90 48 8B 45 60 48 "
-     "8B 08 48 8B 55 70 48 89 10 48 85 C9 74 ? 48 8B 01 48 8B 00 BA 01 00 00 00 FF 15 ? "
-     "? ? ? 48 8D 1D ? ? ? ? 48 89 D9 E8 ? ? ? ? F0 48 FF 05 ? ? ? ? 48 89 "
-     "D9 E8 ? ? ? ? 48 8B 05 ? ? ? ? 48 85 C0 4C 8B 65 68 74 ? 80 38 01 75 ? 48 "
-     "8B 0D ? ? ? ? 48 85 C9 0F 84 ? ? ? ? F0 FF 41 08 48 8B 05 ? ? ? ? 48 8B "
-     "3D ? ? ? ? E9 ? ? ? ? 48 C7 45 30 00 00 00 00 C6 45 38 00 48 8D 0D ? ? ? "
-     "? E8 ? ? ? ? 80 7D 38 01 75 ? 48 8B 4D 30 E8 ? ? ? ? 48 8D 05 ? ? ? ? "
-     "49 89 04 24 48 8D 05 ? ? ? ? 49 89 84 24 98 02 00 00"},
+     "55 41 57 41 56 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 0F 29 75 00 48 C7 45 F8 FE FF FF FF 48 "
+     "89 D6 48 89 CF E8 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 07 48 8D 05 ? ? ? ?"},
     {Site::TerrainHandlerTick, L"TerrainHandlerTick", L"the game's chunk receiver tick (Bot walk path for far bots)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 50 FE FF FF FF 48 89 CE E8 ? ? ? ? 48 89 C7 E8"},
     {Site::TerrainLevelDimension, L"TerrainLevelDimension", L"the game's getOrCreateDimension (Bot walk path for far bots)",
-     "48 8B 81 20 03 00 00 48 8B 48 18 E9 ? ? ? ? 48 8B 81 20 03 00 00 48 8B 48 18 E9 ? ? "
-     "? ? 41 57"},
+     "48 8B 81 ? ? ? ? 48 8B 48 18 E9 ? ? ? ? 48 8B 81 ? ? ? ? 48 8B 48 18 E9 ? ? ? ? 41 57"},
 
     {Site::TerrainPrepareRegion, L"TerrainPrepareRegion", L"the player's chunk view tracker setup (Bot walk path for far bots)",
-     "56 57 48 83 EC 28 48 89 D7 48 89 CE E8 ? ? ? ? 48 8D 4E 08 E8 ? ? ? ? 48 8B "
-     "00 48 89 44 24 20 48 8D 8E 10 11 00 00 4C 8D 44 24 20 48 89 FA E8 ? ? ? ? E8 ? "
-     "? ? ? 48 89 C7"},
+     "56 57 48 83 EC 28 48 89 D7 48 89 CE E8 ? ? ? ? 48 8D 4E 08 E8 ? ? ? ? 48 8B 00 48 89 44 24 20 48 8D "
+     "8E ? ? ? ? 4C 8D 44 24 20 48 89 FA E8 ? ? ? ? E8 ? ? ? ?"},
     {Site::TerrainTrackerMove, L"TerrainTrackerMove", L"the chunk view tracker move (Bot walk path for far bots)",
      "56 57 55 53 48 81 EC A8 00 00 00 0F 29 B4 24 90 00 00 00 48 8B 05 ? ? ? ? 48 31 E0 48 89 84 24 88 00 00 00 48 8B 41 18 48 85 C0 0F 84 ? ? ? ? 44 89 C3 48 89 D7 48 89 CE F3 0F 10 B4 24 F0 00 00 00 8B 0A C1 F9 04"},
 
     {Site::TerrainDestroyRegion, L"TerrainDestroyRegion", L"the player's chunk view tracker teardown (Bot walk path for far bots)",
-     "56 57 53 48 83 EC 20 48 89 CE 48 8B B9 40 0F 00 00 48 8B 99 48 0F 00 00 48 39 DF 75 "
-     "? EB ? 90 48 83 C7 08 48 39 DF 74 ? 48 8B 0F 48 85 C9 74 ? 48 8B 01 48 8B 40 08 "
-     "FF 15 ? ? ? ? EB ? 48 8B 86 40 0F 00 00 48 3B 86 48 0F 00 00 74 ? 48 89 86 48 "
-     "0F 00 00 48 8B 86 28 11 00 00 48 85 C0 74 ? 48 8B 40 28 48 8B 88 B0 03 00 00 8B 96 "
-     "1C 11 00 00 48 8B 01 48 8B 40 18 FF 15 ? ? ? ? 48 8B 8E 28 11 00 00"},
+     "56 57 53 48 83 EC 20 48 89 CE 48 8B B9 ? ? ? ? 48 8B 99 ? ? ? ? 48 39 DF 75 ? EB ? 90 48 83 C7 08 "
+     "48 39 DF 74 ? 48 8B 0F 48 85 C9 74 ? 48 8B 01 48 8B 40 08 FF 15 ? ? ? ? EB ? 48 8B 86 ? ? ? ? 48 3B "
+     "86 ? ? ? ? 74 ? 48 89 86 ? ? ? ? 48 8B 86 ? ? ? ? 48 85 C0 74 ? 48 8B 40 ?"},
     {Site::TerrainJobEnqueue, L"TerrainJobEnqueue", L"the sub-chunk job queue push (Bot walk path for far bots)",
      "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF "
      "FF 48 89 D3 49 89 CE 48 8B 42 08 48 85 C0"},
@@ -810,15 +678,12 @@ inline constexpr SiteInfo kSites[] = {
      "FF 15 ? ? ? ? 84 C0 75 E3 31 C0"},
 
     {Site::ContainerScreenOpenSite, L"ContainerScreenOpenSite", L"scene stack and factory of the container-open handler (inventory view without blocks)",
-     "48 8B 8E 98 0D 00 00 48 8B 01 48 8B 80 60 07 00 00 48 8D 95 98 00 00 00 FF 15 ? ? ? ? 48 8B "
-     "8E 98 0D 00 00 48 8B 01 48 8B 80 18 07 00 00 FF 15 ? ? ? ? 90 48 83 BE C8 05 00 00 00 0F 85 "
-     "? ? ? ? 48 89 C3"},
+     "48 8B 8E ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8D 95 ? ? ? ? FF 15 ? ? ? ? 48 8B 8E ? ? ? ? 48 8B 01 "
+     "48 8B 80 ? ? ? ? FF 15 ? ? ? ? 90 48 83 BE ? ? ? ? 00"},
 
     {Site::ContainerScreenCreateSite, L"ContainerScreenCreateSite", L"create and push of the chest screen (inventory view without blocks)",
-     "4C 8B 7F 28 49 83 FF FF 0F 84 ? ? ? ? 48 8B 85 98 00 00 00 48 85 C0 75 ? C7 04 25 00 00 00 "
-     "00 DE C0 AD DE 80 38 00 75 ? C7 04 25 00 00 00 00 DE C0 AD DE 48 8B BD A8 00 00 00 48 8D 15 ? "
-     "? ? ? 48 8D 4D 68 E8 ? ? ? ? 90 4C 89 7C 24 28 4C 89 74 24 20 48 8D 55 B8 4C 8D 45 68 48 "
-     "89 D9 49 89 F1 E8 ? ? ? ? 90 48 8B 07 48 8B 80 C8 00 00 00"},
+     "48 8D 15 ? ? ? ? 48 8D 4D 68 E8 ? ? ? ? 90 48 89 7C 24 28 4C 89 74 24 20 48 8D 55 B8 4C 8D 45 68 48 "
+     "89 D9 49 89 F1 E8 ? ? ? ? 90 49 8B 07 48 8B 80 ? ? ? ?"},
 
     {Site::SimpleContainerCtorSite, L"SimpleContainerCtorSite", L"SimpleContainer construction (inventory view without blocks)",
      "48 89 D9 B2 13 45 31 C9 48 89 5D E0 E8 ? ? ? ? 90 48 8D 1D ? ? ? ? 48 8B 45 E0 48 89 18 "
@@ -826,23 +691,23 @@ inline constexpr SiteInfo kSites[] = {
      "01 00 00 00 00 00 00 BA 02 00 00 00 4C 89 F1 E8 ? ? ? ?"},
 
     {Site::LevelContainerModelCtorSite, L"LevelContainerModelCtorSite", L"LevelContainerManagerModel constructor (inventory view without blocks)",
-     "48 8B 11 49 89 90 98 01 00 00 8B 49 08 41 89 88 A0 01 00 00 49 C7 80 A8 01 00 00 FF FF FF FF 41 "
-     "88 80 B0 01 00 00 48 8D 0D ? ? ? ? 49 89 48 10"},
+     "48 8B 10 49 89 90 ? ? ? ? 8B 40 08 41 89 80 ? ? ? ? 49 C7 80 ? ? ? ? FF FF FF FF 41 88 88 ? ? ? ? "
+     "31 C0 80 F9 3E BA ? ? ? ? 0F 45 D0 48 8D 05 ? ? ? ? 49 89 40 10"},
     {Site::LevelContainerWeakRef, L"LevelContainerWeakRef", L"level container model weak reference (inventory view without blocks)",
      "56 57 48 83 EC 28 48 89 D6 48 89 CF 48 8B 91 ? ? 00 00 48 83 FA FF 0F 84 ? ? ? ? 48 8B 87 ? ? 00 00 48 8B 88 ? ? 00 00 48 8B 01 48 8B"},
     {Site::LevelContainerWeakRefSite, L"LevelContainerWeakRefSite", L"fields of the level container weak reference (inventory view without blocks)",
      "48 C7 06 FF FF FF FF C7 46 08 00 00 00 00 48 8B 8F ? ? 00 00 48 89 4E ? 8B 8F ? ? 00 00 89 4E ? 8B 80 ? ? 00 00 89 46 ? 0F 57 C0 0F 11 46 ? EB"},
 
     {Site::ContainerNameAt, L"ContainerNameAt", L"container name at a block position (inventory view title)",
-     "55 41 57 41 56 41 54 56 57 53 48 83 EC 70 48 8D 6C 24 70 48 C7 45 F8 FE FF FF FF 4C "
-     "89 C7 48 89 D6 48 89 CB 48 8B 49 30 48 8B 91 F8 01 00 00 8B 42 08"},
+     "41 57 41 56 56 57 53 48 83 EC 30 4C 89 C7 48 89 D6 48 89 CB 48 8B 49 ? 48 8B 91 ? ? ? ? 8B 42 08"},
 
     {Site::ContainerCustomNameAt, L"ContainerCustomNameAt", L"container custom name flag at a block position (inventory view title)",
-     "55 56 57 53 48 83 EC 48 48 8D 6C 24 40 48 C7 45 00 FE FF FF FF 48 89 D6 0F 57 C0 0F "
-     "29 45 E0 48 8B 51 20 48 85 D2 0F 84 ? ? ? ?"},
+     "56 57 53 48 83 EC 30 48 89 D6 48 8B 49 ? 48 8B 91 ? ? ? ? 8B 42 08"},
+    {Site::ContainerNameMakeSite, L"ContainerNameMakeSite", L"container name constructor from a string (inventory view title)",
+     "48 8D 15 ? ? ? ? 48 89 F1 E8 ? ? ? ? 48 89 F0 48 83 C4 30 5B 5F 5E 41 5E 41 5F C3"},
     {Site::MinecraftGameUpdate, L"MinecraftGameUpdate", L"MinecraftGame::_update (bots leave with the main player outside worlds)",
-     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 04 00 00 48 8D AC 24 80 00 00 00 66 "
-     "0F 29 BD 90 03 00 00 66 0F 29 B5 80 03 00 00 48 C7 85 78 03 00 00 FE FF FF FF"},
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? 00 00 48 8D AC 24 80 00 00 00 66 44 "
+     "0F 29 85 ? ? 00 00 66 0F 29 BD ? ? 00 00 66 0F 29 B5 ? ? 00 00"},
     {Site::FriendWorldJoinHandler, L"FriendWorldJoinHandler", L"leaveGameThenJoinFriendsWorld (switching in a friend's world)",
      "56 57 48 83 EC 48 48 89 D6 48 89 CF 48 8B 05 ? ? ? ? 48 31 E0 48 89 44 24 40 48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? "
      "48 8B 8F ? ? ? ? 84 C0 4C 8D 44 24 30 48 8D 54 24 20 49 0F 45 D0 0F B6 C0 C1 E0 04 4C 8B 46 10 48 83 7E 18 10 72 03 48 8B 36 "
@@ -870,8 +735,8 @@ inline constexpr SiteInfo kSites[] = {
      "48 8D 85 ? ? ? ? 48 89 44 24 40 44 88 7C 24 38 48 8D 45 ? 48 89 44 24 30 88 4C 24 28 89 54 24 20 4C 8D 8D ? ? ? ? 48 89 BD "
      "? ? ? ? 48 89 F9 48 89 DA 4D 89 E0 E8"},
     {Site::GamePlayerHandlerHead, L"GamePlayerHandlerHead", L"the game's local player lookup in the inventory slot handler (Bot inventories)",
-     "4C 89 C3 48 89 CE 48 8B 49 ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B 4E ? 48 8B 01 48 8B 80 ? ? ? ? "
-     "FF 15 ? ? ? ? 48 89 C7 4C 8B B8 ? ? ? ? 49 8B 07 48 8B 80"},
+     "4C 89 C3 48 89 CE 48 8B 49 ? 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B 4E ? 48 "
+     "8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 89 C7 4C 8B B8 ? ? ? ? 49 8B 07 48 8B 80 ? ? ? ?"},
     {Site::GamePlayerSupplies, L"GamePlayerSupplies", L"the game's inventory container in the inventory slot handler (Bot inventories)",
      "4C 8B BF ? ? ? ? 49 8B 8F ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 90 8B 53 ? 39 D0 0F 8E ? ? ? ? 49 8B 8F ? ? ? ? 48 8B 01 "
      "48 8B 40"},
@@ -902,19 +767,23 @@ inline constexpr SiteInfo kSites[] = {
      "48 8B 47 08 48 8B 88 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 90 44 8B 70 ? 0F 10 40 ? 0F 11 45 ? F3 0F 6F 40 ? 66 0F 7F 45 ? "
      "48 8B 40 ? 48 85 C0 74 04 F0 FF 40 0C 48 89 85 ? ? ? ? 48 8B 47 08 48 8B 88 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ?"},
     {Site::GamePlayerReleaseUse, L"GamePlayerReleaseUse", L"the game's GameMode::releaseUsingItem (Bot actions)",
-     "55 41 57 41 56 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? FE FF FF FF 48 89 CE 48 8B 51 08 0F B6 82 ? ? ? ? 3C 77 0F 94 C1"},
+     "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? FE FF FF "
+     "FF 48 89 CE 48 8B 51 08 0F B6 82 ? ? ? ? 3C 77 0F 94 C1"},
     {Site::GamePlayerChunkRadiusSite, L"GamePlayerChunkRadiusSite", L"the game's chunk radius request for the local player (Bot packets)",
-     "48 8B 4E 58 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 90 48 8B 08 48 8B 91 ? ? ? ? 48 89 C1 48 89 D0 FF 15 ? ? ? ? 90 48 8B 8D ? ? ? ? 89 C2 E8"},
+     "48 8B 4E ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 90 48 8B 08 48 8B 91 ? ? ? ? 48 89 C1 48 89 D0 "
+     "FF 15 ? ? ? ? 90 48 8B 8D ? ? ? ? 89 C2 E8 ? ? ? ?"},
     {Site::GameDisconnectSite, L"GameDisconnectSite", L"the game's Disconnect for a leaving sub-client (Bot packets)",
      "C7 85 ? ? ? ? 1E 00 00 00 4C 8D 05 ? ? ? ? 4C 8D 0D ? ? ? ? 48 8D 7D ? 48 8D 95 ? ? ? ? 48 89 F9 E8"},
     {Site::GameBlobStatusSite, L"GameBlobStatusSite", L"the game's ClientCacheBlobStatus constructor (Bot packets)",
      "0F 57 C0 0F 29 45 ? 0F 29 45 ? 0F 29 45 ? 48 8D 4D ? 4C 8D 7D ? 4C 89 FA E8"},
     {Site::GamePlayerSpawnSite, L"GamePlayerSpawnSite", L"the game's PlayerSpawn handling for the local player (Bot respawn)",
-     "48 8B 4F 58 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B 07 48 8B 80 ? ? ? ? 48 89 F9 48 89 F2 FF 15 ? ? ? ? "
-     "48 8B 4F 58 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 49 89 C6 48 8B 4F 58 48 8B 01 48 8B 80 ? ? ? ? 4C 89 F2 FF 15 ? ? ? ? 41 C6 86"},
+     "48 8B 4F ? 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B 07 48 8B 80 ? ? ? ? 48 89 "
+     "F9 48 89 F2 FF 15 ? ? ? ? 48 8B 4F ? 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 49 89 C6 48 8B 4F ? 48 8B 01 "
+     "48 8B 80 ? ? ? ? 4C 89 F2 FF 15 ? ? ? ?"},
     {Site::GamePlayerRespawnHandler, L"GamePlayerRespawnHandler", L"the game's Respawn handler (Bot respawn)",
-     "41 56 56 57 53 48 83 EC 28 4C 89 C6 48 89 CF 48 8B 49 58 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 8D 5E ? 0F B6 4E ? 83 F9 01 74 ? 85 C9 75 ? "
-     "BA 28 00 00 00 48 85 C0 74 ? C6 80 ? ? ? ? 00 48 8B 0B 48 89 88 ? ? ? ? 8B 4B 08 89 88 ? ? ? ? 48 8B 4F 58 48 8B 01 48 8B 80 ? ? ? ? FF 15"},
+     "41 56 56 57 53 48 83 EC 28 4C 89 C6 48 89 CF 48 8B 49 ? 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 8D 5E "
+     "? 0F B6 4E ? 83 F9 01 74 ? 85 C9 75 ? BA ? ? ? ? 48 85 C0 74 ? C6 80 ? ? ? ? 00 48 8B 0B 48 89 88 ? "
+     "? ? ? 8B 4B 08 89 88 ? ? ? ? 48 8B 4F ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ?"},
     {Site::GamePlayerInitializedSite, L"GamePlayerInitializedSite", L"the game's SetLocalPlayerAsInitialized in the local player's tick (Bot spawn)",
      "80 BE ? ? ? ? 00 0F 85 ? ? ? ? 48 8B 8E ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 84 C0 74 ? C6 86 ? ? ? ? 01 48 8D 55 ? 48 89 F1 E8"},
     {Site::GamePlayerSubChunkAsk, L"GamePlayerSubChunkAsk", L"the game's sub-chunk request of the local player (Bot terrain)",
@@ -926,9 +795,10 @@ inline constexpr SiteInfo kSites[] = {
     {Site::GamePlayerDimensionDoneSite, L"GamePlayerDimensionDoneSite", L"the game's dimension change done (Bot dimension change)",
      "48 8D 55 ? 48 89 55 ? 48 89 4D ? 48 89 45 ? 48 8B 4E 08 48 8B 01 48 8B 80 ? ? ? ? 4C 8D 4D ? 48 89 DA 49 89 F8 FF 15"},
     {Site::GamePlayerLoadingSystemSite, L"GamePlayerLoadingSystemSite", L"the game's client loading screen system (Bot spawn)",
-     "BA 68 00 00 00 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 0F 57 C0 0F 29 00 0F 29 40 50 0F 29 40 40 0F 29 40 30 0F 29 40 20 0F 29 40 10 48 C7 40 60 00 00 00 00 "
-     "48 8D 0D ? ? ? ? 48 89 08 48 89 45 ? 0F 11 45 ? 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 BA 20 00 00 00 FF 15 ? ? ? ? 90 48 89 C7 48 85 C0 0F 84 ? ? ? ? "
-     "48 89 7D ? 48 C7 45 ? 19 00 00 00"},
+     "BA 68 00 00 00 FF 15 ? ? ? ? 48 89 C7 48 85 C0 0F 84 ? ? ? ? 0F 57 C0 0F 29 07 0F 29 47 50 0F 29 47 40 0F 29 47 30 0F 29 47 20 0F 29 47 10 "
+     "48 C7 47 60 00 00 00 00 48 8D 05 ? ? ? ? 48 89 07 48 89 7D ? 0F 11 45 ? 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 08 4C 8B 05 ? ? ? ? 48 89 BD ? ? ? ? "
+     "BA 20 00 00 00 41 FF D0 90 48 85 C0 0F 84 ? ? ? ? 48 89 45 ? 48 C7 45 ? 19 00 00 00 48 C7 45 ? 1F 00 00 00 0F 10 05 ? ? ? ? 0F 11 40 09 "
+     "0F 10 05 ? ? ? ? 0F 11 00 C6 40 19 00 C6 45 ? 0C"},
     {Site::GamePlayerLoadingEndGuard, L"GamePlayerLoadingEndGuard", L"the game's loading guard that schedules the loading screen end (Bot spawn)",
      "55 56 57 53 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 89 D7 48 89 CE 48 8D 05 ? ? ? ? 48 89 01 48 8B 49 18 48 8B 01 48 8B 40 08 FF 15 ? ? ? ? 90 "
      "48 85 C0 0F 84 ? ? ? ? 48 8B 48 08 8B 58 10 BA BA 0F F4 42"},
@@ -937,10 +807,12 @@ inline constexpr SiteInfo kSites[] = {
     {Site::GameConnectedSite, L"GameConnectedSite", L"the game's RequestNetworkSettings when connected (Bot login)",
      "56 57 48 81 EC ? ? ? ? 48 89 D7 48 89 CE C6 81 ? ? ? ? 01 48 8B 49 ? 48 8B 01 48 8B 80"},
     {Site::GamePackResponseSite, L"GamePackResponseSite", L"the game's ResourcePackClientResponse constructor (Bot login)",
-     "C6 85 ? ? ? ? 03 48 8D 8D ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 85 ? ? ? ? 48 8B 48 78"},
+     "C6 85 ? ? ? ? 03 48 8D 8D ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 8E ? ? ? ? 48 "
+     "8B 01 48 8B 40 ?"},
     {Site::GameSoftEnumSite, L"GameSoftEnumSite", L"the game's UpdateSoftEnum constructor (Bot account names)",
      "C6 45 ? 02 48 8D 4D ? 48 8D 55 ? 49 89 F8 49 89 D9 E8"},
-    {Site::FieldMoveRuntime, L"FieldMoveRuntime", L"the game's read of MovePlayer runtime id (Bot packet fields)", "75 ? C7 04 25 ? ? ? ? DE C0 AD DE 48 8B 8B ? ? ? ? 48 8B 56 ? 48 8B 01 48 8B 80 ? ? ? ? FF 15"},
+    {Site::FieldMoveRuntime, L"FieldMoveRuntime", L"the game's read of MovePlayer runtime id (Bot packet fields)", "75 ? 48 8B 05 ? ? ? ? C7 00 DE C0 AD DE 48 8B 8B ? ? ? ? 48 8B 56 ? 48 8B 01 48 8B "
+     "80 ? ? ? ? FF 15"},
     {Site::FieldMovePosition, L"FieldMovePosition", L"the game's read of MovePlayer position (Bot packet fields)", "E8 ? ? ? ? 66 0F 6E 46 ? 4C 8D 46 ? 31 C0 80 7E ? 00"},
     {Site::FieldMoveRotation, L"FieldMoveRotation", L"the game's read of MovePlayer rotation (Bot packet fields)", "48 83 C1 08 E8 ? ? ? ? 48 8D 56 ? 48 89 F9 E8"},
     {Site::FieldMoveMode, L"FieldMoveMode", L"the game's read of MovePlayer position mode (Bot packet fields)", "8B 4E ? 4C 8D 4E ? 0F B6 56 ? 89 44 24 ? 89 4C 24"},
@@ -948,7 +820,7 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldPlayStatus, L"FieldPlayStatus", L"the game's read of PlayStatus status (Bot packet fields)", "48 89 CF 41 C6 40 ? 01 45 8B 70 ? 48 8B 49 ? 48 8B 01"},
     {Site::FieldChunkRadius, L"FieldChunkRadius", L"the game's read of ChunkRadiusUpdated radius (Bot packet fields)", "FF 15 ? ? ? ? 48 85 C0 74 ? 8B 56 ? FF C2 48 89 C1 E8"},
     {Site::FieldDisconnectReason, L"FieldDisconnectReason", L"the game's read of Disconnect reason (Bot packet fields)", "4C 89 E1 E8 ? ? ? ? 8B 56 ? 49 8B 06 48 8B 80"},
-    {Site::FieldRespawnPosition, L"FieldRespawnPosition", L"the game's read of Respawn position (Bot packet fields)", "48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 8D 5E ? 0F B6 4E ? 83 F9 01"},
+    {Site::FieldRespawnPosition, L"FieldRespawnPosition", L"the game's read of Respawn position (Bot packet fields)", "48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 8D 5E ? 0F B6 4E ? 83 F9 01"},
     {Site::FieldRespawnState, L"FieldRespawnState", L"the game's read of Respawn state (Bot packet fields)", "FF 15 ? ? ? ? 48 8D 5E ? 0F B6 4E ? 83 F9 01 74"},
     {Site::FieldHotbarSlot, L"FieldHotbarSlot", L"the game's read of PlayerHotbar slot (Bot packet fields)", "48 8B 88 ? ? ? ? 44 0F B6 46 ? 8B 56 ? E8 ? ? ? ? 48 8B 4F"},
     {Site::FieldHotbarSelect, L"FieldHotbarSelect", L"the game's read of PlayerHotbar select (Bot packet fields)", "FF 15 ? ? ? ? 48 85 C0 74 ? 80 7E ? 01 75 ? 48 8B 4F ? 48 8B 01"},
@@ -964,11 +836,12 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRespawnRuntime, L"FieldRespawnRuntime", L"the game's use of Respawn runtime id (Bot packet fields)", "FF 15 ? ? ? ? 0F B6 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8B 15 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 48 83 C4 20 5B"},
     {Site::FieldDisconnectMessage, L"FieldDisconnectMessage", L"the game's use of Disconnect message (Bot packet fields)", "74 ? 0F 10 45 ? 0F 10 4D ? 0F 11 4E ? 0F 11 46 ? 48 C7 45 ? 00 00 00 00 48 C7 45 ? 0F 00 00 00 C6 45 ? 00 0F 10 45"},
     {Site::FieldDisconnectKind, L"FieldDisconnectKind", L"the game's use of Disconnect message kind (Bot packet fields)", "48 C7 45 ? 0F 00 00 00 C6 45 ? 00 88 46 ? C7 86 ? ? ? ? 05 00 00 00 4C 8D 45"},
-    {Site::FieldMobRuntime, L"FieldMobRuntime", L"the game's use of MobEquipment runtime id (Bot packet fields)", "C7 04 25 ? ? ? ? DE C0 AD DE 48 8B 8F ? ? ? ? 49 8B 57 ? 48 8B 01 48 8B 80"},
-    {Site::FieldMobSlot, L"FieldMobSlot", L"the game's use of MobEquipment slot (Bot packet fields)", "74 ? 66 83 B8 ? ? 00 00 00 41 8B 97 ? ? ? ? 75 ? EB"},
-    {Site::FieldMobHotbar, L"FieldMobHotbar", L"the game's use of MobEquipment hotbar slot and window (Bot packet fields)", "41 80 BF ? ? ? ? 00 0F 85 ? ? ? ? 41 8B 97 ? ? ? ? 48 89 D9 45 31 C0"},
+    {Site::FieldMobRuntime, L"FieldMobRuntime", L"the game's use of MobEquipment runtime id (Bot packet fields)", "48 8B 05 ? ? ? ? C7 00 DE C0 AD DE 48 8B 8B ? ? ? ? 49 8B 57 ? 48 8B 01 48 8B 80 ? ? "
+     "? ? 45 31 C0 FF 15"},
+    {Site::FieldMobSlot, L"FieldMobSlot", L"the game's use of MobEquipment slot (Bot packet fields)", "0F 84 ? ? ? ? 66 83 B8 ? ? 00 00 00 41 8B 97 ? ? ? ? 75 ? EB"},
+    {Site::FieldMobHotbar, L"FieldMobHotbar", L"the game's use of MobEquipment hotbar slot and window (Bot packet fields)", "41 80 BF ? ? ? ? 00 0F 85 ? ? ? ? 41 8B 97 ? ? ? ? 48 89 ? 45 31 C0"},
     {Site::FieldChunkBlobs, L"FieldChunkBlobs", L"the game's use of LevelChunk blob ids (Bot packet fields)", "83 79 ? 03 74 ? 8B 41 ? 85 C0 0F 95 C2 84 51 ? 74 ? 31 C0 C3 80 79 ? 00 74 ? 48 8B 51 ? 48 2B 51 ? 48 C1 FA ? FF C0 48 39 C2 0F 93 C0 C3 48 8B 41 ? 48 3B 41 ? 0F 94 C0 C3"},
-    {Site::FieldChunkLimit, L"FieldChunkLimit", L"the game's use of LevelChunk sub-chunk limit (Bot packet fields)", "80 79 ? 00 48 63 41 ? 49 C7 C4 FF FF FF FF 4C 0F 45 E0"},
+    {Site::FieldChunkLimit, L"FieldChunkLimit", L"the game's use of LevelChunk sub-chunk limit (Bot packet fields)", "80 79 ? 00 48 63 41 ? 48 C7 C1 FF FF FF FF 48 0F 45 C8"},
     {Site::FieldStackResponses, L"FieldStackResponses", L"the game's use of ItemStackResponse responses (Bot packet fields)", "48 83 C6 ? 48 89 F2 48 83 C4 28 5F 5E E9"},
     {Site::FieldStackResponseStride, L"FieldStackResponseStride", L"the game's use of ItemStackResponse response size (Bot packet fields)", "48 83 C6 ? 48 3B 75 ? 0F 84 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85"},
     {Site::FieldStackResponseId, L"FieldStackResponseId", L"the game's use of ItemStackResponse request id (Bot packet fields)", "8B 46 ? 89 85 ? ? ? ? F7 D0 A9 01 00 00 80"},
@@ -1006,7 +879,7 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldPlayerSkinPayload, L"FieldPlayerSkinPayload", L"PlayerSkin payload field (Bot)",
      "48 83 C7 ? 48 83 C6 18 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 C7 85 ? ? ? ? 00 00 00 00 C7 85 ? ? ? ? 55 37 3E A3"},
     {Site::GamePlayerSkinDestroySite, L"GamePlayerSkinDestroySite", L"PlayerSkin payload destructor (Bot)",
-     "C7 45 ? 05 00 00 00 48 8D 8D ? ? ? ? E8 ? ? ? ? 48 8B 4D ?"},
+     "C7 45 ? 05 00 00 00 48 8D 8D ? ? ? ? E8 ? ? ? ? 48 8B 9D ? ? ? ? 48 8B 03"},
     {Site::GamePlayerSkinCopySite, L"GamePlayerSkinCopySite", L"PlayerSkin payload copy constructor (Bot)",
      "48 8D 4D ? 4C 89 FA E8 ? ? ? ? 90 8B 87 ? ? ? ? 89 45 ?"},
     {Site::GameLoginToStringSite, L"GameLoginToStringSite", L"the game's connection request writer (Bot login)",
@@ -1042,7 +915,8 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldPossess97U, L"FieldPossess97U", L"possession field 97-U (Bot)",
      "41 5E 41 5F E9 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ?"},
     {Site::FieldPossess97T, L"FieldPossess97T", L"possession field 97-T (Bot)",
-     "48 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8B 15 ? ? ? ?"},
+     "48 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 "
+     "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8B 15 ? ? ? ? 4C 8D 05 ? ? ? ? 4C 8D 0D"},
     {Site::FieldPossess27B, L"FieldPossess27B", L"possession field 27-B (Bot)",
      "48 83 C7 ? 48 83 C6 18 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 C7 85 ? ? ? ? 00 00 00 00 C7 85 ? ? ? ? 66 7D 4A 28"},
     {Site::FieldPossess4AB, L"FieldPossess4AB", L"possession field 4A-B (Bot)",
@@ -1106,11 +980,14 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldPossess9DH, L"FieldPossess9DH", L"possession field 9D-H (Bot)",
      "48 8B 56 ? 48 8B 01 48 8B 80 ? ? ? ? 45 31 C0 FF 15 ? ? ? ? 48 85 C0 74 ? C6 46 ? 01"},
     {Site::FieldPossessFU, L"FieldPossessFU", L"possession field F-U (Bot)",
-     "48 8B 56 ? 48 8B 01 48 8B 80 ? ? ? ? 45 31 C0 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8B 8F ? ? ? ? 48 85 C9 75 ? C7 04 25 ? ? ? ? DE C0 AD DE 80 39 00 75 ? C7 04 25 ? ? ? ? DE C0 AD DE 48 8B 9F ? ? ? ?"},
+     "48 8B 56 ? 48 8B 01 48 8B 80 ? ? ? ? 45 31 C0 FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? "
+     "48 8B 8F ? ? ? ? 48 85 C9 75 ? 48 8B 0D ? ? ? ? C7 01 DE C0 AD DE 48 8B 8F ? ? ? ? "
+     "80 39 00 75 ? 48 8B 0D ? ? ? ? C7 01 DE C0 AD DE 48 8B 9F"},
     {Site::FieldPossessFR, L"FieldPossessFR", L"possession field F-R (Bot)",
      "48 89 85 ? ? ? ? 48 8B 56 ? C7 44 24 ? 00 00 00 00"},
     {Site::FieldPossess6FH, L"FieldPossess6FH", L"possession field 6F-H (Bot)",
-     "0F 85 ? ? ? ? 48 89 F9 48 8B 87 ? ? ? ? 48 85 C0 75 ? C7 04 25 ? ? ? ? DE C0 AD DE 48 8D 7E ?"},
+     "0F 85 ? ? ? ? 48 89 F9 48 8B 87 ? ? ? ? 48 85 C0 75 ? 48 8B 05 ? ? ? ? C7 00 DE C0 "
+     "AD DE 48 8B 81 ? ? ? ? 48 8D 7E ?"},
     {Site::FieldPossessPLEnd, L"FieldPossessPLEnd", L"possession field PL-End (Bot)",
      "48 8B 59 ? 48 89 D9 4C 29 F1 48 C1 F9 03 48 B8 13 DA 4B 68 2F A1 BD 84 48 0F AF C8 48 39 CA 73 ?"},
     {Site::FieldPossessPLKind, L"FieldPossessPLKind", L"possession field PL-Kind (Bot)",
@@ -1120,7 +997,8 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldPossess71V, L"FieldPossess71V", L"possession field 71-V (Bot)",
      "48 89 8D ? ? ? ? 48 89 85 ? ? ? ? C7 85 ? ? ? ? 01 00 00 00 48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 ? 48 8D 95 ? ? ? ?"},
     {Site::FieldPossess71R, L"FieldPossess71R", L"possession field 71-R (Bot)",
-     "48 89 85 ? ? ? ? C7 85 ? ? ? ? 01 00 00 00 48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 ? 48 8D 95 ? ? ? ?"},
+     "48 89 85 ? ? ? ? C7 85 ? ? ? ? 01 00 00 00 48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 ? 48 "
+     "8D 95 ? ? ? ? FF 15 ? ? ? ? 48 89 F1 E8"},
     {Site::FieldPossessZ27, L"FieldPossessZ27", L"possession field Z27 (Bot)",
      "41 B8 66 7D 4A 28 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 3F F3 51 68 48 C7 46 ? 00 00 00 00 C6 46 ? 03 48 89 1E"},
     {Site::FieldPossessZ4A, L"FieldPossessZ4A", L"possession field Z4A (Bot)",
@@ -1148,7 +1026,8 @@ inline constexpr SiteInfo kSites[] = {
      "0F 57 C0 0F 11 44 24 ? C7 44 24 ? 00 00 00 00 48 8D 05 ? ? ? ? 48 89 44 24 ? 48 C7 44 24 ? 00 00 00 00 C7 44 24 ? 00 00 00 00 C6 44 24 ? 02 "
      "C7 44 24 ? 01 00 00 00 48 8B 8E ? ? ? ? 48 8B 01 48 8B 40 20"},
     {Site::GamePlayerOpenInventory, L"GamePlayerOpenInventory", L"the game's open inventory for the local player (Bot inventory view)",
-     "55 41 56 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 45 ? FE FF FF FF 89 D7 48 89 CE 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89 C3 E8"},
+     "56 57 53 48 81 EC ? ? ? ? 48 89 CE 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89 "
+     "C7 E8 ? ? ? ?"},
     {Site::FieldScBsM, L"FieldScBsM", L"received packet field BS-M (Bot)",
      "0F 11 49 ? 48 89 41 ? 48 8B 42 ? 48 C7 42 ? 00 00 00 00 0F 10 4A ? 0F 11 42 ? 0F 11 49 ? 48 89 41 ? C7 41 ? 03 00 00 00"},
     {Site::FieldScBsH, L"FieldScBsH", L"received packet field BS-H (Bot)",
@@ -1160,7 +1039,7 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldScBmE, L"FieldScBmE", L"received packet field BM-E (Bot)",
      "48 83 7E ? 00 0F 84 ? ? ? ? 49 8B 00 4C 8B 70 ? 4C 8B 78 ?"},
     {Site::FieldScBmS, L"FieldScBmS", L"received packet field BM-S (Bot)",
-     "49 8D 4E ? 48 85 C9 0F 95 C0 48 85 D2"},
+     "49 8D 4E ? 49 8B 56 ? 45 31 C0 E8 ? ? ? ? 90 49 83 C6 ? 48 39 D8 74"},
     {Site::FieldScBmSt, L"FieldScBmSt", L"received packet field BM-ST (Bot)",
      "48 83 C6 ? 48 89 75 ? 49 83 C5 28 49 39 CD 0F 84 ? ? ? ? 49 8B 45 ?"},
     {Site::FieldScBmId0, L"FieldScBmId0", L"received packet field BM-ID0 (Bot)",
@@ -1188,15 +1067,16 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldScSgM, L"FieldScSgM", L"received packet field SG-M (Bot)",
      "80 38 01 0F 85 ? ? ? ? 48 8B 4E ? 48 8B 85 ? ? ? ? 8B 90 ? ? ? ?"},
     {Site::FieldScSgD, L"FieldScSgD", L"received packet field SG-D (Bot)",
-     "41 B8 25 FE 53 89 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 48 8B 43 ? 8B 4F ?"},
+     "41 B8 25 FE 53 89 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 8B 4F ?"},
     {Site::FieldScSgS, L"FieldScSgS", L"received packet field SG-S (Bot)",
      "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 25 FE 53 89"},
     {Site::FieldScSgW, L"FieldScSgW", L"received packet field SG-W (Bot)",
      "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? DF 47 B0 D7"},
     {Site::FieldScSgSeed0, L"FieldScSgSeed0", L"received packet field SG-SEED0 (Bot)",
-     "55 56 57 53 48 83 EC 38 48 8D 6C 24 ? 48 C7 45 ? FE FF FF FF 48 89 D3 48 89 CE 81 7A ? 00 44 FA FB 0F 95 C0 80 7A ? 02 48 89 D7 74 ? 48 8B 3B 48 85 FF 0F 94 C1 08 C8 3C 01 75 ? 48 8B 43 ? 48 85 C0 74 ? 48 8B 53 ? 48 85 D2 75 ? 31 C9 48 89 DA 45 31 C0 48 89 5D ? FF 15 ? ? ? ? 90 48 8B 5D ? 48 8B 53 ? 48 8B 4B ? 41 B8 00 44 FA FB 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 48 8B 43 ? 48 8B 0F 48 8D 15 ? ? ? ? 48 89 56 ? C7 46 ? E2 C7 CB 4C 48 C7 46 ? 00 00 00 00 C6 46 ? 02 48 89 0E 48 89 46 ? 48 C7 46 ? 00 00 00 00 48 8D 05 ? ? ? ? 48 89 46 ? EB ? 48 8B 43 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 5F 72 B5 48 48 C7 46 ? 00 00 00 00 C6 46 ? 00 48 C7 06 00 00 00 00 48 89 46 ? 0F 57 C0 0F 11 46 ? 48 8B 43 ? 48 85 C0 74 ? 48 89 D9 FF 15 ? ? ? ? 90 48 89 F0 48 83 C4 38 5B 5F 5E 5D C3"},
+     "41 B8 00 44 FA FB 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 48 8B 17 48 8B 43 ? 48 "
+     "C7 46 ? 00 00 00 00"},
     {Site::FieldScApN, L"FieldScApN", L"received packet field AP-N (Bot)",
-     "81 E2 FF FF 03 00 83 E2 7F F3 0F 11 04 D0 48 8D 53 ?"},
+     "81 E2 FF FF 03 00 83 E2 7F F3 0F 11 04 D0 ? 8D ? ? 48 C7 85 ? ? ? ? 00 00 00 00"},
     {Site::FieldScPlA, L"FieldScPlA", L"received packet field PL-A (Bot)",
      "41 B8 77 C2 7D EF 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 80 EC C4 FD"},
     {Site::FieldScCoO, L"FieldScCoO", L"received packet field CO-O (Bot)",
@@ -1206,7 +1086,8 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldScCoL, L"FieldScCoL", L"received packet field CO-L (Bot)",
      "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 46 93 81 28"},
     {Site::FieldScCoSt, L"FieldScCoSt", L"received packet field CO-ST (Bot)",
-     "49 29 D0 49 C1 F8 ? E8 ? ? ? ? 8B 47 ? 89 46 ? 0F B6 47 ?"},
+     "48 29 D0 48 C1 F8 ? 49 B8 ? ? ? ? ? ? ? ? 4C 0F AF C0 E8 ? ? ? ? 8B 47 ? 89 46 ? 0F "
+     "B6 47 ?"},
     {Site::FieldScCoFalse, L"FieldScCoFalse", L"received packet field CO-FALSE (Bot)",
      "41 B8 5A 9C 3C D8 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 83 3F ?"},
     {Site::FieldScCoK, L"FieldScCoK", L"received packet field CO-K (Bot)",
@@ -1214,28 +1095,24 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldScCoP, L"FieldScCoP", L"received packet field CO-P (Bot)",
      "41 B8 5A 9C 3C D8 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? CA 5F 4B A3"},
     {Site::FieldScCoPsh2, L"FieldScCoPsh2", L"received packet field CO-PSH2 (Bot)",
-     "8B 02 89 01 0F 57 C0 0F 11 41 ? 0F 11 41 ? 48 8B 5A ? 48 83 7A ? 10 72 ? 4C 8B 77 ? EB ? 4C 8D 77 ? 48 85 DB 0F 88 ? ? ? ? 4C 8D 6E ? 48 83 FB 0F 4C 89 6D ? 77 ? 48 89 5E ? 48 C7 46 ? 0F 00 00 00 41 0F 10 06 41 0F 11 45 ? E9 ? ? ? ? 48 89 DA 48 83 CA 0F 48 83 FA 17 41 BC 16 00 00 00 4C 0F 43 E2 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 ? 48 81 FA FF 0F 00 00 72 ? 4D 8D 7C 24 ? 4C 89 FA FF 15 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 89 C1 48 83 C1 27 48 83 E1 E0 48 89 41 ? EB ? 4D 8D 7C 24 ? 4C 89 FA FF 15 ? ? ? ? 48 89 C1 48 85 C0 74 ? 48 89 4E ? 48 89 5E ? 4C 89 66 ? 48 FF C3 4C 89 F2 49 89 D8 E8 ? ? ? ? 48 8D 4E ? 4C 8D 47 ? 0F 57 C0 0F 11 46 ? 48 C7 46 ? 00 00 00 00 4C 8D 4F ? 48 8B 57 ? 48 2B 57 ? 48 C1 FA ? E8 ? ? ? ? 90 48 89 F0 48 83 C4 38 5B 5F 5E 41 5C 41 5D 41 5E 41 5F 5D C3 4C 89 F9 49 89 C7 E8 ? ? ? ? 4C 89 F8 E9 ? ? ? ? E8 ? ? ? ? 4C 89 F9 E8 ? ? ? ? CC"},
+     "4C 8D 4F ? 48 8B 57 ? 48 2B 57 ? 48 C1 FA ? 48 89 4D ? E8 ? ? ? ? 90 48 8D 4E ? 48 "
+     "83 C7 ? 48 89 FA E8"},
     {Site::FieldScCoType0, L"FieldScCoType0", L"received packet field CO-TYPE0 (Bot)",
      "55 41 56 56 57 53 48 83 EC 30 48 8D 6C 24 ? 48 C7 45 ? FE FF FF FF 49 89 D6 48 89 CE 0F B6 4A ? 8B 52 ? 81 FA 73 60 CF 35 0F 95 C0 49 8B 3E 80 F9 04 0F 84 ? ? ? ? 81 FA 73 60 CF 35 0F 95 C0 80 F9 02 48 89 FB 49 0F 44 DE 48 85 DB 41 0F 94 C0 41 08 C0 41 80 F8 01 75 ? 49 8B 46 ? 48 85 C0 74 ? 49 8B 56 ? 48 85 D2 75 ? 31 C9 4C 89 F2 45 31 C0 4C 89 75 ? FF 15 ? ? ? ? 90 4C 8B 75 ? 49 8B 56 ? 49 8B 4E ? 41 B8 73 60 CF 35 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 2B 80 1F E0 48 C7 46 ? 00 00 00 00 C6 46 ? 03 48 89 1E E9 ? ? ? ? 41 0F B6 4E ? 49 8B 3E 41 8B 56 ? 81 FA 73 60 CF 35 0F 95 C0 80 F9 02 49 0F 44 FE 84 C0 75 ? 48 85 FF 75 ? 49 8B 46 ? 48 85 C0 0F 84 ? ? ? ? 49 8B 56 ? 48 85 D2 75 ? 31 C9 4C 89 F2 45 31 C0 4C 89 75 ? FF 15 ? ? ? ? 90 4C 8B 75 ? 49 8B 56 ? 49 8B 4E ? 41 B8 73 60 CF 35 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 2B 80 1F E0 48 C7 46 ? 00 00 00 00 C6 46 ? 04 48 89 3E 48 89 46 ? 48 C7 46 ? 00 00 00 00 48 8D 05 ? ? ? ? 48 89 46 ? 49 8B 46 ? 48 85 C0 74 ? 4C 89 F1 FF 15 ? ? ? ? 90 48 89 F0 48 83 C4 30 5B 5F 5E 41 5E 5D C3 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 5F 72 B5 48 48 C7 46 ? 00 00 00 00 C6 46 ? 00 48 C7 06 00 00 00 00 48 89 46 ? 0F 57 C0 0F 11 46 ? EB ?"},
     {Site::FieldScCoLine0, L"FieldScCoLine0", L"received packet field CO-LINE0 (Bot)",
-     "55 56 57 53 48 83 EC 38 48 8D 6C 24 ? 48 C7 45 ? FE FF FF FF 48 89 D3 48 89 CE 81 7A ? 5A 9C 3C D8 0F 95 C0 80 7A ? 02 48 89 D7 74 ? 48 8B 3B 48 85 FF 0F 94 C1 08 C8 3C 01 75 ? 48 8B 43 ? 48 85 C0 0F 84 ? ? ? ? 48 8B 53 ? 48 85 D2 75 ? 31 C9 48 89 DA 45 31 C0 48 89 5D ? FF 15 ? ? ? ? 90 48 8B 5D ? 48 8B 53 ? 48 8B 4B ? 41 B8 5A 9C 3C D8 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 83 3F 01 48 8B 43 ? 48 C7 06 00 00 00 00 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 3D 95 94 C8 48 C7 46 ? 00 00 00 00 C6 46 ? 02 0F 95 06 48 89 46 ? 48 C7 46 ? 00 00 00 00 48 8D 05 ? ? ? ? 48 89 46 ? EB ? 48 8B 43 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 5F 72 B5 48 48 C7 46 ? 00 00 00 00 C6 46 ? 00 48 C7 06 00 00 00 00 48 89 46 ? 0F 57 C0 0F 11 46 ? 48 8B 43 ? 48 85 C0 74 ? 48 89 D9 FF 15 ? ? ? ? 90 48 89 F0 48 83 C4 38 5B 5F 5E 5D C3"},
-    {Site::ScCommandDataset, L"ScCommandDataset", L"received packet field CO-DS (Bot)",
-     "41 B8 73 60 CF 35 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 0F 84 ? ? ? ? 48 89 5D ? 48 8B 5B ? 48 8D 4D ? 48 89 FA E8 ? ? ? ?"},
-    {Site::FieldScHsH, L"FieldScHsH", L"received packet field HS-H (Bot)",
-     "4C 8B 77 ? 4C 89 75 ? 48 89 45 ? 48 8B 47 ?"},
-    {Site::FieldScHsP, L"FieldScHsP", L"received packet field HS-P (Bot)",
-     "4C 89 75 ? 48 89 45 ? 48 8B 47 ? 48 83 7F ? 10 72 ? 48 8B 4F ?"},
-    {Site::FieldScHsS, L"FieldScHsS", L"received packet field HS-S (Bot)",
-     "48 8B BF ? ? ? ? EB ? 48 81 C7 90 00 00 00 48 89 7D ?"},
+     "41 B8 5A 9C 3C D8 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 83 3F ? 48 8B 43 ? 48 "
+     "C7 06 00 00 00 00 0F 95 06"},
     {Site::FieldScVwT, L"FieldScVwT", L"received packet field VW-T (Bot)",
      "48 83 C4 40 5B 5F 5E 41 5E 41 5F E9 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ?"},
     {Site::FieldScVwI, L"FieldScVwI", L"received packet field VW-I (Bot)",
      "FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 47 ? 48 83 7F ? 10 72 ? 48 8B 7F ? EB ? 48 83 C7 40"},
 
     {Site::FieldScPlN, L"FieldScPlN", L"received skins (Bot)",
-     "0F 11 01 48 39 D1 0F 84 ? ? ? ? 48 8B 5F ? 48 83 7F ? 10 72 ? 4C 8B 4F ? EB ? 4C 8D 4F ?"},
+     "41 56 56 57 53 48 83 EC ? 48 89 D7 48 89 CE 0F 10 02 0F 10 4A ? 0F 11 49 ? 0F 11 01 "
+     "48 39 D1 0F 84 ? ? ? ? 48 8B 5F ? 48 83 7F ? 10 72 ? 4C 8B 4F ? EB ? 4C 8D 4F ?"},
     {Site::FieldScPlX, L"FieldScPlX", L"received skins (Bot)",
-     "0F 11 01 48 39 D1 0F 84 ? ? ? ? 48 8B 5F ? 48 83 7F ? 10 72 ? 4C 8B 4F ? EB ? 4C 8D 4F ? 4C 8D 76 ? 48 8B 46 ? 48 39 C3 76 ? 4C 89 F1 48 89 DA E8 ? ? ? ? EB ? 48 83 F8 10 72 ? 4C 8B 76 ? 48 89 5E ? 4C 89 F1 4C 89 CA 49 89 D8 E8 ? ? ? ? 41 C6 04 1E 00 48 8B 5F ? 48 83 7F ? 10 72 ? 4C 8B 4F ? EB ? 4C 8D 4F ?"},
+     "41 56 56 57 53 48 83 EC ? 48 89 D7 48 89 CE 0F 10 02 0F 10 4A ? 0F 11 49 ? 0F 11 01 "
+     "48 39 D1 0F 84 ? ? ? ? 48 8B 5F ? 48 83 7F ? 10 72 ? 4C 8B 4F ? EB ? 4C 8D 4F ?"},
     {Site::FieldScPlF, L"FieldScPlF", L"received skins (Bot)",
      "4C 8D 4F ? 4C 8D 76 ? 48 8B 46 ? 48 39 C3 76 ? 4C 89 F1 48 89 DA E8 ? ? ? ? EB ? 48 83 F8 10 72 ? 4C 8B 76 ? 48 89 5E ? 4C 89 F1 4C 89 CA 49 89 D8 E8 ? ? ? ? 41 C6 04 1E 00 48 8B 9F ? ? ? ? 48 83 BF ? ? ? ? 10 72 ? 4C 8B 8F ? ? ? ? EB ? 4C 8D 8F ? ? ? ? 4C 8D B6 ? ? ? ? 48 8B 86 ? ? ? ? 48 39 C3 76 ? 4C 89 F1 48 89 DA E8 ? ? ? ? EB ? 48 83 F8 10 72 ? 4C 8B B6 ? ? ? ? 48 89 9E ? ? ? ? 4C 89 F1 4C 89 CA 49 89 D8 E8 ? ? ? ? 41 C6 04 1E 00 8B 87 ? ? ? ? 89 86 ? ? ? ? 48 8B 87 ? ? ? ?"},
     {Site::FieldScPlP, L"FieldScPlP", L"received skins (Bot)",
@@ -1251,19 +1128,23 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldScPsO, L"FieldScPsO", L"received skins (Bot)",
      "48 8B 7D ? 0F 57 C0 0F 11 46 ? 0F 11 46 ? 48 8B 5F ? 48 83 7F ? 10 72 ? 48 8B 3F 48 85 DB 0F 88 ? ? ? ? 48 83 FB 0F 77 ? 48 8D 46 ? 48 89 5E ? 48 C7 46 ? 0F 00 00 00 0F 10 07 0F 11 00 E9 ? ? ? ? 4C 89 6D ?"},
     {Site::SkinReadId, L"SkinReadId", L"received skins (Bot)",
-     "48 8D 1D ? ? ? ? 48 89 9D ? ? ? ? 4C 8D 35 ? ? ? ? 4C 89 B5 ? ? ? ? 4C 8D 3D ? ? ? ? 4C 89 BD ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? C7 85 ? ? ? ? 00 00 00 00 0F 57 C0 0F 11 85 ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 4D ?"},
+     "41 B8 37 85 6F 2D 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 48 8B 17 48 8B 43 ? 48 "
+     "C7 46 ? 00 00 00 00"},
     {Site::SkinReadImage, L"SkinReadImage", L"received skins (Bot)",
-     "4C 8D 2D ? ? ? ? 4C 89 AD ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? C7 85 ? ? ? ? 00 00 00 00 0F 57 C0 0F 11 85 ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 4D ? 8B 41 ? 83 F8 02 0F 84 ? ? ? ? 83 F8 01"},
+     "41 B8 37 85 6F 2D 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? 48 8B 0F 48 83 E9 80 48 "
+     "8B 43 ? 48 C7 46 ? 00 00 00 00"},
     {Site::SkinReadCapeId, L"SkinReadCapeId", L"received skins (Bot)",
-     "48 C7 85 ? ? ? ? 06 00 00 00 48 8D 4D ? 48 8D 55 ? 4C 8D 85 ? ? ? ? E8 ? ? ? ? 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 ? BA 08 00 00 00 FF 15 ? ? ? ? 90 48 89 C6 48 85 C0 0F 84 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 06 48 8B 4D ? 48 89 75 ? 48 85 C9 74 ? 48 8B 01 48 8B 00 BA 01 00 00 00 FF 15 ? ? ? ? 48 8B 4D ? 8B 45 ? 89 85 ? ? ? ? 48 C7 85 ? ? ? ? 00 00 00 00 C7 85 ? ? ? ? 00 00 00 00 48 C7 85 ? ? ? ? 01 00 00 00 48 C7 85 ? ? ? ? 00 00 00 00 48 89 9D ? ? ? ? 4C 89 B5 ? ? ? ? 4C 89 BD ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? C7 85 ? ? ? ? 00 00 00 00 0F 57 C0 0F 11 85 ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 4D ? 8B 41 ? 83 F8 02 74 ? 83 F8 01 74 ? 85 C0 75 ? 48 8B 41 ? 81 48 ? 00 00 04 00 EB ? 8B 51 ? 48 8B 41 ? 48 8B 40 ? 48 8B 40 ? 39 10 74 ? 48 83 C0 68 90 39 10 48 8D 40 ? 75 ? 48 83 C0 98 80 48 ? 04 EB ? 48 8B 41 ? 4C 8B 41 ? 8B 51 ? 49 8B 48 ? 48 8B 49 ? 39 11 74 ? 48 83 C1 58 0F 1F 00 39 11 48 8D 49 ? 75 ? 48 83 C1 A8 EB ? 66 90 48 8B 49 ? 48 39 41 ? 75 ? 80 49 ? 04 48 8D 4D ? E8 ? ? ? ? 90 48 8D 4D ? E8 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 C7 85 ? ? ? ? 06 00 00 00 48 8D 4D ? 48 8D 55 ? 4C 8D 85 ? ? ? ? E8 ? ? ? ? 48 8B 0D ? ? ? ?"},
+     "41 B8 37 85 6F 2D 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? B9 58 01 00 00 48 03 0F "
+     "48 8B 43 ?"},
     {Site::SkinReadCapeImage, L"SkinReadCapeImage", L"received skins (Bot)",
-     "48 C7 85 ? ? ? ? 00 00 00 00 4C 89 A5 ? ? ? ? 4C 89 B5 ? ? ? ? 4C 89 AD ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 85 ? ? ? ? C7 85 ? ? ? ? 00 00 00 00 0F 57 C0 0F 11 85 ? ? ? ? 48 8D 95 ? ? ? ? E8 ? ? ? ? 90 48 8B 4D ? 8B 41 ? 83 F8 02 74 ? 83 F8 01 74 ? 85 C0 75 ? 48 8B 41 ? 81 48 ? 00 00 04 00 EB ? 8B 51 ? 48 8B 41 ? 48 8B 40 ? 48 8B 40 ? 39 10 74 ? 48 83 C0 68 0F 1F 84 00 ? ? ? ?"},
+     "41 B8 37 85 6F 2D 49 89 F9 E8 ? ? ? ? 48 89 C7 48 85 C0 74 ? B9 B0 00 00 00 48 03 0F "
+     "48 8B 43 ?"},
     {Site::SkinReadType, L"SkinReadType", L"received skins (Bot)",
      "4C 8D 7D ? 4C 89 F9 E8 ? ? ? ? 90 48 89 F9 48 89 DA 4D 89 F8 41 B9 37 85 6F 2D E8 ? ? ? ?"},
     {Site::SkinReadExport, L"SkinReadExport", L"received skins (Bot)",
      "90 48 8D 8D ? ? ? ? 4C 89 F2 E8 ? ? ? ? 90 48 8D 4D ?"},
     {Site::SkinReadJsonWrite, L"SkinReadJsonWrite", L"received skins (Bot)",
-     "75 ? 48 8B 4A ? 48 83 C1 08 48 89 F2 E8 ? ? ? ?"},
+     "83 3F 04 75 ? 48 8B 4F ? 48 83 C1 08 40 B7 01 48 8D 55 ? E8 ? ? ? ?"},
     {Site::SkinReadJsonCtor, L"SkinReadJsonCtor", L"received skins (Bot)",
      "4C 89 C2 E8 ? ? ? ? 90 48 8D 8D ? ? ? ? 31 D2 E8 ? ? ? ? 90 48 8B 95 ? ? ? ?"},
     {Site::SkinReadJsonDestroy, L"SkinReadJsonDestroy", L"received skins (Bot)",
@@ -1309,15 +1190,15 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpAdT, L"FieldRpAdT", L"the replay / terrain cache packet fields", "41 B8 66 7D 4A 28 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 19 95 46 4B"},
     {Site::FieldTcLcC2, L"FieldTcLcC2", L"the replay / terrain cache packet fields", "0F B6 40 ? 41 88 81 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 45 ?"},
     {Site::FieldTcLcU2, L"FieldTcLcU2", L"the replay / terrain cache packet fields", "0F B6 42 ? 88 81 ? ? ? ? C7 81 ? ? ? ? 05 00 00 00 48 8B 42 ?"},
-    {Site::FieldTcScC, L"FieldTcScC", L"the replay / terrain cache packet fields", "0F 85 ? ? ? ? C7 04 25 ? ? ? ? DE C0 AD DE 80 7E ? 00"},
+    {Site::FieldTcScC, L"FieldTcScC", L"the replay / terrain cache packet fields", "0F 85 ? ? ? ? 48 8B 05 ? ? ? ? C7 00 DE C0 AD DE 80 7E ? 00"},
     {Site::FieldTcScS, L"FieldTcScS", L"the replay / terrain cache packet fields", "41 B8 2F A1 0E FD 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? AF EE 30 20"},
     {Site::FieldTcScId, L"FieldTcScId", L"the replay / terrain cache packet fields", "41 B8 2F A1 0E FD 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 81 C3 ? ? ? ?"},
     {Site::FieldTcScIh, L"FieldTcScIh", L"the replay / terrain cache packet fields", "49 81 C6 48 02 00 00 4C 3B 75 ? 0F 84 ? ? ? ? 41 80 BE ? ? ? ? 01"},
     {Site::FieldRpAaP2, L"FieldRpAaP2", L"the replay / terrain cache packet fields", "4C 8D 6E ? 4C 8D A5 ? ? ? ? 4C 89 E1 4C 89 F2"},
     {Site::FieldRpAaV2, L"FieldRpAaV2", L"the replay / terrain cache packet fields", "48 89 C1 4C 8D 7E ? 48 8B 90 ? ? ? ? 8B 42 ? 44 8D 40 ?"},
     {Site::FieldRpAaRot2, L"FieldRpAaRot2", L"the replay / terrain cache packet fields", "49 89 C7 48 8D 5E ? 4C 8D 6E ? 4C 8D A5 ? ? ? ?"},
-    {Site::FieldRpAaH2, L"FieldRpAaH2", L"the replay / terrain cache packet fields", "F3 0F 10 86 ? ? ? ? 48 8B 4B ? 8B 43 ? 48 8B 51 ?"},
-    {Site::FieldRpAaBy2, L"FieldRpAaBy2", L"the replay / terrain cache packet fields", "F3 0F 11 44 D0 ? F3 0F 10 8E ? ? ? ? 48 89 D9"},
+    {Site::FieldRpAaH2, L"FieldRpAaH2", L"the replay / terrain cache packet fields", "F3 0F 10 86 ? ? ? ? 48 8B 8D ? ? ? ? 4C 8B 51 ? 8B 41 ? 49 8B 52 ?"},
+    {Site::FieldRpAaBy2, L"FieldRpAaBy2", L"the replay / terrain cache packet fields", "F3 0F 11 44 D0 ? F3 0F 10 8E ? ? ? ? 0F 28 D1 E8"},
     {Site::FieldRpMdF0, L"FieldRpMdF0", L"the replay / terrain cache packet fields", "C7 44 24 ? 00 00 00 00 48 8B 56 ? 48 89 54 24 ? 0F B6 56 ?"},
     {Site::FieldRpMdF1, L"FieldRpMdF1", L"the replay / terrain cache packet fields", "0F B6 56 ? 44 0F B6 56 ? 41 89 D3 41 C0 EB 06"},
     {Site::FieldRpMdX, L"FieldRpMdX", L"the replay / terrain cache packet fields", "4C 0F 45 D7 F3 41 0F 10 42 ? F6 C2 02"},
@@ -1339,12 +1220,13 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpTxParam, L"FieldRpTxParam", L"the replay / terrain cache packet fields", "41 B8 5E AB 44 FC 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? CA 5F 4B A3"},
     {Site::FieldRpTxItype, L"FieldRpTxItype", L"the replay / terrain cache packet fields", "41 0F B6 55 ? 48 8B 08 4C 8B 51 ? 4C 8B 1D"},
     {Site::FieldRpMpH, L"FieldRpMpH", L"the replay / terrain cache packet fields", "41 B8 F5 D0 5F 80 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 85 5D C4 A6"},
-    {Site::FieldRpMpR, L"FieldRpMpR", L"the replay / terrain cache packet fields", "48 89 C1 48 89 F2 E8 ? ? ? ? 85 C0 74 ? 48 8B 56 ?"},
+    {Site::FieldRpMpR, L"FieldRpMpR", L"the replay / terrain cache packet fields", "48 89 C1 48 89 F2 E8 ? ? ? ? 85 C0 0F 84 ? ? ? ? 48 83 7E ? 00 0F 84 ? ? ? ?"},
     {Site::FieldRpMpT, L"FieldRpMpT", L"the replay / terrain cache packet fields", "41 B8 F5 D0 5F 80 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 19 95 46 4B"},
     {Site::FieldRpAdM, L"FieldRpAdM", L"the replay / terrain cache packet fields", "48 8D 56 ? 48 85 C0 48 89 44 24 ? 0F 95 44 24 ?"},
     {Site::FieldTcBaX, L"FieldTcBaX", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 83 C7 40"},
     {Site::FieldTcBaY, L"FieldTcBaY", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 83 C7 40"},
-    {Site::FieldTcBaZ, L"FieldTcBaZ", L"the replay / terrain cache packet fields", "FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 83 C7 40"},
+    {Site::FieldTcBaZ, L"FieldTcBaZ", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? "
+     "48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 83 C7 40"},
     {Site::FieldTcBaN, L"FieldTcBaN", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 83 C7 ?"},
     {Site::FieldTcSyX, L"FieldTcSyX", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 0F B6 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ?"},
     {Site::FieldTcSyY, L"FieldTcSyY", L"the replay / terrain cache packet fields", "8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 0F B6 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ?"},
@@ -1361,10 +1243,10 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldTcScY, L"FieldTcScY", L"the replay / terrain cache packet fields", "41 0F BE 3E 44 03 6E ? 44 03 7E ? 03 7E ?"},
     {Site::FieldTcScZ, L"FieldTcScZ", L"the replay / terrain cache packet fields", "41 0F BE 3E 44 03 6E ? 44 03 7E ? 03 7E ?"},
     {Site::FieldRpAtN, L"FieldRpAtN", L"the replay / terrain cache packet fields", "41 B8 B1 51 ED 0C 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 49 8B 46"},
-    {Site::FieldRpAtMin, L"FieldRpAtMin", L"the replay / terrain cache packet fields", "0F 28 C8 F3 41 0F 5D 4F ? F3 41 0F 11 4D ?"},
-    {Site::FieldRpAtVal, L"FieldRpAtVal", L"the replay / terrain cache packet fields", "F3 41 0F 10 77 ? F3 41 0F 10 47 ? 0F 28 C8"},
-    {Site::FieldRpAtMax, L"FieldRpAtMax", L"the replay / terrain cache packet fields", "F3 41 0F 10 77 ? F3 41 0F 10 47 ? 0F 28 C8"},
-    {Site::FieldRpAtSt, L"FieldRpAtSt", L"the replay / terrain cache packet fields", "49 83 C7 ? 4C 3B BD ? ? ? ? 0F 84 ? ? ? ? 4C 89 E1 4C 89 FA"},
+    {Site::FieldRpAtMin, L"FieldRpAtMin", L"the replay / terrain cache packet fields", "0F 28 C8 F3 0F 5D 48 ? F3 41 0F 11 4F ?"},
+    {Site::FieldRpAtVal, L"FieldRpAtVal", L"the replay / terrain cache packet fields", "F3 0F 10 78 ? F3 0F 10 40 ? 0F 28 C8 F3 0F 5D 48 ? F3 41 0F 11 4F ?"},
+    {Site::FieldRpAtMax, L"FieldRpAtMax", L"the replay / terrain cache packet fields", "F3 0F 10 78 ? F3 0F 10 40 ? 0F 28 C8 F3 0F 5D 48 ? F3 41 0F 11 4F ?"},
+    {Site::FieldRpAtSt, L"FieldRpAtSt", L"the replay / terrain cache packet fields", "4C 8B A5 ? ? ? ? 49 83 C4 ? 4C 3B A5 ? ? ? ? 0F 84 ? ? ? ? 0F 29 B5"},
     {Site::FieldRpLk1, L"FieldRpLk1", L"the replay / terrain cache packet fields", "E9 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 48 8D 1D ? ? ? ? 48 89 F1 49 89 D8 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 48 89 F1"},
     {Site::FieldRpLk2, L"FieldRpLk2", L"the replay / terrain cache packet fields", "48 8B 57 ? 48 8B 06 48 8B 40 ? 48 89 F1 49 89 D8 45 31 C9 FF 15 ? ? ? ? 0F B6 57 ?"},
     {Site::FieldRpLkT, L"FieldRpLkT", L"the replay / terrain cache packet fields", "48 8B 57 ? 48 8B 06 48 8B 40 ? 48 89 F1 49 89 D8 45 31 C9 FF 15 ? ? ? ? 0F B6 57 ?"},
@@ -1443,7 +1325,8 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpLsGlobal, L"FieldRpLsGlobal", L"the replay / terrain cache packet fields", "0F B6 97 ? ? ? ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ?"},
     {Site::FieldRpLsUid, L"FieldRpLsUid", L"the replay / terrain cache packet fields", "0F B6 97 ? ? ? ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ?"},
     {Site::FieldRpLsHas, L"FieldRpLsHas", L"the replay / terrain cache packet fields", "FF 15 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 0F B6 9F ? ? ? ?"},
-    {Site::FieldRpLsFx, L"FieldRpLsFx", L"the replay / terrain cache packet fields", "89 DA FF 15 ? ? ? ? 80 FB 01 75 ? F3 0F 10 8F ? ? ? ?"},
+    {Site::FieldRpLsFx, L"FieldRpLsFx", L"the replay / terrain cache packet fields", "89 DA FF 15 ? ? ? ? 80 FB 01 75 ? F3 0F 10 8F ? ? ? ? 48 8B 06 48 8B 80 ? ? ? ? 4C "
+     "8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? F3 0F 10 8F"},
     {Site::FieldRpLsFy, L"FieldRpLsFy", L"the replay / terrain cache packet fields", "75 ? F3 0F 10 8F ? ? ? ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? F3 0F 10 8F ? ? ? ?"},
     {Site::FieldRpLsFz, L"FieldRpLsFz", L"the replay / terrain cache packet fields", "75 ? F3 0F 10 8F ? ? ? ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? F3 0F 10 8F ? ? ? ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? F3 0F 10 8F ? ? ? ?"},
     {Site::FieldRpIcWindow, L"FieldRpIcWindow", L"the replay / terrain cache packet fields", "5B 5F 5E 41 5E 41 5F 5D E9 ? ? ? ? 0F BE 57 ?"},
@@ -1462,25 +1345,27 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpMdBitHead, L"FieldRpMdBitHead", L"the replay / terrain cache packet fields", "F6 C2 ? 48 0F 45 C7 0F B6 40 ? 88 44 24 ?"},
     {Site::FieldRpTime, L"FieldRpTime", L"the replay / terrain cache packet fields", "84 C0 74 ? 8B 46 ? 89 87 ? ? ? ? 48 83 C4 28 5F"},
     {Site::FieldRpHealth, L"FieldRpHealth", L"the replay / terrain cache packet fields", "8B 56 ? 48 89 C1 E8 ? ? ? ? C6 46 ? 01 48 83 C4 28"},
-    {Site::FieldRpGamemode, L"FieldRpGamemode", L"the replay / terrain cache packet fields", "74 ? 8B 7E ? 48 89 D9 E8 ? ? ? ? 89 C5 48 89 D9"},
-    {Site::FieldRpApItem, L"FieldRpApItem", L"the replay / terrain cache packet fields", "48 C7 85 ? ? ? ? 00 00 00 00 FF D2 90 48 8D 8B ? ? ? ?"},
-    {Site::FieldRpApLinks, L"FieldRpApLinks", L"the replay / terrain cache packet fields", "4C 89 F1 31 D2 E8 ? ? ? ? 90 48 8B 85 ? ? ? ? 4C 8B B0 ? ? ? ?"},
-    {Site::FieldRpAiMeta, L"FieldRpAiMeta", L"the replay / terrain cache packet fields", "48 8D 5E ? 48 8B 4F ? 48 8B 01 48 8B 80 ? ? ? ? FF 15 ? ? ? ? 48 89 C1"},
-    {Site::FieldRpAiItem, L"FieldRpAiItem", L"the replay / terrain cache packet fields", "FF 15 ? ? ? ? 90 48 8D 4E ? 48 8D 55 ? 49 89 C0"},
+    {Site::FieldRpGamemode, L"FieldRpGamemode", L"the replay / terrain cache packet fields", "48 83 BB ? ? ? ? 00 74 ? 8B ? ? 4C 8D ? 08 ? 89 ? E8 ? ? ? ? 89 ? 83 F8 05"},
+    {Site::FieldRpApItem, L"FieldRpApItem", L"the replay / terrain cache packet fields", "48 C7 85 ? ? ? ? 00 00 00 00 FF D2 90 49 8D 96 ? ? ? ?"},
+    {Site::FieldRpApLinks, L"FieldRpApLinks", L"the replay / terrain cache packet fields", "4C 89 F9 E8 ? ? ? ? 90 48 8B 85 ? ? ? ? 4C 8B ? ? ? ? ? 4C 8B ? ? ? ? ? 4C 8D"},
+    {Site::FieldRpAiMeta, L"FieldRpAiMeta", L"the replay / terrain cache packet fields", "48 8D 5E ? 48 8B 4F ? 48 8B 01 48 8B 40 ? FF 15 ? ? ? ? 48 89 C1 48 8B 90"},
+    {Site::FieldRpAiItem, L"FieldRpAiItem", L"the replay / terrain cache packet fields", "FF 15 ? ? ? ? 90 48 8D 56 ? 48 8D 4D ? 49 89 C0 45 89 F9 E8"},
     {Site::FieldRpAiPos, L"FieldRpAiPos", L"the replay / terrain cache packet fields", "49 89 C7 4C 8D AE ? ? ? ? 0F 57 C0 0F 29 45 ?"},
     {Site::FieldRpAiVel, L"FieldRpAiVel", L"the replay / terrain cache packet fields", "48 8B 8E ? ? ? ? 48 89 48 ? 0F B6 86 ? ? ? ? 41 88 84 24 ? ? ? ?"},
     {Site::FieldRpAiFish, L"FieldRpAiFish", L"the replay / terrain cache packet fields", "48 8B 8E ? ? ? ? 48 89 48 ? 0F B6 86 ? ? ? ? 41 88 84 24 ? ? ? ?"},
-    {Site::FieldRpAnAction, L"FieldRpAnAction", L"the replay / terrain cache packet fields", "0F 84 ? ? ? ? 0F B6 4E ? 83 F9 03 74 ? 83 F9 01"},
-    {Site::FieldRpAnSourceHas, L"FieldRpAnSourceHas", L"the replay / terrain cache packet fields", "EB ? 31 D2 80 7E ? 00 74 ? 8B 56 ? 48 8B 08"},
+    {Site::FieldRpAnAction, L"FieldRpAnAction", L"the replay / terrain cache packet fields", "0F 84 ? ? ? ? 0F B6 4E ? 83 F9 03 0F 84 ? ? ? ? 83 F9 01"},
+    {Site::FieldRpAnSourceHas, L"FieldRpAnSourceHas", L"the replay / terrain cache packet fields", "31 D2 80 7E ? 00 74 ? 8B 56 ? 48 8B 08 4C 8B 89"},
     {Site::FieldRpAnSource, L"FieldRpAnSource", L"the replay / terrain cache packet fields", "74 ? 8B 56 ? 48 8B 08 4C 8B 89 ? ? ? ? 48 89 C1"},
     {Site::FieldRpAnHand, L"FieldRpAnHand", L"the replay / terrain cache packet fields", "83 F9 01 0F 85 ? ? ? ? 44 0F B6 46 ? 41 80 F8 01"},
     {Site::FieldRpLkBase, L"FieldRpLkBase", L"the replay / terrain cache packet fields", "4C 8D 77 ? 48 8B 07 48 8B 40 ? 48 89 F9 FF 15 ? ? ? ? 41 8D 47 ? 83 F8 02 72 ? 41 83 FF 05 75 ? 48 89 D9 4C 89 F2 49 89 F0 48 83 C4 20 5B 5F 5E 41 5E 41 5F E9 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 48 8D 1D ? ? ? ? 48 89 F1 49 89 D8 45 31 C9 FF 15 ? ? ? ? 48 8B 57 ? 48 8B 06 48 8B 40 ? 48 89 F1"},
-    {Site::FieldRpUalStride, L"FieldRpUalStride", L"the replay / terrain cache packet fields", "90 48 83 C7 ? 4C 39 EF 0F 84 ? ? ? ? 4C 8B 65 ?"},
+    {Site::FieldRpUalStride, L"FieldRpUalStride", L"the replay / terrain cache packet fields", "90 48 83 C3 ? 4C 39 FB 0F 84 ? ? ? ? 4C 8D 63 18 4C 89 E1"},
     {Site::FieldRpUalMin, L"FieldRpUalMin", L"the replay / terrain cache packet fields", "48 89 D6 48 89 CF F3 0F 10 49 ? 48 8B 02"},
     {Site::FieldRpUalMax, L"FieldRpUalMax", L"the replay / terrain cache packet fields", "F3 0F 10 4F ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? F3 0F 10 0F"},
     {Site::FieldRpUalValue, L"FieldRpUalValue", L"the replay / terrain cache packet fields", "FF 15 ? ? ? ? F3 0F 10 0F 48 8B 06 48 8B 80"},
-    {Site::FieldRpUalDefault, L"FieldRpUalDefault", L"the replay / terrain cache packet fields", "F3 0F 10 4F ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 47 ? 48 83 7F ? 10 72 ? 48 8B 4F ? EB ? 48 8D 4F ? 48 89 4D ?"},
-    {Site::FieldRpUalName, L"FieldRpUalName", L"the replay / terrain cache packet fields", "48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8B 47 ? 48 83 7F ? 10 72 ? 48 8B 4F ? EB ? 48 8D 4F ? 48 89 4D ?"},
+    {Site::FieldRpUalDefault, L"FieldRpUalDefault", L"the replay / terrain cache packet fields", "F3 0F 10 4F ? 48 8B 06 48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? "
+     "? ? 48 8D 47 ? 0F B6 4F ?"},
+    {Site::FieldRpUalName, L"FieldRpUalName", L"the replay / terrain cache packet fields", "48 8B 80 ? ? ? ? 4C 8D 05 ? ? ? ? 48 89 F1 45 31 C9 FF 15 ? ? ? ? 48 8D 47 ? 0F B6 "
+     "4F ?"},
     {Site::FieldRpPaHead, L"FieldRpPaHead", L"the replay / terrain cache packet fields", "41 B8 B0 42 DF D6 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 85 5D C4 A6"},
     {Site::FieldRpPaFlags, L"FieldRpPaFlags", L"the replay / terrain cache packet fields", "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 0D 68 99 F8"},
     {Site::FieldRpAnData, L"FieldRpAnData", L"the replay / terrain cache packet fields", "41 B8 56 06 C3 D1 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 85 5D C4 A6"},
@@ -1491,21 +1376,23 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpBossColour, L"FieldRpBossColour", L"the replay / terrain cache packet fields", "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 3C D6 7C 0A"},
     {Site::FieldRpBossOverlay, L"FieldRpBossOverlay", L"the replay / terrain cache packet fields", "48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 6F 80 58 C6"},
     {Site::FieldRpRegVec, L"FieldRpRegVec", L"the replay / terrain cache packet fields", "C7 41 ? 31 73 B6 1A 48 8D 05 ? ? ? ? 48 89 41 ? C6 41 ? 01 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 ? BA 50 00 00 00 FF 15 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 B8 02 00 00 00 01 00 00 00 48 89 43 ? 66 C7 43 ? 00 00 0F 57 C0 0F 11 43 ? C7 43 ? 00 00 00 00 48 8D 05 ? ? ? ? 48 89 03 0F 29 44 24 ? 48 C7 44 24 ? 00 00 00 00 0F 11 43 ?"},
-    {Site::FieldRpRegStride, L"FieldRpRegStride", L"the replay / terrain cache packet fields", "74 ? 4A 8D 04 3F 48 83 C0 50 49 83 C7 ?"},
+    {Site::FieldRpRegStride, L"FieldRpRegStride", L"the replay / terrain cache packet fields", "48 83 C3 ? 48 8B 47 ? 48 83 C7 ? 48 8B 40 ? 48 89 F9 48 89 DA FF 15 ? ? ? ? 84 C0 74 "
+     "? 48 83 C7 ? 48 83 C3 ? 4C 39 F7 75"},
     {Site::FieldRpRegId, L"FieldRpRegId", L"the replay / terrain cache packet fields", "41 B8 26 45 03 CD 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? D5 6B 22 BA"},
-    {Site::FieldRpRegName, L"FieldRpRegName", L"the replay / terrain cache packet fields", "C7 46 ? D1 20 88 C9 48 8D 05 ? ? ? ? 48 89 46 ? C6 46 ? 01 48 8B 0D ? ? ? ? 48 8B 01 48 8B 40 ? BA 30 00 00 00 FF 15 ? ? ? ? 48 89 C3 48 85 C0 0F 84 ? ? ? ? 0F 57 C0 0F 11 43 ? 0F 11 03 48 C7 43 ? 0F 00 00 00 48 C7 43 ? 00 00 00 00 48 39 F8 48 89 5D ? 0F 84 ? ? ? ? 48 89 C1 48 8B 45 ? 48 8B 5F ? 48 83 7F ? 10 0F 82 ? ? ? ? 4C 8B 4F ? E9 ? ? ? ? 48 39 F7 0F 84 ? ? ? ? 48 8B 5E ? 48 83 7E ? 10 0F 82 ? ? ? ? 4C 8B 4E ? E9 ? ? ? ? 48 8B 07 48 3B 06 0F 85 ? ? ? ? 48 39 77 ? 75 ? 48 39 7E ? 0F 84 ? ? ? ? 48 83 7E ? 10 0F 82 ? ? ? ? 48 8B 56 ? E9 ? ? ? ? 48 39 F7 0F 84 ? ? ? ? 48 8D 5F ?"},
-    {Site::FieldRpApPos, L"FieldRpApPos", L"the replay / terrain cache packet fields", "90 F2 0F 10 83 ? ? ? ? F2 0F 11 45 ? 48 8D 93 ? ? ? ?"},
-    {Site::FieldRpApVel, L"FieldRpApVel", L"the replay / terrain cache packet fields", "48 C7 85 ? ? ? ? 00 00 00 00 E8 ? ? ? ? 90 48 8D 93 ? ? ? ?"},
+    {Site::FieldRpRegName, L"FieldRpRegName", L"the replay / terrain cache packet fields", "48 3B 02 0F 85 ? ? ? ? B0 01 48 39 51 30 75 ? 48 39 4A 30 0F 84 ? ? ? ? 4C 8D 4A ?"},
+    {Site::FieldRpApPos, L"FieldRpApPos", L"the replay / terrain cache packet fields", "F2 41 0F 10 86 ? ? ? ? F2 0F 11 45 ? 49 8D 96 ? ? ? ?"},
+    {Site::FieldRpApVel, L"FieldRpApVel", L"the replay / terrain cache packet fields", "48 C7 85 ? ? ? ? 00 00 00 00 4C 89 F9 E8 ? ? ? ? 90 49 8D 96 ? ? ? ?"},
     {Site::FieldRpApRot, L"FieldRpApRot", L"the replay / terrain cache packet fields", "41 B8 15 83 80 D0 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 15 58 3C 2C"},
     {Site::FieldRpApHead, L"FieldRpApHead", L"the replay / terrain cache packet fields", "41 B8 15 83 80 D0 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 85 5D C4 A6"},
     {Site::FieldRpApMode, L"FieldRpApMode", L"the replay / terrain cache packet fields", "41 B8 15 83 80 D0 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 81 C3 ? ? ? ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? DF 47 B0 D7"},
     {Site::FieldRpApMeta, L"FieldRpApMeta", L"the replay / terrain cache packet fields", "48 81 C3 ? ? ? ? 49 8B 46 ? 48 8D 0D ? ? ? ? 48 89 4E ? C7 46 ? 11 E9 7A 5A"},
-    {Site::FieldRpItemRestoreFn, L"FieldRpItemRestoreFn", L"the replay / terrain cache packet fields", "4C 8D B5 ? ? ? ? 4C 89 F2 49 89 C0 E8 ? ? ? ? 45 84 E4"},
-    {Site::FieldRpSndNameFn, L"FieldRpSndNameFn", L"the replay sound names", "56 89 C8 C1 E8 10 89 CA C1 EA 18 44 0F B6 C1"},
-    {Site::FieldRpSndNameCall, L"FieldRpSndNameCall", L"the replay sound names", "E8 ? ? ? ? 48 8D 4D ? 48 39 C1 0F 84 ? ? ? ? 4C 8B 70"},
-    {Site::FieldRpSndMap, L"FieldRpSndMap", L"the replay sound names", "4C 8B 0D ? ? ? ? 4D 21 CA 4C 8B 05 ? ? ? ? 49 C1 E2 04 4B 8B 44 10"},
-    {Site::FieldRpSndMapHead, L"FieldRpSndMapHead", L"the replay sound names", "4B 8B 44 10 ? 48 8B 15 ? ? ? ? 48 39 D0 74 ? 3B 48"},
-    {Site::FieldRpSndUndefined, L"FieldRpSndUndefined", L"the replay sound names", "74 ? 81 78 ? ? ? ? ? 74 ? 49 8B 0C 08 0F 1F 44 00"},
+    {Site::FieldRpItemRestoreFn, L"FieldRpItemRestoreFn", L"the replay / terrain cache packet fields", "44 89 CB 48 89 D7 48 89 CE 48 89 D1 48 89 F2 E8 ? ? ? ? 84 DB 74 ? 80 7F ? 00"},
+    {Site::FieldRpSndMap, L"FieldRpSndMap", L"the replay sound names", "4C 8B 0D ? ? ? ? 4D 21 CA 48 8B 15 ? ? ? ? 49 C1 E2 04 4E 8B 44 12 08 48 8B 05 ? ? ? "
+     "? 49 39 C0 74 ? 41 3B 48 10 74 ? 4E 8B 14 12 90 4D 39 D0 74 ?"},
+    {Site::FieldRpSndMapHead, L"FieldRpSndMapHead", L"the replay sound names", "4C 8B 0D ? ? ? ? 4D 21 CA 48 8B 15 ? ? ? ? 49 C1 E2 04 4E 8B 44 12 08 48 8B 05 ? ? ? "
+     "? 49 39 C0 74 ? 41 3B 48 10 74 ? 4E 8B 14 12 90 4D 39 D0 74 ?"},
+    {Site::FieldRpSndUndefined, L"FieldRpSndUndefined", L"the replay sound names", "81 79 10 ? ? ? ? 74 ? 4A 8B 14 02 48 39 D1 74 ? 48 8B 49 08 81 79 10 ? ? ? ? 75 ? EB "
+     "?"},
     {Site::FieldRpSndIdKind, L"FieldRpSndIdKind", L"the replay sound names", "4C 8D 77 ? 0F B6 47 ? 83 F8 ? 7F ? 85 C0 0F 85"},
     {Site::FieldRpSndNameKind, L"FieldRpSndNameKind", L"the replay sound names", "83 F8 ? 0F 85 ? ? ? ? 48 8B 06 48 8B 40 ? 4C 8D 05"},
     {Site::FieldRpEqItem, L"FieldRpEqItem", L"the replay / terrain cache packet fields", "41 B8 23 3B FB 58 49 89 D9 E8 ? ? ? ? 48 89 C3 48 85 C0 74 ? 48 83 C3 ?"},
@@ -1519,7 +1406,7 @@ inline constexpr SiteInfo kSites[] = {
     {Site::FieldRpFnameHas, L"FieldRpFnameHas", L"the replay / terrain cache packet fields", "41 C6 04 1E 00 48 8D 4E ? 80 7F ? 01 75 ? 48 83 C7 20"},
     {Site::FieldRpFnameValue, L"FieldRpFnameValue", L"the replay / terrain cache packet fields", "41 C6 04 1E 00 48 8D 4E ? 80 7F ? 01 75 ? 48 83 C7 20"},
 
-    {Site::FieldRpLkStride, L"FieldRpLkStride", L"the replay / terrain cache packet fields", "48 8B 95 ? ? ? ? 4D 89 F8 FF 15 ? ? ? ? 90 49 83 C6 ?"},
+    {Site::FieldRpLkStride, L"FieldRpLkStride", L"the replay / terrain cache packet fields", "48 8B 95 ? ? ? ? 49 89 D8 FF 15 ? ? ? ? 90 49 83 C7 ?"},
 
 };
 

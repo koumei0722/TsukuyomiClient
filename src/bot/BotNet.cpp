@@ -271,9 +271,9 @@ bool initialize()
         && immediate(Site::PeerSendSite, 13, g_offsets.peer)
         && immediate(Site::PeerSendSite, 0x24, g_offsets.sendSlot)
         && immediate(Site::SenderToServerSite, 2, g_offsets.kind)
-        && immediate(Site::SenderToServerSite, 16, g_offsets.cns)
-        && immediate(Site::SenderToServerSite, 20, g_offsets.begin)
-        && immediate(Site::SenderToServerSite, 27, g_offsets.end)
+        && immediate(Site::SenderToServerSite, 13, g_offsets.cns)
+        && immediate(Site::SenderToServerSite, 17, g_offsets.begin)
+        && immediate(Site::SenderToServerSite, 24, g_offsets.end)
         && immediate(Site::SenderSubIdSite, 3, g_offsets.sub);
     if (!ok || !g_offsets.disconnect || !g_offsets.peer || !g_offsets.cns
         || g_offsets.end != g_offsets.begin + sizeof(void*) || g_offsets.sendSlot != sizeof(void*)
@@ -749,7 +749,7 @@ void sendInternal(SendInternalFn original, void* system, void* id, void* packet,
                 });
                 const auto login = gamecodec::readLogin(body);
                 if (auto address = login ? relog::readRequestServerAddress(login->request) : std::nullopt) {
-                    log().info(L"Bot: server address {}:{}", std::wstring(address->host.begin(), address->host.end()), address->port);
+                    log().info(L"Bot: read the server address");
                     g_serverAddress = std::move(address);
                 } else {
                     g_serverAddress.reset();

@@ -4,6 +4,7 @@
 #include "bot/BotNet.h"
 #include "bot/GameReplayCodec.h"
 #include "core/Logger.h"
+#include "core/Notice.h"
 #include "game/BlockRegistry.h"
 #include "hooks/HookManager.h"
 #include "memory/Memory.h"
@@ -113,6 +114,7 @@ struct WaitingBe {
     std::uint64_t since = 0;
 };
 struct KnownList {
+    std::vector<ListEntry> entries;
     std::unordered_set<const void*> done;
     std::vector<WaitingBe> waiting;
     std::uint64_t seenAt = 0;
@@ -287,15 +289,25 @@ void tickNewBlockEntities(void* chunk, void* source, std::uint64_t now)
     {
         static std::vector<ListEntry> list;
         if (!copyBeList(chunk, list)) return;
-        std::unordered_set<const void*> present;
-        present.reserve(list.size());
-        for (const ListEntry& e : list) present.insert(e.be);
-        std::erase_if(known.done, [&present](const void* be) { return !present.contains(be); });
-        std::erase_if(known.waiting, [&present](const WaitingBe& w) { return !present.contains(w.entry.be); });
-        for (const ListEntry& e : list) {
-            if (known.done.contains(e.be)) continue;
-            if (std::none_of(known.waiting.begin(), known.waiting.end(), [&e](const WaitingBe& w) { return w.entry.be == e.be; }))
-                known.waiting.push_back({e, now});
+        const bool unchanged = std::equal(list.begin(), list.end(), known.entries.begin(), known.entries.end(),
+            [](const ListEntry& a, const ListEntry& b) { return a.be == b.be && packCell(a.pos) == packCell(b.pos); });
+        if (!unchanged) {
+            known.entries.assign(list.begin(), list.end());
+            static std::vector<const void*> present;
+            present.clear();
+            for (const ListEntry& e : list) present.push_back(e.be);
+            const std::less<const void*> order;
+            std::sort(present.begin(), present.end(), order);
+            const auto isGone = [&](const void* be) { return !std::binary_search(present.begin(), present.end(), be, order); };
+            std::erase_if(known.done, isGone);
+            std::erase_if(known.waiting, [&](const WaitingBe& w) { return isGone(w.entry.be); });
+            for (const ListEntry& e : list) {
+                if (known.done.contains(e.be)) continue;
+                const auto it = std::find_if(known.waiting.begin(), known.waiting.end(),
+                    [&](const WaitingBe& w) { return w.entry.be == e.be; });
+                if (it == known.waiting.end()) known.waiting.push_back({e, now});
+                else it->entry = e;
+            }
         }
     }
     if (known.waiting.empty()) return;
@@ -443,7 +455,7 @@ void tickWritten(void* chunk, void* source, std::uint64_t now, int ticks)
     std::vector<CellPos> written;
     std::int32_t cx = 0, cz = 0;
     std::uintptr_t begin = 0, end = 0;
-    bool known = g_cellTicksReady && collectWrittenCells(chunk, now, written) && readChunkPos(chunk, cx, cz) && readSubChunkRange(chunk, begin, end);
+    bool known = collectWrittenCells(chunk, now, written) && readChunkPos(chunk, cx, cz) && readSubChunkRange(chunk, begin, end);
     if (known) {
         const int height = static_cast<int>((end - begin) / static_cast<std::uintptr_t>(g_subChunkStride)) * 16;
         static constexpr int kSteps[7][3] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
@@ -475,12 +487,10 @@ void __fastcall detourChunkTick(void* chunk, void* source)
         if (sim != 0 && GetCurrentThreadId() == sim) {
             const std::uint64_t now = GetTickCount64();
             if (!g_neighborCells.empty()) runNeighborCells(chunk, source, now);
-            if (g_cellTicksReady) {
-                if (g_eventQueued.load(std::memory_order_acquire)) takeEvents();
-                if (!g_eventCells.empty()) runEventCells(chunk, source, now);
-            }
+            if (g_eventQueued.load(std::memory_order_acquire)) takeEvents();
+            if (!g_eventCells.empty()) runEventCells(chunk, source, now);
             if (pendingEmpty(chunk)) {
-                if (g_cellTicksReady) tickNewBlockEntities(chunk, source, now);
+                tickNewBlockEntities(chunk, source, now);
                 const std::uint64_t newest = newestWrite(chunk, now);
                 if (newest == ~0ULL) {
                     g_chunkTick(chunk, source);
@@ -530,67 +540,79 @@ namespace beoptimizer {
 
 bool installChunkTick(const Scanner& scanner, HookManager& hooks)
 {
-    bool tickHooked = false;
+    bool chunkFieldsReady = false;
     std::byte* const tickSite = scanner.address(Target::BeChunkTickSite);
     const std::byte* const tickFn = tickSite != nullptr ? memory::functionStart(tickSite) : nullptr;
+    const auto findLast = [tickFn](const std::byte* from, const std::byte* to, std::initializer_list<int> pattern) -> const std::byte* {
+        const std::byte* last = nullptr;
+        for (const std::byte* p = std::max(from, tickFn); p + pattern.size() <= to;) {
+            const std::byte* const hit = findPattern(p, to, pattern);
+            if (hit == nullptr) break;
+            last = hit;
+            p = hit + 1;
+        }
+        return last;
+    };
+    const std::byte* const b = tickFn != nullptr ? findLast(tickSite - 0x180, tickSite - 0x20, {0x48, 0x8B, 0x96, -1, -1, -1, -1, 0x4C, 0x8B, 0x86, -1, -1, -1, -1}) : nullptr;
+    const std::byte* const imul = b != nullptr ? findPattern(b, tickSite, {0x48, 0x6B, 0xC9, -1, 0x48, 0x8B, 0x4C, 0x0A, -1}) : nullptr;
     if (tickFn != nullptr && tickSite - tickFn < 0x1000 && std::to_integer<int>(tickFn[0]) == 0x55) {
         g_pendingBegin = readImm32(tickSite + 0x1a);
         g_pendingEnd = readImm32(tickSite + 0x21);
-        const std::byte* const b = tickSite - 0xad;
-        const auto at = [](const std::byte* q, int i) { return std::to_integer<int>(q[i]); };
-        const bool shape = at(b, 0) == 0x48 && at(b, 1) == 0x8B && at(b, 2) == 0x96 && at(b, 7) == 0x4C && at(b, 8) == 0x8B
-                           && at(b, 9) == 0x86 && at(tickSite, -0x85) == 0x48 && at(tickSite, -0x84) == 0x6B
-                           && at(tickSite, -0x82) == 0x68;
+        const bool shape = b != nullptr && imul != nullptr;
         g_subChunksBegin = shape ? readImm32(b + 3) : 0;
         g_subChunksEnd = shape ? readImm32(b + 10) : 0;
-        tickHooked = shape && g_subChunksEnd == g_subChunksBegin + 8
-                       && g_pendingBegin > 0 && g_pendingBegin < 0x10000 && g_pendingEnd == g_pendingBegin + 8
-                       && hooks.create(const_cast<std::byte*>(tickFn), reinterpret_cast<void*>(&detourChunkTick),
-                                       reinterpret_cast<void**>(&g_chunkTick), L"BlockEntityOptimizer.ChunkTick");
+        chunkFieldsReady = shape && g_subChunksEnd == g_subChunksBegin + 8
+                           && g_pendingBegin > 0 && g_pendingBegin < 0x10000 && g_pendingEnd == g_pendingBegin + 8;
     }
-    if (!tickHooked) {
-        log().warn(L"BlockEntityOptimizer: the chunk block entity tick was not found; turning Animations off only freezes the drawing");
-    } else {
-        const std::size_t tickSize = memory::functionSize(tickFn);
-        const std::byte* const list = tickSize != 0 && tickSize < 0x1000
-                                          ? findPattern(tickFn, tickFn + std::min<std::size_t>(tickSize, 0x200), {0x4C, 0x8B, 0xB6, -1, -1, -1, -1, 0x4C, 0x8B, 0x86})
-                                          : nullptr;
-        const auto bytesAt = [tickSite](int offset, std::initializer_list<int> want) {
-            int i = 0;
-            for (const int w : want) {
-                if (w >= 0 && std::to_integer<int>(tickSite[offset + i]) != w) return false;
-                ++i;
-            }
-            return true;
-        };
-        const auto byteAt = [tickSite](int offset) { return static_cast<std::ptrdiff_t>(std::to_integer<int>(tickSite[offset])); };
-        const bool shape = list != nullptr && bytesAt(-0xe5, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80}) && bytesAt(-0x81, {0x48, 0x8B, 0x4C, 0x0A})
-                           && bytesAt(-0x5f, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40}) && bytesAt(-0x2e, {0x48, 0x8B, 0x48, -1, 0xE8})
-                           && bytesAt(-0x1e, {0x48, 0x8B, 0x00, 0x48, 0x8B, 0x40}) && bytesAt(0, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40})
-                           && bytesAt(0x27, {0x48, 0x83, 0xC6});
-        if (shape) {
-            g_beListBegin = readImm32(list + 3);
-            g_beListEnd = readImm32(list + 10);
-            g_unwrapSlot = readImm32(tickSite - 0xe5 + 6);
-            g_storageOffset = byteAt(-0x81 + 4);
-            g_storageGetSlot = byteAt(-0x5f + 6);
-            g_legacyOffset = byteAt(-0x2e + 3);
-            g_typeOfLegacy = reinterpret_cast<TypeOfLegacyFn>(memory::ripTarget(tickSite - 0x2e + 4, 1));
-            g_beTypeSlot = byteAt(-0x1e + 6);
-            g_beTickSlot = byteAt(6);
-            g_chunkPosOffset = byteAt(0x27 + 3);
-            g_subChunkStride = byteAt(-0x82);
-            g_getBlockEntity = reinterpret_cast<GetBlockEntityFn>(scanner.address(Target::BeChunkGetBlockEntity));
-        }
-        g_cellTicksReady = shape && g_getBlockEntity != nullptr && g_typeOfLegacy != nullptr
-                           && memory::inGameModule(reinterpret_cast<const void*>(g_typeOfLegacy)) && g_beListBegin > 0 && g_beListBegin < 0x10000
-                           && g_beListEnd == g_beListBegin + 8 && g_unwrapSlot > 0 && g_unwrapSlot < 0x1000 && g_subChunkStride > 0;
-        if (!g_cellTicksReady)
-            log().warn(L"BlockEntityOptimizer: the per block entity tick was not found; with Animations off, changed chunks are ticked whole");
-        else
-            bot::net::setBlockEventTap(&onBlockEvent);
+    if (!chunkFieldsReady) {
+        notice::failOnce("BlockEntityOptimizer.chunkTick", L"BlockEntityOptimizer: Animations is unavailable because the chunk tick hook could not be installed.",
+                         "BlockEntityOptimizer: Animations is unavailable because the chunk tick hook could not be installed.");
+        return false;
     }
-    return tickHooked;
+    const std::size_t tickSize = memory::functionSize(tickFn);
+    const std::byte* const list = tickSize != 0 && tickSize < 0x1000
+                                      ? findPattern(tickFn, tickFn + std::min<std::size_t>(tickSize, 0x200), {0x4C, 0x8B, 0xB6, -1, -1, -1, -1, 0x4C, 0x8B, 0x86})
+                                      : nullptr;
+    const auto byteOf = [](const std::byte* at, int i) { return static_cast<std::ptrdiff_t>(std::to_integer<int>(at[i])); };
+    const std::byte* const unwrap = b != nullptr ? findLast(b - 0x80, b, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x80, -1, -1, -1, -1}) : nullptr;
+    const std::byte* const getSlot = imul != nullptr ? findPattern(imul + 4, tickSite, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, -1}) : nullptr;
+    const std::byte* const legacy = findLast(tickSite - 0x60, tickSite, {0x48, 0x8B, 0x48, -1, 0xE8});
+    const std::byte* const beType = findLast(tickSite - 0x40, tickSite, {0x48, 0x8B, 0x00, 0x48, 0x8B, 0x40, -1});
+    const std::byte* const chunkPos = findPattern(tickSite, tickSite + 0x60, {0x48, 0x83, 0xC6, -1});
+    const bool tickShape = findPattern(tickSite, tickSite + 7, {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, -1}) != nullptr;
+    const bool shape = list != nullptr && unwrap != nullptr && getSlot != nullptr && legacy != nullptr && beType != nullptr
+                       && chunkPos != nullptr && tickShape && imul != nullptr;
+    if (shape) {
+        g_beListBegin = readImm32(list + 3);
+        g_beListEnd = readImm32(list + 10);
+        g_unwrapSlot = readImm32(unwrap + 6);
+        g_storageOffset = byteOf(imul, 8);
+        g_storageGetSlot = byteOf(getSlot, 6);
+        g_legacyOffset = byteOf(legacy, 3);
+        g_typeOfLegacy = reinterpret_cast<TypeOfLegacyFn>(memory::ripTarget(legacy + 4, 1));
+        g_beTypeSlot = byteOf(beType, 6);
+        g_beTickSlot = byteOf(tickSite, 6);
+        g_chunkPosOffset = byteOf(chunkPos, 3);
+        g_subChunkStride = byteOf(imul, 3);
+        g_getBlockEntity = reinterpret_cast<GetBlockEntityFn>(scanner.address(Target::BeChunkGetBlockEntity));
+    }
+    g_cellTicksReady = shape && g_getBlockEntity != nullptr && g_typeOfLegacy != nullptr
+                       && memory::inGameModule(reinterpret_cast<const void*>(g_typeOfLegacy)) && g_beListBegin > 0 && g_beListBegin < 0x10000
+                       && g_beListEnd == g_beListBegin + 8 && g_unwrapSlot > 0 && g_unwrapSlot < 0x1000 && g_subChunkStride > 0;
+    if (!g_cellTicksReady) {
+        notice::failOnce("BlockEntityOptimizer.cellTick", L"BlockEntityOptimizer: Animations is unavailable because the per-block-entity tick fields could not be found.",
+                         "BlockEntityOptimizer: Animations is unavailable because the per-block-entity tick fields could not be found.");
+        return false;
+    }
+    if (!hooks.create(const_cast<std::byte*>(tickFn), reinterpret_cast<void*>(&detourChunkTick),
+                      reinterpret_cast<void**>(&g_chunkTick), L"BlockEntityOptimizer.ChunkTick")) {
+        g_cellTicksReady = false;
+        notice::failOnce("BlockEntityOptimizer.chunkTick", L"BlockEntityOptimizer: Animations is unavailable because the chunk tick hook could not be installed.",
+                         "BlockEntityOptimizer: Animations is unavailable because the chunk tick hook could not be installed.");
+        return false;
+    }
+    bot::net::setBlockEventTap(&onBlockEvent);
+    return true;
 }
 
 void removeEventTap()

@@ -17,7 +17,6 @@ struct Output {
     std::int32_t type = 0;
     std::uint32_t successCount = 0;
     std::vector<OutputLine> lines;
-    std::optional<std::string> dataset;
 };
 std::optional<Output> readCommandOutput(protocol::Bytes body);
 

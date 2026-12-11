@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 
 namespace tsukuyomi {
 
@@ -19,14 +21,21 @@ public:
         ShutdownGate* m_gate;
     };
 
-    void close()
+    void close(std::chrono::milliseconds timeout = std::chrono::seconds(1))
     {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
         std::uint64_t state = m_state.fetch_or(kClosed, std::memory_order_acq_rel) | kClosed;
         while (state != kClosed) {
-            m_state.wait(state, std::memory_order_acquire);
+            if (std::chrono::steady_clock::now() >= deadline) {
+                s_timedOut.store(true, std::memory_order_release);
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             state = m_state.load(std::memory_order_acquire);
         }
     }
+
+    static bool closureTimedOut() { return s_timedOut.load(std::memory_order_acquire); }
 
 private:
     bool enter()
@@ -43,12 +52,11 @@ private:
 
     void leave()
     {
-        if (m_state.fetch_sub(1, std::memory_order_release) == kClosed + 1) {
-            m_state.notify_all();
-        }
+        m_state.fetch_sub(1, std::memory_order_release);
     }
 
     static constexpr std::uint64_t kClosed = std::uint64_t{1} << 63;
+    static inline std::atomic<bool> s_timedOut{false};
     std::atomic<std::uint64_t> m_state{0};
 };
 

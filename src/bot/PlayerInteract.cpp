@@ -1,4 +1,5 @@
 #include "core/Notice.h"
+#include "core/Client.h"
 #include "PlayerInteract.h"
 #include "BotNet.h"
 #include "BotSignatures.h"
@@ -32,11 +33,51 @@ constexpr std::size_t kOffhandSlot = 1, kMaxEquipStride = 0x40;
 std::atomic<bool> g_enabled{false};
 bool g_hooked = false;
 std::uint64_t g_text = 0;
-void* g_table[kTableSlots] = {};
+struct ResidentCode {
+    std::uint8_t tramp[8];
+    std::uint8_t ret[4];
+};
+struct ResidentData {
+    void* table[kTableSlots];
+    void* volatile target;
+};
+ResidentCode* g_code = nullptr;
+ResidentData* g_data = nullptr;
+std::atomic<int> g_inside{0};
+
+bool makeResident(void* copy, void* destroy, void* call)
+{
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const SIZE_T page = info.dwPageSize;
+    auto* const base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (base == nullptr) return false;
+    auto* const code = reinterpret_cast<ResidentCode*>(base);
+    auto* const data = reinterpret_cast<ResidentData*>(base + page);
+    data->table[0] = copy;
+    data->table[1] = destroy;
+    data->table[kInvokeSlot] = code->tramp;
+    data->target = call;
+    const auto disp = static_cast<std::int32_t>(reinterpret_cast<std::uint8_t*>(const_cast<void**>(&data->target)) - (code->tramp + 6));
+    code->tramp[0] = 0xFF;
+    code->tramp[1] = 0x25;
+    std::memcpy(code->tramp + 2, &disp, sizeof(disp));
+    code->ret[0] = 0xC3;
+    DWORD old = 0;
+    if (!VirtualProtect(base, page, PAGE_EXECUTE_READ, &old)) {
+        VirtualFree(base, 0, MEM_RELEASE);
+        return false;
+    }
+    FlushInstructionCache(GetCurrentProcess(), base, page);
+    g_code = code;
+    g_data = data;
+    return true;
+}
 std::uint32_t g_categoryField = 0, g_inventoryField = 0, g_itemsOffset = 0, g_stackStride = 0, g_equipStride = 0, g_armorField = 0;
 std::atomic<bool> g_layoutRead{false};
 
 std::mutex g_mutex;
+bool g_stopping = false;
 std::optional<Request> g_request;
 std::atomic<int> g_logs{0};
 bool canLog() { return g_logs.fetch_add(1, std::memory_order_relaxed) < 40; }
@@ -63,6 +104,10 @@ bool isPlayerGuarded(const void* actor)
 
 void __fastcall invoke(void* callable)
 {
+    struct Inside {
+        Inside() { g_inside.fetch_add(1, std::memory_order_acq_rel); }
+        ~Inside() { g_inside.fetch_sub(1, std::memory_order_acq_rel); }
+    } inside;
     void* actor = nullptr;
     if (!memory::copyGuarded(static_cast<const std::byte*>(callable) + 8, &actor, sizeof actor) || !actor) return;
     const auto runtime = readActorRuntimeId(actor);
@@ -73,7 +118,11 @@ void __fastcall invoke(void* callable)
     void* presser = nullptr;
     memory::copyGuarded(static_cast<const std::byte*>(callable) + 0x10, &presser, sizeof presser);
     const bool sneaking = FastUseItem::actorSneaking(presser) || input::sneakHeld();
-    { std::lock_guard lock(g_mutex); g_request = Request{actor, *runtime, sneaking}; }
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_enabled.load(std::memory_order_relaxed)) return;
+        g_request = Request{actor, *runtime, sneaking};
+    }
     if (canLog()) log().info(L"Bot: right-clicked a player (runtime id {}{})", *runtime, sneaking ? L", sneaking" : L"");
 }
 
@@ -86,8 +135,8 @@ bool fillGuarded(std::byte* out, void* self, void* player)
         *reinterpret_cast<std::uint64_t*>(out + kResultText) = g_text;
         *reinterpret_cast<void**>(out + kResultTarget) = self;
         *reinterpret_cast<void**>(out + kResultPlayer) = player;
-        *reinterpret_cast<void**>(out + kResultTable) = g_table;
         out[kResultFlags] = static_cast<std::byte>(static_cast<std::uint8_t>(out[kResultFlags]) | 1);
+        *reinterpret_cast<void**>(out + kResultTable) = g_data->table;
         return true;
     } __except (filter(GetExceptionCode())) { return false; }
 }
@@ -134,7 +183,10 @@ bool initialize()
         (notice::failOnce("PlayerInteract.nbD141", L"Bot: cannot read the open-container interaction; right-clicking players is unavailable", "Bot: cannot read the open-container interaction; right-clicking players is unavailable"), log().warn(L"Bot: cannot read the open-container interaction; right-clicking players is unavailable"));
         return false;
     }
-    g_table[0] = entries[0]; g_table[1] = entries[1]; g_table[kInvokeSlot] = reinterpret_cast<void*>(&invoke);
+    if (g_data == nullptr && !makeResident(entries[0], entries[1], reinterpret_cast<void*>(&invoke))) {
+        (notice::failOnce("PlayerInteract.resident", L"Bot: could not allocate the resident interaction table; right-clicking players is unavailable", "Bot: could not allocate the resident interaction table; right-clicking players is unavailable"), log().warn(L"Bot: could not allocate the resident interaction table ({})", GetLastError()));
+        return false;
+    }
     g_hooked = true;
     return true;
 }
@@ -145,7 +197,8 @@ void* onGetInteraction(GetInteractionFn original, void* self, void* out, void* p
     if (!g_enabled.load(std::memory_order_relaxed) || !g_categoryField || !out || !self || self == player
         || player != GameData::instance().player())
         return result;
-    fillGuarded(static_cast<std::byte*>(out), self, player);
+    std::lock_guard lock(g_mutex);
+    if (g_enabled.load(std::memory_order_relaxed)) fillGuarded(static_cast<std::byte*>(out), self, player);
     return result;
 }
 void readLayout()
@@ -177,8 +230,26 @@ bool available() { return g_hooked && g_layoutRead.load(std::memory_order_acquir
 bool layoutReady() { return g_layoutRead.load(std::memory_order_acquire) && g_inventoryField != 0 && g_stackStride != 0; }
 void setEnabled(bool enabled)
 {
-    g_enabled.store(enabled, std::memory_order_relaxed);
-    if (!enabled) { std::lock_guard lock(g_mutex); g_request.reset(); }
+    std::lock_guard lock(g_mutex);
+    g_enabled.store(enabled && !g_stopping, std::memory_order_relaxed);
+    if (!enabled) g_request.reset();
+}
+void shutdown()
+{
+    {
+        std::lock_guard lock(g_mutex);
+        g_stopping = true;
+        g_enabled.store(false, std::memory_order_relaxed);
+        g_request.reset();
+    }
+    if (g_data == nullptr) return;
+    InterlockedExchangePointer(const_cast<void* volatile*>(&g_data->target), g_code->ret);
+    const ULONGLONG deadline = GetTickCount64() + 1000;
+    while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(1);
+    if (g_inside.load(std::memory_order_acquire) != 0) {
+        log().warn(L"Bot: a player right-click was still running at unload; the DLL stays loaded");
+        Client::instance().markUnsafeToUnload();
+    }
 }
 std::optional<Request> takeRequest()
 {
@@ -219,15 +290,14 @@ bool visitStacks(void* actor, void (*visitor)(void*, int, const void*), void* co
             return false;
         };
         if (!memory::plausiblePointer(armorContainer) || !memory::plausiblePointer(handContainer)) return equipmentUnavailable();
-        if (memory::plausiblePointer(armorContainer))
-            for (std::size_t i = 0; i < kArmorSlots; ++i)
-                if (const void* stack = stackAt(armorContainer + g_itemsOffset, i, kArmorSlots)) {
-                    visitor(context, 36 + static_cast<int>(i), stack);
-                } else return equipmentUnavailable();
-        if (memory::plausiblePointer(handContainer))
-            if (const void* stack = stackAt(handContainer + g_itemsOffset, kOffhandSlot, kOffhandSlot + 1)) {
-                visitor(context, 40, stack);
-            } else return equipmentUnavailable();
+        for (std::size_t i = 0; i < kArmorSlots; ++i) {
+            const void* stack = stackAt(armorContainer + g_itemsOffset, i, kArmorSlots);
+            if (stack == nullptr) return equipmentUnavailable();
+            visitor(context, 36 + static_cast<int>(i), stack);
+        }
+        const void* offhand = stackAt(handContainer + g_itemsOffset, kOffhandSlot, kOffhandSlot + 1);
+        if (offhand == nullptr) return equipmentUnavailable();
+        visitor(context, 40, offhand);
     } else {
         notice::failOnce("PlayerInteract.equipment", L"Bot: player equipment is unreadable; inventory display refused", "Player inventory display refused: equipment is unreadable");
         return false;

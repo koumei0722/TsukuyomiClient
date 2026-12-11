@@ -114,7 +114,7 @@ void ModuleManager::pumpToggleNotices()
         const auto& notice = notices[i];
         std::string text = notice.prefix ? clientchat::kChatPrefix : std::string{};
         if (!notice.module.empty()) {
-            text += modtext::text(textkey::join("module", {notice.module}), notice.module);
+            text += modtext::textOr(textkey::join("module", {notice.module}), {}, notice.module);
             text += notice.text.key == "tsukuyomi.chat.toggle.on" ? " \xC2\xA7" "a" : " \xC2\xA7" "c";
         }
         text += notice.text.resolve();

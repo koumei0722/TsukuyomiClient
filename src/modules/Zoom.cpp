@@ -6,11 +6,13 @@
 
 #include "config/Config.h"
 #include "core/Logger.h"
+#include "game/GameData.h"
 #include "game/ZoomLogic.h"
 #include "input/Foreground.h"
 #include "input/GameButtons.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
+#include "modules/AutoTool.h"
 
 #include <algorithm>
 #include <thread>
@@ -47,6 +49,8 @@ void Zoom::onScansReady()
 {
     m_wheelLeftButton = GameButtons::instance().watchButton(gamebuttonlogic::button::inventoryLeft);
     m_wheelRightButton = GameButtons::instance().watchButton(gamebuttonlogic::button::inventoryRight);
+    m_spectatorWheelLeftButton = GameButtons::instance().watchButton(gamebuttonlogic::button::spectatorWheelLeft);
+    m_spectatorWheelRightButton = GameButtons::instance().watchButton(gamebuttonlogic::button::spectatorWheelRight);
     const auto& scanner = Scanner::instance();
     const Target targets[] = {Target::CameraProjectionTangent, Target::CameraProjectionTangentAlt};
     const void* cell = nullptr;
@@ -65,12 +69,7 @@ void Zoom::onScansReady()
     Patch* const patches[] = {&m_projection[0], &m_projection[1]};
     if (!Patch::setAll(patches, true)) {
         Patch::setAll(patches, false);
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("Zoom.failure60", L"Zoom: the projection calls could not be redirected", "Zoom: the projection calls could not be redirected");
-            }
-        } while (false);
+        notice::failOnce("Zoom.failure60", L"Zoom: the projection calls could not be redirected", "Zoom: the projection calls could not be redirected");
     }
 }
 
@@ -88,12 +87,21 @@ float Zoom::lookScale() const
         std::clamp(m_activeFactor.load(std::memory_order_acquire), kMinFactor, kMaxFactor));
 }
 
-bool Zoom::suppressHotbar(const void* returnAddress) const
+bool Zoom::suppressHotbar(void* holder) const
 {
     if (!zooming()) {
         return false;
     }
-    if (returnAddress == nullptr) {
+    void* const owner = AutoTool::playerOfHolder(holder);
+    void* const self = GameData::instance().player();
+    if (owner == nullptr || self == nullptr) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed)) {
+            log().warn(L"Zoom: could not tell whose hotbar changed (the hotbar is not held while zooming)");
+        }
+        return false;
+    }
+    if (owner != self) {
         return false;
     }
     return true;
@@ -104,12 +112,12 @@ void Zoom::onUpdate()
     const bool down = !m_zoomKey.empty() && enabled() && available() && m_zoomKey.isDown()
                       && input::isInGameplay();
     if (down && !m_zooming.load(std::memory_order_acquire)) {
-        m_activeFactor.store(std::clamp(m_factor, kMinFactor, kMaxFactor), std::memory_order_release);
+        m_activeFactor.store(std::clamp(m_factor.load(), kMinFactor, kMaxFactor), std::memory_order_release);
     }
     const bool was = m_zooming.exchange(down, std::memory_order_acq_rel);
     const auto& buttons = GameButtons::instance();
-    const std::uint64_t left = buttons.buttonPressSeq(m_wheelLeftButton);
-    const std::uint64_t right = buttons.buttonPressSeq(m_wheelRightButton);
+    const std::uint64_t left = buttons.buttonPressSeq(m_wheelLeftButton) + buttons.buttonPressSeq(m_spectatorWheelLeftButton);
+    const std::uint64_t right = buttons.buttonPressSeq(m_wheelRightButton) + buttons.buttonPressSeq(m_spectatorWheelRightButton);
     const int wheel = down && was
         ? gamebuttonlogic::wheelNotches(left, m_wheelLeftSeen, right, m_wheelRightSeen) : 0;
     m_wheelLeftSeen = left;
@@ -153,7 +161,7 @@ MenuItem Zoom::buildMenu()
         {}));
     bindPad(children.back(), m_zoomKey);
     children.push_back(menu::number(
-        L"Factor", [this] { return m_factor; },
+        L"Factor", [this] { return m_factor.load(); },
         [this](float value) { m_factor = std::clamp(value, kMinFactor, kMaxFactor); }, false,
         kMinFactor, kMaxFactor));
     auto sensitivity = menu::toggle(
@@ -185,7 +193,7 @@ void Zoom::saveConfig(tsukuyomi::Json& section) const
 {
     Module::saveConfig(section);
     section["zoomKeys"] = m_zoomKey.combo();
-    section["factor"] = m_factor;
+    section["factor"] = m_factor.load();
     section["scaleSensitivity"] = m_scaleSensitivity.load(std::memory_order_relaxed);
 }
 

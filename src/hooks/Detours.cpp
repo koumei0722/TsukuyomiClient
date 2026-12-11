@@ -23,6 +23,7 @@
 #include "game/PlaceAmount.h"
 #include "input/GameButtons.h"
 #include "hooks/HookManager.h"
+#include "hooks/HookEngine.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 #include "modules/ModuleManager.h"
@@ -53,12 +54,13 @@
 #include "modules/ItemScroller.h"
 #include "modules/FreeCamera.h"
 #include "modules/Fullbright.h"
-#include "modules/BlockSelection.h"
+#include "modules/BlockOverlay.h"
 #include "modules/NoRender.h"
 #include "modules/ToggleSneakSprint.h"
 #include "modules/Schematica.h"
 #include "modules/Replay.h"
 #include "modules/TerrainCache.h"
+#include "modules/FastBlockPlacement.h"
 #include "modules/FlexiblePlacement.h"
 #include "modules/IgnoreBlock.h"
 #include "modules/WorldEdit.h"
@@ -297,7 +299,11 @@ void tsukuyomiPlayerViewHook(void* viewBase)
         log().info(L"Entered a world (view updates are arriving)");
     }
     adoptLocalPlayerIfLost();
-    if (blockwrite::renderLoopSkipped()) blockwrite::notePlayerRegion(buildover::localBlockSource());
+    if (blockwrite::renderLoopSkipped()) {
+        void* const source = buildover::localBlockSource();
+        blockwrite::notePlayerRegion(source);
+        hooks::observeBlockSourceMethods(source);
+    }
 
     AutoTool::instance().onPlayerViewUpdate();
 
@@ -320,6 +326,7 @@ void tsukuyomiPlayerViewHook(void* viewBase)
     ItemScroller::instance().onPlayerViewUpdate();
     AirPlace::instance().onPlayerViewUpdate();
     FullBlockHitbox::instance().onPlayerViewUpdate();
+    CreativeNoClip::instance().onPlayerViewUpdate();
 
     static std::uint64_t placementGeneration = 0;
     const auto generation = blockwrite::regionGeneration();
@@ -377,6 +384,7 @@ int tsukuyomiOnPacketSend(void* packet, void* sender)
     if (hooks::dryRunActive()) { hooks::noteDryPacket(); return 1; }
     bot::onPacketSend(packet, sender);
     lookplace::onPacketSend(packet);
+    if (ItemStackRequest::packetId(packet) == 0x90) OffhandSwap::instance().onAuthInputSent(packet);
     if (FreeCamera::instance().active()
         && ItemStackRequest::packetId(packet) == 0x90) {
         zeroAuthInputMove(packet);
@@ -389,6 +397,7 @@ int tsukuyomiOnPacketSend(void* packet, void* sender)
 }
 namespace tsukuyomi::hooks {
 namespace {
+std::atomic_bool g_useItemHooksReady{false};
 
 using GetActorEffectFn = void*(__fastcall*)(void*, int);
 GetActorEffectFn g_getActorEffect = nullptr;
@@ -422,12 +431,15 @@ void installSessionTicks(HookManager& hooks, const Scanner& scanner)
     const auto* const secondEntry = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(second.address), &secondImage, nullptr);
     RUNTIME_FUNCTION entry{};
     constexpr std::uint8_t kFrame[] = {0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,
-                                      0x48,0x81,0xEC,0x38,0x01,0,0};
-    std::uint8_t frame[sizeof(kFrame)]{};
+                                      0x48,0x81,0xEC};
+    std::uint8_t frame[sizeof(kFrame) + 4]{};
     if (firstEntry == nullptr || firstEntry != secondEntry || firstImage != secondImage
         || !memory::copyGuarded(firstEntry, &entry, sizeof(entry))
         || !memory::copyGuarded(reinterpret_cast<const void*>(firstImage + entry.BeginAddress), frame, sizeof(frame))
-        || std::memcmp(frame, kFrame, sizeof(kFrame)) != 0) {
+        || std::memcmp(frame, kFrame, sizeof(kFrame)) != 0
+        || (static_cast<std::uint32_t>(frame[sizeof(kFrame)]) | (static_cast<std::uint32_t>(frame[sizeof(kFrame) + 1]) << 8)
+            | (static_cast<std::uint32_t>(frame[sizeof(kFrame) + 2]) << 16) | (static_cast<std::uint32_t>(frame[sizeof(kFrame) + 3]) << 24))
+               % 16 != 8) {
         notice::failOnce("Hooks.sessionTickFrame", L"ServerLevelTick: function frame did not match; session timing disabled", "Session tick timing is unavailable: function frame mismatch");
         return;
     }
@@ -442,7 +454,7 @@ void installSessionTicks(HookManager& hooks, const Scanner& scanner)
     bool ready = hooks.create(levelTick, &detourServerLevelTick, reinterpret_cast<void**>(&g_serverLevelTick), L"ServerLevelTick");
     ready &= hooks.create(first + sessiontick::kFinishOffset, &tsukuyomiSessionTickFirstEntry,
                           &tsukuyomiSessionTickFirstTrampoline, L"ServerLevelTick");
-    ready &= hooks.create(second.address + sessiontick::kFinishOffset, &tsukuyomiSessionTickCatchupEntry,
+    ready &= hooks.create(second.address + sessiontick::kCatchupFinishOffset, &tsukuyomiSessionTickCatchupEntry,
                           &tsukuyomiSessionTickCatchupTrampoline, L"ServerLevelTick");
     g_sessionTicksReady = ready;
     if (!ready) notice::failOnce("Hooks.sessionTickInstall", L"ServerLevelTick: hooks could not be installed; timing disabled", "Session tick timing hooks could not be installed");
@@ -488,6 +500,16 @@ void* resolveI18nGet()
 }
 
 std::atomic<void*> g_renderGetBlock{}, g_renderGetExtra{};
+std::atomic_flag g_renderMethodsClaimed{};
+void* g_inventoryOpenHandleTarget = nullptr;
+void* g_inventoryPacketSendTarget = nullptr;
+std::atomic_bool g_inventoryHooksPrepared{false};
+}
+
+bool inventoryHooksEnabled()
+{
+    return g_inventoryHooksPrepared.load(std::memory_order_acquire)
+        && hookengine::enabled(g_inventoryOpenHandleTarget) && hookengine::enabled(g_inventoryPacketSendTarget);
 }
 
 void observeBlockSourceMethods(void* source)
@@ -503,7 +525,7 @@ void observeBlockSourceMethods(void* source)
     };
     void* const block = readMethod(0x10);
     void* const extra = readMethod(0x20);
-    if (!block) return;
+    if (!block || g_renderMethodsClaimed.test_and_set(std::memory_order_relaxed)) return;
     g_renderGetExtra.store(extra, std::memory_order_relaxed);
     g_renderGetBlock.store(block, std::memory_order_release);
 }
@@ -512,6 +534,8 @@ bool g_streamerMaskReady = false;
 namespace {
 bool g_lateI18nSettled = false;
 bool g_lateBlockGetSettled = false;
+bool g_hookApplyPending = false;
+ULONGLONG g_nextHookApply = 0;
 }
 namespace {
 
@@ -578,11 +602,13 @@ bool installLate()
         }
     }
 
-    if (created) {
-        hooks.applyQueued();
+    g_hookApplyPending |= created;
+    if (g_hookApplyPending && GetTickCount64() >= g_nextHookApply) {
+        g_hookApplyPending = !hooks.applyQueued();
+        if (g_hookApplyPending) g_nextHookApply = GetTickCount64() + 100;
     }
 
-    return g_lateI18nSettled && g_lateBlockGetSettled && g_presentSettled;
+    return !g_hookApplyPending && g_lateI18nSettled && g_lateBlockGetSettled && g_presentSettled;
 }
 
 void installGhostChunkBuilder()
@@ -615,7 +641,8 @@ static void refreshHookGroups()
     } wants[] = {
         {HookGroup::Ghost, Schematica::instance().wantsGhostHooks() || schematicworld::active()},
         {HookGroup::BlockWrite, Schematica::instance().wantsGhostHooks() || schematicworld::active() || Replay::instance().wantsBlockWriteHook()
-                                    || BlockEntityOptimizer::instance().wantsBlockWriteHook()},
+                                    || BlockEntityOptimizer::instance().wantsBlockWriteHook()
+                                    || FastBlockPlacement::instance().enabled() || FlexiblePlacement::instance().enabled()},
         {HookGroup::Fullbright, Fullbright::instance().enabled() || AntiEffect::instance().enabled()},
         {HookGroup::Ability,
          CreativeNoClip::instance().enabled()},
@@ -768,12 +795,14 @@ void installAll()
     }
     hooks.create(scanner.address(Target::PoseDecision), &detourPoseDecision,
                  reinterpret_cast<void**>(&g_poseDecision), L"PoseDecision", HookGroup::Ability);
+    hooks.create(scanner.address(Target::InsideBlockCollect), &detourInsideBlockCollect,
+                 reinterpret_cast<void**>(&g_insideBlockCollect), L"InsideBlockCollect", HookGroup::Ability);
 
-    hooks.create(scanner.address(Target::UseItem), &detourUseItem,
-                 reinterpret_cast<void**>(&g_useItem), L"useItem");
-
-    hooks.create(scanner.address(Target::UseItemTransaction), &detourUseItemTransaction,
-                 reinterpret_cast<void**>(&g_useItemTransaction), L"useItemTransaction");
+    const bool useItem = hooks.create(scanner.address(Target::UseItem), &detourUseItem,
+                                      reinterpret_cast<void**>(&g_useItem), L"useItem");
+    const bool useTransaction = hooks.create(scanner.address(Target::UseItemTransaction), &detourUseItemTransaction,
+                                             reinterpret_cast<void**>(&g_useItemTransaction), L"useItemTransaction");
+    g_useItemHooksReady.store(useItem && useTransaction, std::memory_order_release);
 
     hooks.create(scanner.address(Target::SetGameMode), &detourSetGameMode,
                  reinterpret_cast<void**>(&g_setGameMode), L"SetGameMode");
@@ -847,6 +876,8 @@ void installAll()
                      reinterpret_cast<void**>(&g_containerSm), L"ContainerSm")) {
         containerui::setSmOriginal(g_containerSm);
     }
+    hooks.create(scanner.address(Target::ScreenViewDispatch), &detourScreenViewDispatch,
+                 reinterpret_cast<void**>(&g_screenViewDispatch), L"ScreenViewDispatch");
     hooks.create(scanner.address(Target::ContainerScreenDtor), &detourContainerScreenDtor,
                  reinterpret_cast<void**>(&g_containerScreenDtor), L"ContainerScreenDtor");
     hooks.create(scanner.address(Target::ContainerScreenTick), &detourContainerScreenTick,
@@ -924,8 +955,6 @@ void installAll()
                          L"HudCollectionResolve");
         }
     }
-    hooks.create(scanner.address(Target::TradeHoverInvoke), &detourTradeHoverInvoke,
-                 reinterpret_cast<void**>(&g_tradeHoverInvoke), L"TradeHoverInvoke");
     hooks.create(scanner.address(Target::TradeSecondaryInvoke), &detourTradeSecondaryInvoke,
                  reinterpret_cast<void**>(&g_tradeSecondaryInvoke), L"TradeSecondaryInvoke");
     {
@@ -1044,9 +1073,7 @@ void installAll()
     hooks.create(scanner.address(Target::OreKeyRowsBuild), &detourOreKeyRowsBuild,
                  reinterpret_cast<void**>(&g_oreKeyRowsBuild), L"OreKeyRowsBuild");
 
-    if (void* const advance = oreuiscript::advanceAddress(); advance != nullptr) {
-        hooks.create(advance, oreuiscript::advanceDetour(), oreuiscript::advanceOriginal(), L"OreUiViewAdvance");
-    }
+    oreuiscript::installAdvanceHook(hooks);
     if (void* const dispatch = oreuiscript::dispatchAddress(); dispatch != nullptr) {
         hooks.create(dispatch, oreuiscript::dispatchDetour(), oreuiscript::dispatchOriginal(), L"OreUiDispatch");
     } else {
@@ -1060,8 +1087,9 @@ void installAll()
     hooks.create(ClickGui::instance().routeAddress(), ClickGui::instance().routeDetour(),
                  ClickGui::instance().routeOriginal(), L"OptionsRouteBuild");
 
-    hooks.create(ItemStackRequest::findContainerOpenHandle(), &detourContainerOpenHandle,
-                 reinterpret_cast<void**>(&g_containerOpenHandle), L"ContainerOpenHandle");
+    g_inventoryOpenHandleTarget = ItemStackRequest::findContainerOpenHandle();
+    const bool inventoryOpenPrepared = hooks.create(g_inventoryOpenHandleTarget, &detourContainerOpenHandle,
+                          reinterpret_cast<void**>(&g_containerOpenHandle), L"ContainerOpenHandle");
 
     hooks.create(ItemStackRequest::findInventoryContentReader(), &detourInventoryContentRead,
                  reinterpret_cast<void**>(&g_inventoryContentRead), L"InventoryContentRead");
@@ -1076,16 +1104,18 @@ void installAll()
                  reinterpret_cast<void*>(&tsukuyomiPlayerViewTrampolineEntry),
                  &tsukuyomiPlayerViewTrampoline, L"PlayerView");
 
-    const bool packetSendHooked = hooks.create(scanner.address(Target::PacketSend),
+    g_inventoryPacketSendTarget = scanner.address(Target::PacketSend);
+    const bool packetSendHooked = hooks.create(g_inventoryPacketSendTarget,
                  reinterpret_cast<void*>(&tsukuyomiPacketSendTrampolineEntry),
                  &tsukuyomiPacketSendTrampoline, L"PacketSend");
     bot::installHooks(hooks, packetSendHooked);
+    g_inventoryHooksPrepared.store(inventoryOpenPrepared && packetSendHooked, std::memory_order_release);
 
     installPresentOnce();
 
     worldmesh::installHooks();
     gamemodewheel::installHooks();
-    BlockSelection::instance().installHook(hooks);
+    BlockOverlay::instance().installHook(hooks);
     LiquidView::instance().installHooks(hooks);
     FullBlockHitbox::instance().installHooks(hooks);
     JEI::instance().installHooks(hooks);
@@ -1093,8 +1123,11 @@ void installAll()
 
     uiprobe::installPublishPump();
 
-    hooks.applyQueued();
+    g_hookApplyPending = !hooks.applyQueued();
+    if (g_hookApplyPending) g_nextHookApply = GetTickCount64() + 100;
 
     installLate();
 }
+bool hasUseItemHooks() { return g_useItemHooksReady.load(std::memory_order_acquire); }
+
 }

@@ -80,7 +80,7 @@ private:
         std::optional<Clipboard> draft;
         std::optional<worldedit::Box> moveTo;
         std::size_t saveEnd = 0, loadStart = 0, cleanupStart = 0;
-        std::vector<Tile> recovery;
+        std::vector<std::optional<Tile>> recovery;
         std::size_t sent = 0, received = 0, failed = 0;
         std::uint64_t blocks = 0;
         bool unconfirmed = false;

@@ -64,15 +64,17 @@ PlayerContext& PlayerContext::instance()
     return object;
 }
 
-void PlayerContext::onEntityContext(void* entityContext)
+bool PlayerContext::onEntityContext(void* entityContext)
 {
     if (entityContext == nullptr) {
-        return;
+        return false;
     }
     auto* const player = static_cast<std::byte*>(entityContext) - kEntityContextOffset;
     if (!hasVtable(player, Target::PlayerVtableRef, kPlayerVtableDisp)) {
-        GameData::instance().setPlayerAlt(player);
-        return;
+        auto& data = GameData::instance();
+        const auto serial = data.playerSerial();
+        data.setPlayerAlt(player, serial);
+        return false;
     }
 
     GameData::instance().setPlayer(player);
@@ -88,6 +90,7 @@ void PlayerContext::onEntityContext(void* entityContext)
                    leftAWorld ? L"came from another world" : L"first seen in this world",
                    sinceView == ~0ULL ? -1LL : static_cast<long long>(sinceView));
     }
+    return true;
 }
 
 }

@@ -1,4 +1,5 @@
 #include "modules/DebugStick.h"
+#include "core/Notice.h"
 
 #include "bot/BotNet.h"
 #include "bot/GameCodec.h"
@@ -286,17 +287,24 @@ void DebugStick::handle(const Click& click)
                     {std::format("{}", name)}});
             return;
         }
+        if (!m_structureDelete.empty()) {
+            show(modtext::Text{"tsukuyomi.actionbar.debugStick.cleanupPending",
+                              "DebugStick: a temporary structure still needs to be deleted"});
+            return;
+        }
         if (m_session == 0) m_session = (GetTickCount64() & 0xffff) | 0x10000;
         const auto structureName = std::format("tkds_{:x}_{}", m_session & 0xffff, m_nextStructure++);
         worldedit::Transform turn;
         turn.rotation = click.reverse ? 270 : 90;
         const worldedit::Box box{{click.pos[0], click.pos[1], click.pos[2]}, {click.pos[0], click.pos[1], click.pos[2]}};
-        const std::vector<std::string> commands{
-            worldedit::saveCommand(structureName, box),
-            worldedit::loadCommand(structureName, {click.pos[0], click.pos[1], click.pos[2]}, turn),
-            "/structure delete " + structureName,
-        };
-        if (!sendCommands(commands)) return;
+        const auto save = worldedit::saveCommand(structureName, box);
+        const auto load = worldedit::loadCommand(structureName, {click.pos[0], click.pos[1], click.pos[2]}, turn);
+        m_structureDelete = "/structure delete " + structureName;
+        m_structureWorld = click.world;
+        m_cleanupAt = 0;
+        const bool turned = sendCommand(save) && m_structureWorld == currentWorld() && sendCommand(load);
+        deleteTemporaryStructure();
+        if (!turned) return;
         Pending pending{click.pos, nullptr, {}, GameData::instance().replyMark(), Way::Structure};
         pending.before = block;
         pending.name = name;
@@ -310,26 +318,45 @@ void DebugStick::handle(const Click& click)
         show(modtext::Text{"tsukuyomi.actionbar.debugStick.cdebugstickCouldNotWriteBlock", "\xC2\xA7" "cDebugStick: could not write the block states"});
         return;
     }
-    if (!sendCommands({std::format("/setblock {} {} {} {}", click.pos[0], click.pos[1], click.pos[2], argument)})) return;
+    if (!sendCommand(std::format("/setblock {} {} {} {}", click.pos[0], click.pos[1], click.pos[2], argument))) return;
     m_pending = Pending{click.pos, variants[*next], message, GameData::instance().replyMark()};
 }
 
-bool DebugStick::sendCommands(const std::vector<std::string>& commands)
+bool DebugStick::sendCommand(const std::string& command)
 {
-    for (const auto& command : commands) {
-        bool handledByGame = false;
-        if (!gamecommand::run(command, handledByGame)) {
-            show(modtext::Text{"tsukuyomi.actionbar.debugStick.cdebugstickGameCommandExecutionFailed",
-                "\xC2\xA7" "cDebugStick: game command execution failed"});
-            return false;
-        }
-        static int logged = 0;
-        if (logged < 4) {
-            ++logged;
-            log().info(L"DebugStick: command sent: {}", toUtf16(command));
-        }
+    bool handledByGame = false;
+    if (!gamecommand::run(command, handledByGame)) {
+        show(modtext::Text{"tsukuyomi.actionbar.debugStick.cdebugstickGameCommandExecutionFailed",
+            "\xC2\xA7" "cDebugStick: game command execution failed"});
+        return false;
+    }
+    static int logged = 0;
+    if (logged < 4) {
+        ++logged;
+        log().info(L"DebugStick: command sent: {}", toUtf16(command));
     }
     return true;
+}
+
+void DebugStick::deleteTemporaryStructure()
+{
+    if (m_structureDelete.empty()) return;
+    if (m_structureWorld != currentWorld()) {
+        notice::failOnce("DebugStick.cleanupWorld", L"DebugStick: the world changed before the temporary structure could be deleted",
+                         modtext::Text{"tsukuyomi.notice.DebugStick.cleanupWorld", "The world changed before DebugStick could delete a temporary structure."});
+        m_structureDelete.clear();
+        return;
+    }
+    const auto now = GetTickCount64();
+    if (now < m_cleanupAt) return;
+    bool handledByGame = false;
+    if (!gamecommand::run(m_structureDelete, handledByGame)) {
+        m_cleanupAt = now + 250;
+        notice::failOnce("DebugStick.cleanupFailed", L"DebugStick: temporary structure deletion could not be sent",
+                         modtext::Text{"tsukuyomi.notice.DebugStick.cleanupFailed", "DebugStick could not send the command to delete a temporary structure."});
+        return;
+    }
+    m_structureDelete.clear();
 }
 
 void DebugStick::finishPending(modtext::Text message)
@@ -382,6 +409,7 @@ void DebugStick::onPlayerViewUpdate() try
         finishPending({});
         m_world = world;
     }
+    deleteTemporaryStructure();
     pollPresses();
     if (!enabled()) {
         finishPending({});

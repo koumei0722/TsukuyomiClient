@@ -1,4 +1,5 @@
 #include "game/ExtendedStructureSize.h"
+#include "core/Client.h"
 #include <format>
 #include <atomic>
 #include "core/Notice.h"
@@ -9,6 +10,7 @@
 #include "memory/Patch.h"
 #include "memory/Scanner.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -166,8 +168,11 @@ bool buildSite(std::byte* site, const char* name, std::vector<Patch>& out)
     if (!padTo(first, cmpLen + movLen) || !padTo(second, secondLen)) {
         return false;
     }
-    out.emplace_back(site, std::move(first), name);
-    out.emplace_back(site + secondAt, std::move(second), name);
+    std::vector<std::byte> span(secondAt + secondLen + cmovLen);
+    std::memcpy(span.data(), code.data(), span.size());
+    std::copy(first.begin(), first.end(), span.begin());
+    std::copy(second.begin(), second.end(), span.begin() + secondAt);
+    out.emplace_back(site, std::move(span), name);
     return true;
 }
 
@@ -196,7 +201,10 @@ std::size_t applyGroup(std::vector<Patch>& group)
     for (Patch& patch : group) {
         if (!patch.apply()) {
             for (Patch& undo : group) {
-                undo.restore();
+                if (undo.applied() && !undo.restore()) {
+                    Client::instance().markUnsafeToUnload();
+                    g_patches.push_back(std::move(undo));
+                }
             }
             return 0;
         }
@@ -228,9 +236,8 @@ void start()
     std::size_t screenPatched = 0;
     if (!screenShape) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedStructureSize.theStructureEditorSSizeClampsWereNotAs", std::format(L"ExtendedStructureSize: the structure editor's size clamps were not as expected ({} found)",
-                    screenSites.size()), "ExtendedStructureSize: the structure editor's size clamps were not as expected");
+            notice::failOnce("ExtendedStructureSize.theStructureEditorSSizeClampsWereNotAs", std::format(L"ExtendedStructureSize: the structure editor's size clamps were not as expected ({} found)",
+                screenSites.size()), "ExtendedStructureSize: the structure editor's size clamps were not as expected");
         }
     } else {
         screenPatched = applyGroup(screen);
@@ -241,8 +248,7 @@ void start()
     std::size_t serverPatched = 0;
     if (serverSite == nullptr || !buildSite(serverSite + kServerCmpOffset, "ExtendedStructureSize.Server", server)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedStructureSize.theIntegratedServerSSizeClampWasNotFound", L"ExtendedStructureSize: the integrated server's size clamp was not found", "ExtendedStructureSize: the integrated server's size clamp was not found");
+            notice::failOnce("ExtendedStructureSize.theIntegratedServerSSizeClampWasNotFound", L"ExtendedStructureSize: the integrated server's size clamp was not found", "ExtendedStructureSize: the integrated server's size clamp was not found");
         }
     } else {
         serverPatched = applyGroup(server);
@@ -250,7 +256,7 @@ void start()
 
     if (screenPatched > 0 || serverPatched > 0) {
         log().info(L"ExtendedStructureSize: structure block X/Z are no longer capped at 64 (screen {} / server {} "
-                   L"instructions patched)",
+                   L"sites patched)",
                    screenPatched, serverPatched);
     }
 }
@@ -258,7 +264,7 @@ void start()
 void shutdown()
 {
     for (Patch& patch : g_patches) {
-        patch.restore();
+        if (!patch.restore()) Client::instance().markUnsafeToUnload();
     }
     g_patches.clear();
 }

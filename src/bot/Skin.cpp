@@ -169,13 +169,11 @@ std::string serialize(const Skin& skin)
     text(out, skin.trusted ? "true" : "false"); text(out, skin.profileHash);
     return out;
 }
-namespace {
-std::optional<Skin> readSkin(protocol::Reader& reader, bool withPlayFabId)
+std::optional<Skin> read(protocol::Reader& reader)
 {
     try {
         Skin skin;
         skin.skinId = required(reader.string());
-        if (withPlayFabId) skin.playFabId = required(reader.string());
         skin.resourcePatch = required(reader.string());
         skin.image = readImage(reader);
         const auto animations = readCount(reader, 15);
@@ -214,9 +212,6 @@ std::optional<Skin> readSkin(protocol::Reader& reader, bool withPlayFabId)
         return skin;
     } catch (const InvalidSkin&) { return std::nullopt; }
 }
-}
-std::optional<Skin> read(protocol::Reader& reader) { return readSkin(reader, false); }
-std::optional<Skin> readLegacy(protocol::Reader& reader) { return readSkin(reader, true); }
 std::optional<std::vector<PlayerListRow>> readPlayerList(protocol::Bytes body, std::size_t* skippedRows)
 {
     return gamecodec::readPlayerListRows(body, skippedRows);

@@ -47,7 +47,7 @@ constexpr std::int32_t kHitBlock = 0;
 constexpr std::int32_t kHitEntity = 1;
 
 constexpr std::uint32_t kActorDefinitionTypeId = 0xDEB6534Fu;
-constexpr std::size_t kActorDefinitionStride = 0xb0;
+constexpr std::size_t kActorDefinitionStride = 0xb8;
 constexpr std::ptrdiff_t kActorDefinitionName = 0x88;
 constexpr std::uint32_t kActorUniqueIdTypeId = 0x18F957AFu;
 constexpr std::uint32_t kAttributesTypeId = 0xFD3B0613u;
@@ -116,7 +116,6 @@ bool takeGameString(void* str, std::string& out)
 }
 
 std::atomic<void*> g_hudMc{nullptr};
-std::atomic<int> g_bindLogs{0};
 
 }
 
@@ -240,7 +239,7 @@ std::string LookInfo::translated(const std::string& key)
 std::string LookInfo::hoverName(const void* stack)
 {
     std::string name;
-    if (m_hoverNameFn == nullptr || stack == nullptr) return name;
+    if (m_hoverNameFn == nullptr || stack == nullptr || cui::itemKey(stack) == 0) return name;
     alignas(8) std::byte str[32]{};
     if (!callHoverName(m_hoverNameFn, stack, str)) return name;
     takeGameString(str, name);
@@ -303,19 +302,24 @@ bool LookInfo::readBlock(const unsigned char* hit, View& view)
     const bool frame = view.id == "minecraft:frame" || view.id == "minecraft:glow_frame";
     alignas(16) std::byte instance[pickitem::kInstanceBytes]{};
     const int built = pickitem::constructAt(block, blockwrite::renderRegion(), pos, instance);
+    bool hasItem = false;
     if (built == 1) {
-        const std::string itemId = li::withNamespace(cui::itemName(instance));
-        if (frame && !itemId.empty() && itemId != view.id && !cui::isEmpty(instance)) {
-            view.id = itemId;
+        hasItem = cui::itemKey(instance) != 0;
+        if (hasItem) {
+            const std::string itemId = li::withNamespace(cui::itemName(instance));
+            if (frame && !itemId.empty() && itemId != view.id && !cui::isEmpty(instance)) {
+                view.id = itemId;
+            }
+            describeItem(instance, view);
+            view.icon = !cui::isEmpty(instance) && showStack(instance);
         }
-        describeItem(instance, view);
-        view.icon = !cui::isEmpty(instance) && showStack(instance);
         if (!pickitem::destroy(instance)) {
             m_stopped.store(true, std::memory_order_relaxed);
             notice::failOnce("LookInfo.destroy", L"LookInfo: stopped because destroying a picked item failed",
                              "LookInfo: stopped because destroying a picked item failed.");
         }
-    } else {
+    }
+    if (!hasItem) {
         const std::size_t colon = view.id.find(':');
         view.name = translated("tile." + view.id.substr(colon == std::string::npos ? 0 : colon + 1) + ".name");
         if (view.name.empty()) view.name = li::prettyName(view.id);
@@ -359,6 +363,7 @@ bool LookInfo::readEntity(const unsigned char* hit, View& view)
     }
     view.kind = 2;
     view.id = name;
+    view.player = view.id == "minecraft:player";
     view.name = translated(li::entityNameKey(view.id));
     if (view.name.empty()) view.name = li::prettyName(view.id);
     std::int64_t unique = 0;
@@ -389,6 +394,8 @@ void LookInfo::writeView(const View& view)
     writeBool(li::kIconSlot, item && view.icon);
     const bool mob = entity && m_showPreview.load(std::memory_order_relaxed) && !view.entityId.empty();
     for (int i = 0; i < li::kMobVariants; ++i) writeBool(li::kMobVariantSlot + i, mob && i == view.mobVariant);
+    writeBool(li::kMobPlayerSlot, mob && view.player);
+    writeBool(li::kMobOtherSlot, mob && !view.player);
     writeBool(li::kIdSlot, m_showId.load(std::memory_order_relaxed) && !view.id.empty());
     writeBool(li::kCategorySlot, m_showCategory.load(std::memory_order_relaxed) && !view.category.empty());
     writeBool(li::kHealthSlot, m_showHealth.load(std::memory_order_relaxed) && !view.health.empty());
@@ -490,22 +497,22 @@ void LookInfo::onHudCreated(void* ctrl)
     for (int i = 0; i < li::kMobVariants; ++i) {
         ok += cui::bindPersistentBool(ctrl, li::mobVariantBinding(i).c_str(), li::kMobVariantSlot + i) ? 1 : 0;
     }
+    ok += cui::bindPersistentBool(ctrl, li::kBindMobPlayer, li::kMobPlayerSlot) ? 1 : 0;
+    ok += cui::bindPersistentBool(ctrl, li::kBindMobOther, li::kMobOtherSlot) ? 1 : 0;
     ok += cui::bindPersistentFloat(ctrl, li::kBindX, li::kOffsetXSlot) ? 1 : 0;
     ok += cui::bindPersistentFloat(ctrl, li::kBindY, li::kOffsetYSlot) ? 1 : 0;
     const struct { const char* name; int slot; } texts[] = {
         {li::kBindName, li::kNameText}, {li::kBindId, li::kIdText}, {li::kBindCategory, li::kCategoryText},
         {li::kBindHealth, li::kHealthText}, {li::kBindEntityId, li::kEntityIdText}, {li::kBindExtra, li::kExtraText}};
     for (const auto& t : texts) ok += cui::bindPersistentText(ctrl, t.name, t.slot) ? 1 : 0;
-    constexpr int kWanted = static_cast<int>(std::size(bools)) + li::kMobVariants + 2 + static_cast<int>(std::size(texts));
-    if (g_bindLogs.fetch_add(1, std::memory_order_relaxed) < 4) {
-        if (ok != kWanted) {
-            notice::failOnce("LookInfo.bound", std::format(L"LookInfo: bound only {} of {} values to the HUD controller", ok, kWanted),
-                             "LookInfo: some HUD values could not be bound");
-        }
-        if (mc == nullptr) {
-            notice::failOnce("LookInfo.hudManager", L"LookInfo: the HUD container manager is unknown; the icon stays empty",
-                             "LookInfo: the block icon stays empty");
-        }
+    constexpr int kWanted = static_cast<int>(std::size(bools)) + li::kMobVariants + 4 + static_cast<int>(std::size(texts));
+    if (ok != kWanted) {
+        notice::failOnce("LookInfo.bound", std::format(L"LookInfo: bound only {} of {} values to the HUD controller", ok, kWanted),
+                         "LookInfo: some HUD values could not be bound");
+    }
+    if (mc == nullptr) {
+        notice::failOnce("LookInfo.hudManager", L"LookInfo: the HUD container manager is unknown; the icon stays empty",
+                         "LookInfo: the block icon stays empty");
     }
 }
 

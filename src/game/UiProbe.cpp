@@ -4,6 +4,9 @@
 #include "game/OreUiScript.h"
 #include "core/TextKey.h"
 #include "game/ModText.h"
+#include "game/GameString.h"
+#include "core/Client.h"
+#include "hooks/HookEngine.h"
 
 namespace tsukuyomi::uiprobe {
 
@@ -54,8 +57,6 @@ size_t ensureOwnKeyRows()
             }
             OwnKeyRow& row = g_ownKeyRows[g_ownKeyRowCount];
             std::snprintf(row.id, sizeof(row.id), "key.tk.%02zu", g_ownKeyRowCount);
-            copyAscii(row.label, sizeof(row.label),
-                      (tab.labelText() + L" " + one.labelText()).c_str());
             copyAscii(row.moduleName, sizeof(row.moduleName), tab.labelText().c_str());
             copyAscii(row.itemName, sizeof(row.itemName), one.labelText().c_str());
             row.module = static_cast<int>(i);
@@ -155,14 +156,21 @@ SavedRowSpan g_savedRowSpans[kMaxRowSpans];
 
 size_t g_savedRowSpanCount = 0;
 
-void restoreKeyRowsFor(void* container);
+bool restoreKeyRowsFor(void* container);
 
+std::atomic<void*> rowRestoreHook{nullptr};
 std::mutex rowMutex;
 std::atomic_bool rowsClosed{false};
 std::condition_variable rowsRestored;
 
 bool substituteKeyRows(void* container)
 {
+    void* const pump = rowRestoreHook.load(std::memory_order_acquire);
+    if (pump == nullptr || !hookengine::enabled(pump)) {
+        notice::failOnce("UiProbe.keyRowsPump", L"UiProbe: the settings thread pump is unavailable",
+                         modtext::Text{"tsukuyomi.notice.UiProbe.keyRowsPump", "Tsukuyomi key rows are unavailable"});
+        return false;
+    }
     std::lock_guard lock(rowMutex);
     if (rowsClosed) return false;
     if (container == nullptr || !memory::isReadable(container, 0x50)) {
@@ -170,7 +178,7 @@ bool substituteKeyRows(void* container)
     }
     for (size_t i = 0; i < g_savedRowSpanCount; ++i) {
         if (g_savedRowSpans[i].container == container) {
-            restoreKeyRowsFor(container);
+            if (!restoreKeyRowsFor(container)) return false;
             break;
         }
     }
@@ -368,7 +376,7 @@ void syncOwnKeyRows()
     }
 }
 
-void restoreKeyRowsFor(void* container)
+bool restoreKeyRowsFor(void* container)
 {
     for (size_t i = 0; i < g_savedRowSpanCount; ++i) {
         SavedRowSpan& span = g_savedRowSpans[i];
@@ -376,21 +384,28 @@ void restoreKeyRowsFor(void* container)
             continue;
         }
         auto* const base = reinterpret_cast<char*>(span.container);
-        if (memory::isWritable(base + 0x08, 0x10) && std::memcmp(base + 0x08, span.installed, 0x10) == 0) {
-            std::memcpy(base + 0x08, &span.begin, sizeof(span.begin));
-            std::memcpy(base + 0x10, &span.end, sizeof(span.end));
-        }
-        if (span.defBegin != 0 && memory::isWritable(base + 0x20, 0x10) && std::memcmp(base + 0x20, span.installedDefaults, 0x10) == 0) {
-            std::memcpy(base + 0x20, &span.defBegin, sizeof(span.defBegin));
-            std::memcpy(base + 0x28, &span.defEnd, sizeof(span.defEnd));
-        }
+        const auto restore = [](char* pair, const std::uintptr_t (&installed)[2],
+                                std::uintptr_t begin, std::uintptr_t end) {
+            if (!memory::isReadable(pair, sizeof(installed))) return false;
+            std::uintptr_t current[2]{};
+            std::memcpy(current, pair, sizeof(current));
+            if (current[0] != installed[0]) return true;
+            if (current[1] != installed[1] || !memory::isWritable(pair, sizeof(current))) return false;
+            const std::uintptr_t original[] = {begin, end};
+            std::memcpy(pair, original, sizeof(original));
+            return true;
+        };
+        const bool rows = restore(base + 0x08, span.installed, span.begin, span.end);
+        const bool defaults = span.defBegin == 0 || restore(base + 0x20, span.installedDefaults, span.defBegin, span.defEnd);
+        if (!rows || !defaults) return false;
         for (size_t k = i + 1; k < g_savedRowSpanCount; ++k) {
             g_savedRowSpans[k - 1] = g_savedRowSpans[k];
         }
         --g_savedRowSpanCount;
         g_savedRowSpans[g_savedRowSpanCount] = SavedRowSpan{};
-        return;
+        return true;
     }
+    return true;
 }
 
 void restoreRowsOnOwnerThread()
@@ -411,9 +426,9 @@ void restoreKeyRows()
     rowsClosed = true;
     if (!rowsRestored.wait_for(lock, std::chrono::seconds(1), [] { return g_savedRowSpanCount == 0; })) {
         lock.unlock();
-        notice::failOnce("UiProbe.keyRowsUnload", L"UiProbe: waiting for the settings thread", "Unload is waiting for settings rows to be restored");
-        lock.lock();
-        rowsRestored.wait(lock, [] { return g_savedRowSpanCount == 0; });
+        Client::instance().markUnsafeToUnload();
+        notice::failOnce("UiProbe.keyRowsUnload", L"UiProbe: the settings thread did not restore the key rows",
+                         modtext::Text{"tsukuyomi.notice.UiProbe.keyRowsUnload", "The settings rows are still in use. The DLL will stay loaded."});
     }
 }
 
@@ -434,8 +449,6 @@ bool overrideTranslation(const void* key, void* out) noexcept
     std::string hudHint;
     if (const int tabRow = pageTabRowFromKey(buf); tabRow >= 0) {
         text = pageTabLabel(static_cast<std::size_t>(tabRow));
-    } else if (const int leftRow = pageLeftRowFromKey(buf); leftRow >= 0) {
-        text = pageLeftLabel(static_cast<size_t>(leftRow));
     } else if (std::strcmp(buf, "tk.hudEditor.hint") == 0) {
         hudHint = modtext::text("tsukuyomi.hud.hudEditor.hint", "Drag the highlighted parts to move them. Esc to finish.");
         text = hudHint.c_str();
@@ -455,47 +468,10 @@ bool overrideTranslation(const void* key, void* out) noexcept
         }
         return false;
     }
-    const size_t len = std::strlen(text);
-
-    auto* const head = static_cast<char*>(out);
-    if (!memory::isWritable(head, 0x20)) {
-        return false;
-    }
-    std::uintptr_t room = 0;
-    std::memcpy(&room, head + kStringCapacity, sizeof(room));
-    if (room > 0x400) {
-        return false;
-    }
-    char* dest = head;
-    if (room < len) {
-        void* const buf = hooks::callGameAllocate(len + 1);
-        if (buf == nullptr) {
-            return false;
-        }
-        if (room > kSsoCapacity) {
-            void* old = nullptr;
-            std::memcpy(&old, head, sizeof(old));
-            if (!old || !memory::isReadable(old, room + 1) || !hooks::callGameFree(old)) {
-                hooks::callGameFree(buf);
-                return false;
-            }
-        }
-        dest = static_cast<char*>(buf);
-        const auto ptr = reinterpret_cast<std::uintptr_t>(buf);
-        std::memcpy(head, &ptr, sizeof(ptr));
-        const std::uintptr_t newRoom = len;
-        std::memcpy(head + kStringCapacity, &newRoom, sizeof(newRoom));
-    } else if (room > kSsoCapacity) {
-        std::memcpy(&dest, head, sizeof(dest));
-        if (dest == nullptr || !memory::isWritable(dest, len + 1)) {
-            return false;
-        }
-    }
-    std::memcpy(dest, text, len + 1);
-    const std::uintptr_t size = len;
-    std::memcpy(head + kStringSize, &size, sizeof(size));
-
-    return true;
+    if (gamestring::assign(out, text)) return true;
+    notice::failOnce("UiProbe.translation", L"UiProbe: could not assign a translated settings label",
+                     modtext::Text{"tsukuyomi.notice.UiProbe.translation", "Could not display a translated settings label."});
+    return false;
 }
 
 bool copyStdStringFast(const void* at, char* out, size_t cap) noexcept
@@ -599,31 +575,8 @@ void onUiEvent(void*, const void* event)
             (now - g_lastPressAt.load() < kSameClickMs) && (g_lastPressKey.load() == posKey);
         g_lastPressAt.store(now);
         g_lastPressKey.store(posKey);
-        const bool isPageRow = (hitName.find(L"tk_pg") != std::wstring::npos)
-                               || (hitName.find(L"tk_pt") != std::wstring::npos);
+        const bool isPageRow = hitName.find(L"tk_pg") != std::wstring::npos;
         if (duplicate && !isPageRow) {
-            return;
-        }
-
-        const size_t tabAt = hitName.rfind(L"tk_pt");
-        if (tabAt != std::wstring::npos && tabAt + 5 < hitName.size()
-            && hitName[tabAt + 5] >= L'0' && hitName[tabAt + 5] <= L'9') {
-            int tab = 0;
-            for (size_t d = tabAt + 5;
-                 d < hitName.size() && hitName[d] >= L'0' && hitName[d] <= L'9'; ++d) {
-                tab = tab * 10 + (hitName[d] - L'0');
-            }
-            if (static_cast<size_t>(tab) < kMaxLeftRows) {
-                const bool inside = controlHitBy(p38, x, y);
-                notePageHit(inside, duplicate);
-                if (!inside) return;
-                static unsigned long long lastTabAt[kMaxLeftRows]{};
-                if (now - lastTabAt[tab] < 300) {
-                    return;
-                }
-                lastTabAt[tab] = now;
-                g_ptPressed.store(tab);
-            }
             return;
         }
 
@@ -1137,9 +1090,10 @@ bool installPublishPump()
         log().warn(L"UiProbe: PeekMessageW not found (cannot install the publish pump)");
         return false;
     }
-    return HookManager::instance().create(target, reinterpret_cast<void*>(&detourPeekMessageW),
-                                          reinterpret_cast<void**>(&g_peekMessageW),
-                                          L"PeekMessageW");
+    if (!HookManager::instance().create(target, reinterpret_cast<void*>(&detourPeekMessageW),
+                                        reinterpret_cast<void**>(&g_peekMessageW), L"PeekMessageW")) return false;
+    rowRestoreHook.store(target, std::memory_order_release);
+    return true;
 }
 
 void removeCrashWatch()

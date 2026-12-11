@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -26,8 +27,21 @@ constexpr unsigned long long kCacheMillis = 1000;
 
 std::mutex g_mutex;
 std::unordered_map<std::string, std::optional<std::string>> g_cache;
+struct Formatted {
+    std::vector<std::string> params;
+    std::string text;
+};
+std::unordered_map<std::string, Formatted> g_formatted;
 unsigned long long g_cacheAt = 0;
 std::map<std::string, std::string, std::less<>> g_known;
+
+void expireCache(unsigned long long now)
+{
+    if (now - g_cacheAt < kCacheMillis) return;
+    g_cache.clear();
+    g_formatted.clear();
+    g_cacheAt = now;
+}
 
 void note(std::string_view key, std::string_view english)
 {
@@ -53,13 +67,11 @@ void checkCatalog(std::string_view key)
 std::optional<std::string> lookup(std::string_view key)
 {
     std::string name(key);
+    unsigned long long generation = 0;
     {
         const std::lock_guard lock(g_mutex);
-        const unsigned long long now = GetTickCount64();
-        if (now - g_cacheAt >= kCacheMillis) {
-            g_cache.clear();
-            g_cacheAt = now;
-        }
+        expireCache(GetTickCount64());
+        generation = g_cacheAt;
         if (const auto found = g_cache.find(name); found != g_cache.end()) return found->second;
     }
     std::optional<std::string> result;
@@ -71,7 +83,8 @@ std::optional<std::string> lookup(std::string_view key)
         if (ok && !read.empty() && read != name) result = std::move(read);
     }
     const std::lock_guard lock(g_mutex);
-    g_cache[name] = result;
+    expireCache(GetTickCount64());
+    if (g_cacheAt == generation) g_cache[name] = result;
     return result;
 }
 
@@ -102,13 +115,24 @@ std::string textOr(std::string_view key, std::string_view shared, std::string_vi
 std::string format(std::string_view key, std::string_view pattern, const std::vector<std::string>& params)
 {
     checkCatalog(key);
+    const std::string name(key);
+    unsigned long long generation = 0;
     {
         const std::lock_guard lock(g_mutex);
         note(key, pattern);
+        expireCache(GetTickCount64());
+        generation = g_cacheAt;
+        if (const auto found = g_formatted.find(name); found != g_formatted.end() && found->second.params == params)
+            return found->second.text;
     }
     if (lookup(key)) {
         std::string out;
-        if (gameFormat(key, params, out)) return out;
+        if (gameFormat(key, params, out)) {
+            const std::lock_guard lock(g_mutex);
+            expireCache(GetTickCount64());
+            if (g_cacheAt == generation) g_formatted.insert_or_assign(name, Formatted{params, out});
+            return out;
+        }
     }
     return textkey::substitute(pattern, params);
 }
@@ -117,7 +141,7 @@ bool gameFormat(std::string_view key, const std::vector<std::string>& params, st
 {
     namespace gs = bot::gamestring;
     text.clear();
-    if (params.size() > 256) return false;
+    if (params.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(std::string)) return false;
     alignas(16) std::byte keyString[sizeof(std::string)]{}, out[sizeof(std::string)]{};
     gs::initialize(keyString);
     if (!gs::assign(keyString, key)) return false;
@@ -132,11 +156,12 @@ bool gameFormat(std::string_view key, const std::vector<std::string>& params, st
     for (std::size_t i = 0; i < params.size() && built; ++i) built = gs::assign(data + i * sizeof(std::string), params[i]);
     bool done = false;
     if (built) {
-        std::byte* const list[3] = {data, data + bytes, data + bytes};
+        std::byte* const end = data ? data + bytes : nullptr;
+        std::byte* const list[3] = {data, end, end};
         if (hooks::translateWith(out, keyString, list)) {
-            if (auto read = gs::read(out)) {
+            if (auto read = gs::read(out); read && !read->empty() && *read != key) {
                 text = std::move(*read);
-                done = !text.empty();
+                done = true;
             }
             gs::destroy(out);
         }

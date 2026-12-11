@@ -89,10 +89,9 @@ public:
     bool wantsSurroundings() const { return canAct() && (walkTarget_.has_value() || following_); }
     void setInLiquid(std::optional<bool> value);
     static constexpr double kFloatChance = 0.8;
-    bool inLiquid() const { return inLiquid_; }
     bool requestSubChunks(std::int32_t dimension, std::int32_t radius, std::int32_t down, std::int32_t up);
     void stopActions();
-    std::optional<std::string> build(protocol::Vec3 block, std::uint8_t face, double reach = 6, bool aim = true);
+    std::optional<std::string> build(protocol::Vec3 block, std::uint8_t face, double reach = 6, bool aim = true, bool itemJob = false);
     std::optional<std::string> useItem(bool eat);
     static constexpr std::uint64_t kInventoryResponseWaitTicks = 20;
     struct InventorySnapshot {
@@ -207,6 +206,7 @@ private:
         UseItem use;
         std::string label;
         bool eat = false;
+        bool itemJob = false;
         bool aim = true;
     };
     std::deque<PendingAction> actions_;

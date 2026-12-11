@@ -13,6 +13,15 @@ int weatherData(float strength) {
 }
 void BedrockWorld::setLocal(std::uint64_t runtime, std::int64_t unique) { localRuntime_ = runtime; localUnique_ = unique; entities_.erase(runtime); }
 void BedrockWorld::reset() { *this = BedrockWorld{}; }
+std::string_view BedrockWorld::itemName(int networkId) const
+{
+    if (!registry_) return jeworld::bedrockItemName(networkId);
+    const auto& items = registry_->items;
+    const auto it = std::upper_bound(items.begin(), items.end(), networkId,
+        [](int id, const auto& item) { return id < item.first; });
+    if (it == items.begin() || std::prev(it)->first != networkId) return {};
+    return std::prev(it)->second;
+}
 void BedrockWorld::advanceEffects(std::uint64_t ticks)
 {
     for (auto it = effects_.begin(); it != effects_.end();) {
@@ -36,7 +45,12 @@ void BedrockWorld::apply(const bedrock::Received& received) {
     std::visit([&](const auto& p) {
         using T = std::decay_t<decltype(p)>;
         if constexpr (std::is_same_v<T, StartGameHead>) { setLocal(p.runtimeId, p.uniqueId); gameMode_ = p.gameMode; }
-        else if constexpr (std::is_same_v<T, ItemRegistry>) { registry_ = p; jeworld::setBedrockItemNames(p.items); }
+        else if constexpr (std::is_same_v<T, ItemRegistry>) {
+            registry_ = p;
+            auto& items = registry_->items;
+            std::stable_sort(items.begin(), items.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
         else if constexpr (std::is_same_v<T, AddActor> || std::is_same_v<T, AddPlayer> || std::is_same_v<T, AddItemActor>) {
             if (local(p.runtimeId)) return;
             Entity e; e.spawn = p; e.uniqueId = p.uniqueId; e.position = p.position; e.metadata = p.metadata;

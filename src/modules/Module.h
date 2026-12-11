@@ -28,7 +28,7 @@ public:
                && (m_parent == nullptr || m_parent->enabled());
     }
     bool ownEnabled() const { return m_enabled.load(std::memory_order_acquire); }
-    void setEnabled(bool value);
+    virtual void setEnabled(bool value);
     void toggle() { setEnabled(!m_enabled.load(std::memory_order_acquire)); }
     void toggleByKey();
 

@@ -55,11 +55,11 @@ private:
     void beginRound();
     void noteWaiting(BotSession& session, std::uint64_t now);
     void endRound(BotSession& session, const std::string& text, bool error);
-    bool workStep(std::vector<std::string>& lines);
+    bool workStep(std::string& error);
     bool loaderStep();
-    bool craftStep(std::vector<std::string>& lines);
+    bool craftStep(std::string& error);
     static bool pendingStacks();
-    bool waitForResend(BotSession& session, std::uint64_t now, std::vector<std::string>& lines);
+    bool waitForResend(BotSession& session, std::uint64_t now, std::string& error);
     std::map<std::string, int> countsNow() const;
     std::string where() const;
 

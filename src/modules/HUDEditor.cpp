@@ -163,10 +163,11 @@ float HUDEditor::readGuiScale() const
 void HUDEditor::onPlayerViewUpdate()
 {
     if (!m_ready) return;
+    const auto requestedAt = m_requestedAt.load();
     const std::uint64_t now = GetTickCount64();
     if (m_open.load()) m_scale.store(readGuiScale());
-    if (m_requestedAt.load() != 0) {
-        openWhenReady(now);
+    if (requestedAt != 0) {
+        openWhenReady(requestedAt, now);
     } else if (now - m_countedAt >= kCountMillis && input::isInGameplay()) {
         m_countedAt = now;
         m_worldScreens = hooks::sceneStackCount();
@@ -174,10 +175,10 @@ void HUDEditor::onPlayerViewUpdate()
     }
 }
 
-void HUDEditor::openWhenReady(std::uint64_t now)
+void HUDEditor::openWhenReady(std::uint64_t requestedAt, std::uint64_t now)
 {
-    if (now - m_requestedAt.load() > kRequestMillis) {
-        m_requestedAt.store(0);
+    if (now - requestedAt > kRequestMillis) {
+        if (!m_requestedAt.compare_exchange_strong(requestedAt, 0)) return;
         do {
             static std::atomic_bool nbTold{false};
             if (!nbTold.exchange(true)) {
@@ -195,7 +196,7 @@ void HUDEditor::openWhenReady(std::uint64_t now)
         }
         return;
     }
-    m_requestedAt.store(0);
+    if (!m_requestedAt.compare_exchange_strong(requestedAt, 0)) return;
     m_scale.store(readGuiScale());
     m_closed.store(false);
     if (gamemodewheel::open(gamemodewheel::Purpose::HudEdit)) {

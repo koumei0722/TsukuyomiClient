@@ -242,6 +242,18 @@ std::vector<Box> faces(const Box& box)
 std::optional<BlockSpec> parseBlock(std::span<const std::string> words)
 {
     if (words.empty() || words.size() > 2) return std::nullopt;
+    for (const auto& word : words) {
+        if (word.empty() || std::ranges::any_of(word, [](unsigned char c) {
+            return (std::iscntrl(c) && c != '\t') || c == ';' || c == '/';
+        })) return std::nullopt;
+    }
+    if (words.size() == 2 && words[1].size() >= 2 && words[1].front() == '[' && words[1].back() == ']') {
+        const std::string_view name = words[0];
+        if (!validName(name)) return std::nullopt;
+        BlockSpec spec{std::string(name), words[1]};
+        if (name.find(':') == name.npos) spec.name.insert(0, "minecraft:");
+        return spec;
+    }
     std::vector<std::string> unquoted;
     for (const auto& word : words) {
         const bool quoted = word.size() >= 2 && word.front() == '"' && word.back() == '"';
@@ -249,9 +261,7 @@ std::optional<BlockSpec> parseBlock(std::span<const std::string> words)
     }
     words = unquoted;
     for (const auto& word : words) {
-        if (word.empty() || std::ranges::any_of(word, [](unsigned char c) {
-            return std::isspace(c) || std::iscntrl(c) || c == ';' || c == '/';
-        })) return std::nullopt;
+        if (word.empty() || std::ranges::any_of(word, [](unsigned char c) { return std::isspace(c) != 0; })) return std::nullopt;
     }
     const std::string_view first = words.front();
     const auto bracket = first.find('[');

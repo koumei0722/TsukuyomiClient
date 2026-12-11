@@ -29,9 +29,10 @@ struct HashedStringBuf {
     char text[16];
     std::uint64_t size;
     std::uint64_t capacity;
-    std::uint64_t extra;
+    std::uint64_t literalFlag;
+    std::uint64_t lastMatch;
 };
-static_assert(sizeof(HashedStringBuf) == 0x30);
+static_assert(sizeof(HashedStringBuf) == 0x38);
 
 struct alignas(16) MeshStorage {
     unsigned char bytes[0x400];
@@ -64,7 +65,6 @@ struct TopMatrix {
     std::uint64_t* mapEntry = nullptr;
     std::uint64_t savedMapEntry = 0;
     std::uint64_t mapBase = 0;
-    std::uint64_t stackSize = 0;
     std::uint64_t mapSize = 0;
 };
 

@@ -39,12 +39,9 @@ private:
 
     unsigned long long m_serial = 0;
     float m_lastHealth = -1.0f;
-    bool m_readFailLogged = false;
-    bool m_dimensionFailLogged = false;
 
     std::mutex m_pendingMutex;
     std::vector<std::string> m_pending;
-    bool m_writeFailLogged = false;
 };
 
 }

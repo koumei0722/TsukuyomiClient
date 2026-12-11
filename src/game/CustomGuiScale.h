@@ -11,8 +11,8 @@ namespace tsukuyomi::customguiscale {
 constexpr int kCustomValue = 0x40000000;
 constexpr const char* kSliderIds[2] = {"tk.ug.v", "tk.ug.a"};
 struct OptionSpan {
-    std::uintptr_t count;
     const void* first;
+    std::uintptr_t count;
 };
 using ComputeFn = float(__fastcall*)(void*, const float*, const float*, const float*);
 using OptionListFn = OptionSpan*(__fastcall*)(void*, OptionSpan*);

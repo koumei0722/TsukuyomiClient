@@ -154,39 +154,28 @@ std::optional<Pattern> parse(std::string_view text)
         }
         const std::string_view word = text.substr(at, end - at);
         at = end;
-        if (word.size() == 1) {
-            if (word[0] != '?') {
-                return std::nullopt;
-            }
+        if (word == "?" || word == "??") {
             p.elements.push_back(Element{});
             continue;
         }
         if (word.size() != 2) {
             return std::nullopt;
         }
-        Element e;
-        for (int i = 0; i < 2; ++i) {
-            const int shift = i == 0 ? 4 : 0;
-            if (word[i] == '?') {
-                continue;
-            }
-            const int digit = hexDigit(word[i]);
-            if (digit < 0) {
-                return std::nullopt;
-            }
-            e.value = static_cast<std::uint8_t>(e.value | (digit << shift));
-            e.mask = static_cast<std::uint8_t>(e.mask | (0xF << shift));
+        const int high = hexDigit(word[0]);
+        const int low = hexDigit(word[1]);
+        if (high < 0 || low < 0) {
+            return std::nullopt;
         }
-        p.elements.push_back(e);
+        p.elements.push_back(Element{static_cast<std::uint8_t>((high << 4) | low), 0xFF});
     }
-    const Element* firstMasked = nullptr;
+    bool hasFixedByte = false;
     for (const Element& e : p.elements) {
-        if (e.mask != 0) {
-            firstMasked = &e;
+        if (full(e)) {
+            hasFixedByte = true;
             break;
         }
     }
-    if (firstMasked == nullptr || !full(*firstMasked)) {
+    if (!hasFixedByte) {
         return std::nullopt;
     }
     chooseAnchor(p);

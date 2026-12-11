@@ -62,10 +62,6 @@ std::atomic_bool g_rowReady{false};
 std::recursive_mutex g_listenerMutex;
 Listener* g_listener = nullptr;
 
-int g_hoverTier = -1;
-int g_hoverIndex = -1;
-unsigned long long g_hoverMs = 0;
-
 std::atomic<void*> g_clientCtrl{nullptr};
 std::atomic<void*> g_clientOwner{nullptr};
 std::atomic<int> g_unlockTier{-1};
@@ -445,7 +441,7 @@ void onScansReady()
                 for (std::size_t k = (at > 0x20 ? at - 0x20 : 0); k + 7 <= at; ++k) {
                     const auto b0 = static_cast<std::uint8_t>(ctor[k]), b1 = static_cast<std::uint8_t>(ctor[k + 1]),
                                b2 = static_cast<std::uint8_t>(ctor[k + 2]);
-                    if ((b0 == 0x4C && b1 == 0x8D && b2 == 0xA8) || (b0 == 0x49 && b1 == 0x81 && b2 == 0xC5)) {
+                    if (b0 == 0x4C && b1 == 0x8D && b2 == 0xA8) {
                         std::int32_t disp = 0;
                         std::memcpy(&disp, ctor + k + 3, 4);
                         if (disp > 0 && disp < 0x4000) {
@@ -533,22 +529,6 @@ void setListener(Listener* listener)
     g_listener = listener;
 }
 
-void onHoverInvoke(const void* bag)
-{
-    if (!g_ready || bag == nullptr) {
-        return;
-    }
-    int tier = -1;
-    int index = -1;
-    if (!parseGuarded(bag, tier, index)) {
-        noteFault(L"parsing the hovered row");
-        return;
-    }
-    g_hoverTier = tier;
-    g_hoverIndex = index;
-    g_hoverMs = GetTickCount64();
-}
-
 void onSecondaryInvoke(void* ctrl, const void* bag)
 {
     (void)ctrl;
@@ -565,21 +545,16 @@ void onSecondaryInvoke(void* ctrl, const void* bag)
     g_listener->onTradeSecondary(tier, index);
 }
 
-bool hovered(int& tier, int& index, unsigned long long withinMs)
+bool parseRow(const void* bag, int& tier, int& index)
 {
-    if (g_hoverTier < 0 || g_hoverIndex < 0 || GetTickCount64() - g_hoverMs > withinMs) {
+    if (!g_ready || bag == nullptr) {
         return false;
     }
-    tier = g_hoverTier;
-    index = g_hoverIndex;
+    if (!parseGuarded(bag, tier, index)) {
+        noteFault(L"parsing the row under the pointer");
+        return false;
+    }
     return true;
-}
-
-void forgetHover()
-{
-    g_hoverTier = -1;
-    g_hoverIndex = -1;
-    g_hoverMs = 0;
 }
 
 const void* offer(void* ctrl, int tier, int index)
@@ -716,16 +691,14 @@ bool selectTrade(void* ctrl, int tier, int index)
         NoRemap() { ++t_noRemap; }
         ~NoRemap() { --t_noRemap; }
     } noRemap;
-    if (g_toggleInvoke != nullptr) {
-        alignas(8) std::byte event[0x20]{};
-        event[0x08] = std::byte{1};
-        const void* bagPtr = &bag;
-        std::memcpy(event + 0x10, &bagPtr, sizeof(bagPtr));
-        if (!invokeToggleGuarded(&callable, event)) {
-            destroyBagGuarded(bag);
-            noteFault(L"trade_toggle");
-            return false;
-        }
+    alignas(8) std::byte event[0x20]{};
+    event[0x08] = std::byte{1};
+    const void* bagPtr = &bag;
+    std::memcpy(event + 0x10, &bagPtr, sizeof(bagPtr));
+    if (!invokeToggleGuarded(&callable, event)) {
+        destroyBagGuarded(bag);
+        noteFault(L"trade_toggle");
+        return false;
     }
     const void* pbag = &bag;
     const bool ok = invokeSelectGuarded(&callable, &pbag);

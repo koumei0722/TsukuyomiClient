@@ -292,6 +292,7 @@ constexpr int kActSelectionBox=21, kActSelectionAction=22;
 
 constexpr int kActWaypoint = 30;
 constexpr int kActListPage = 31;
+constexpr int kActWaypointToggle = 32, kActWaypointRemove = 33;
 constexpr int kListPageSize = 24;
 extern std::atomic<int> g_listPages[kScreenCount];
 
@@ -326,21 +327,6 @@ constexpr char kPageRowHeight[] = "24px";
 constexpr char kPageInsetY[] = "21px";
 
 constexpr char kPageBodyHeight[] = "100% - 42px";
-
-constexpr displaytext::Literal kPageTabTexts[] = {
-    {"tsukuyomi.page.schematica.general", "General"},
-    {"tsukuyomi.page.schematica.blueprint", "Blueprint"},
-};
-
-constexpr size_t kMaxPageTabs = std::size(kPageTabTexts);
-
-constexpr int kEmptyTab = 1;
-
-constexpr size_t kMaxPageFiles = 14;
-
-constexpr size_t kMaxLeftRows = kMaxPageTabs + kMaxPageFiles;
-
-constexpr int kLeftTab = 0;
 
 constexpr char kPtListName[] = "settings_common.tk_ptlist";
 
@@ -386,7 +372,6 @@ constexpr size_t kMaxOwnKeyRows = 128;
 
 struct OwnKeyRow {
     char id[16]{};
-    char label[64]{};
     int keyCode = 0;
     int lastSeen = 0;
     int defaultKey = 0;
@@ -605,6 +590,7 @@ extern std::atomic<std::uint64_t> g_pgVerifierSerial;
 extern std::atomic<bool> g_pgVerifierAwait;
 extern int g_pgRowAct[kMaxPageRows];
 extern int g_pgRowArg[kMaxPageRows];
+extern std::size_t g_pgWaypointRow[kMaxPageRows];
 extern bool g_pgRowChild[kMaxPageRows];
 extern int g_pgRowKids[kMaxPageRows];
 extern char g_pgRowWidth[kMaxPageRows][12];
@@ -635,21 +621,15 @@ extern std::atomic_bool g_pageClickSeen;
 extern UiStamp g_pageClickAt;
 void finishPageHitCheck();
 void notePageHit(bool inside, bool duplicate);
-extern int g_ptKind[kMaxLeftRows];
-extern int g_ptIndex[kMaxLeftRows];
-extern size_t g_ptCount;
 extern TreeNode g_ptListHead;
 extern TreeNode g_ptListNodes[kMaxOwnKeys];
 extern std::uintptr_t g_ptListNodePtrs[kListWords];
 extern std::uintptr_t g_ptListValue[kListWords];
 extern bool g_ptListReady;
-extern std::atomic<int> g_pgTab;
-extern std::atomic<int> g_ptPressed;
-extern char g_ptBindNames[kMaxLeftRows][32];
-extern unsigned char g_ptSizeRecs[kMaxLeftRows][2][16];
-extern std::uintptr_t g_ptSizeElems[kMaxLeftRows][2][4];
-extern std::uintptr_t g_ptSizeElemPtrs[kMaxLeftRows][2];
-extern std::uintptr_t g_ptSizeVec[kMaxLeftRows][4];
+extern unsigned char g_ptSizeRecs[2][16];
+extern std::uintptr_t g_ptSizeElems[2][4];
+extern std::uintptr_t g_ptSizeElemPtrs[2];
+extern std::uintptr_t g_ptSizeVec[4];
 extern UiDeadline g_pgReopenAt;
 extern UiStamp g_ownPageOpenRequestAt;
 extern UiDeadline g_pgCloseDeadline;
@@ -658,12 +638,9 @@ bool selfEscapeInFlight();
 void sendEscapeToGame();
 void cancelPageReopen();
 size_t buildPageTexts();
-bool pageLeftRowSelected(size_t row);
-const char* pageLeftLabel(size_t row);
 const char* pageTabLabel(size_t row);
-int pageLeftRowFromKey(const char* key);
 int pageTabRowFromKey(const char* key);
-void buildPageTabTexts();
+void refreshSchematicaPageFiles();
 bool controlHitBy(std::uintptr_t control, float x, float y);
 bool readStdString(const char* at, std::string& out, size_t cap = 64, bool verifyText = false);
 extern OwnKeyRow g_ownKeyRows[kMaxOwnKeyRows];

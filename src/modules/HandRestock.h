@@ -40,8 +40,7 @@ public:
     enum class PickResult { Selected, Pending, Missing, Unavailable, NoSlot };
     PickResult selectItem(const std::string& name, unsigned allowedSlots = 0x1FF);
     const void* heldStack() const;
-    bool heldStackIdentity(const void* stack, std::int32_t& netId) const;
-    bool knownNotLocalPlayer(void* player) const;
+    bool heldStackSameItem(const void* stack) const;
     bool itemMovePending() const;
     struct ClientInventory {
         std::byte* slots = nullptr;
@@ -86,8 +85,6 @@ private:
 
         void* player = nullptr;
         std::byte* offhand = nullptr;
-
-        void* playerRaw = nullptr;
     };
 
     bool resolve(void* holder, Inventory& out, bool* faulted = nullptr) const;
@@ -146,13 +143,13 @@ private:
 
     static constexpr ptrdiff_t kPlayerOffset = 0x1B0;
 
-    static constexpr ptrdiff_t kOffhandOffset = 0xDB8;
-    static constexpr ptrdiff_t kMainhandOffset = 0xE50;
+    static constexpr ptrdiff_t kOffhandOffset = 0xDD0;
+    static constexpr ptrdiff_t kMainhandOffset = 0xE68;
 
     static constexpr std::size_t kLocalPlayerVtableDisp = 3;
 
-    static constexpr ptrdiff_t kUiSlotsFirstOffset = 0xA80;
-    static constexpr ptrdiff_t kUiSlotsLastOffset = 0xA88;
+    static constexpr ptrdiff_t kUiSlotsFirstOffset = 0xA98;
+    static constexpr ptrdiff_t kUiSlotsLastOffset = 0xAA0;
 
     static constexpr int kUiSlotLimit = 64;
 
@@ -233,6 +230,7 @@ private:
         int sourceSlot = -1;
         void* item = nullptr;
         std::uint16_t aux = 0;
+        Clock::time_point verifyBy{};
         replywait::Mark quietSince{};
         std::uint64_t contents = 0;
         std::uint64_t contentFrame = 0;
@@ -264,8 +262,6 @@ private:
     bool m_warnedNoRequest = false;
     bool m_warnedNoPredict = false;
 
-    bool m_clientSideKnown = false;
-    bool m_loggedClientSide = false;
     mutable bool m_loggedForeign = false;
     mutable int m_loggedServerCopy = -1;
     mutable int m_serverCopyLogs = 0;

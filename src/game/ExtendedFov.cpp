@@ -167,8 +167,7 @@ bool raiseRenderClamp()
     std::array<std::byte, kClampNextOffset> code{};
     if (site == nullptr || !memory::copyGuarded(site, code.data(), code.size()) || !isClampSite(code)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theClampOfTheRenderedFieldOfViewWas", L"ExtendedFov: the clamp of the rendered field of view was not found", "ExtendedFov: the clamp of the rendered field of view was not found");
+            notice::failOnce("ExtendedFov.theClampOfTheRenderedFieldOfViewWas", L"ExtendedFov: the clamp of the rendered field of view was not found", "ExtendedFov: the clamp of the rendered field of view was not found");
         }
         return false;
     }
@@ -178,23 +177,20 @@ bool raiseRenderClamp()
     float current = 0.0f;
     if (!memory::copyGuarded(next + disp, &current, sizeof(current))) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotReadTheClampOfTheRenderedField", L"ExtendedFov: could not read the clamp of the rendered field of view", "ExtendedFov: could not read the clamp of the rendered field of view");
+            notice::failOnce("ExtendedFov.couldNotReadTheClampOfTheRenderedField", L"ExtendedFov: could not read the clamp of the rendered field of view", "ExtendedFov: could not read the clamp of the rendered field of view");
         }
         return false;
     }
     if (!(current > g_reg.max && current < kExtendedMax)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.unexpectedClampOfTheRenderedFieldOfView", std::format(L"ExtendedFov: unexpected clamp of the rendered field of view ({})", current), "ExtendedFov: unexpected clamp of the rendered field of view");
+            notice::failOnce("ExtendedFov.unexpectedClampOfTheRenderedFieldOfView", std::format(L"ExtendedFov: unexpected clamp of the rendered field of view ({})", current), "ExtendedFov: unexpected clamp of the rendered field of view");
         }
         return false;
     }
     const float* const target = findRdataFloat(kExtendedMax);
     if (target == nullptr) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.noConstantInTheGameToPointTheClamp", std::format(L"ExtendedFov: no {} constant in the game to point the clamp at", kExtendedMax), "ExtendedFov stopped: the FOV limit constant was not found");
+            notice::failOnce("ExtendedFov.noConstantInTheGameToPointTheClamp", std::format(L"ExtendedFov: no {} constant in the game to point the clamp at", kExtendedMax), "ExtendedFov stopped: the FOV limit constant was not found");
         }
         return false;
     }
@@ -211,8 +207,7 @@ bool raiseRenderClamp()
     }
     if (!g_clampPatch.apply()) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotPatchTheClampOfTheRenderedField", L"ExtendedFov: could not patch the clamp of the rendered field of view", "ExtendedFov: could not patch the clamp of the rendered field of view");
+            notice::failOnce("ExtendedFov.couldNotPatchTheClampOfTheRenderedField", L"ExtendedFov: could not patch the clamp of the rendered field of view", "ExtendedFov: could not patch the clamp of the rendered field of view");
         }
         return false;
     }
@@ -258,24 +253,21 @@ void start()
         || !memory::isReadable(pool, values.size()) || !memory::copyGuarded(pool, values.data(), values.size())
         || !readRegistration(code, values, g_reg)) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theFieldOfViewOptionWasNotFoundIn", L"ExtendedFov: the field of view option was not found in the game. Not raising the limit", "ExtendedFov: the field of view option was not found in the game. Not raising the limit");
+            notice::failOnce("ExtendedFov.theFieldOfViewOptionWasNotFoundIn", L"ExtendedFov: the field of view option was not found in the game. Not raising the limit", "ExtendedFov: the field of view option was not found in the game. Not raising the limit");
         }
         return;
     }
     g_vtable = memory::ripTarget(site + kVtableLea, 3);
     if (g_vtable == nullptr) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.couldNotReadTheFloatOptionVtableNotRaisingThe", L"ExtendedFov: could not read the FloatOption vtable. Not raising the limit", "ExtendedFov: could not read the FloatOption vtable. Not raising the limit");
+            notice::failOnce("ExtendedFov.couldNotReadTheFloatOptionVtableNotRaisingThe", L"ExtendedFov: could not read the FloatOption vtable. Not raising the limit", "ExtendedFov: could not read the FloatOption vtable. Not raising the limit");
         }
         return;
     }
 
     if (!raiseRenderClamp()) {
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.notRaisingTheFieldOfViewLimit", L"ExtendedFov: not raising the field of view limit", "ExtendedFov: not raising the field of view limit");
+            notice::failOnce("ExtendedFov.notRaisingTheFieldOfViewLimit", L"ExtendedFov: not raising the field of view limit", "ExtendedFov: not raising the field of view limit");
         }
         return;
     }
@@ -327,8 +319,7 @@ void update()
         g_watching = false;
         g_enabled = false;
         {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) notice::failOnce("ExtendedFov.theFieldOfViewOptionNoLongerLooksRight", L"ExtendedFov: the field of view option no longer looks right. Stopped watching it", "ExtendedFov: the field of view option no longer looks right. Stopped watching it");
+            notice::failOnce("ExtendedFov.theFieldOfViewOptionNoLongerLooksRight", L"ExtendedFov: the field of view option no longer looks right. Stopped watching it", "ExtendedFov: the field of view option no longer looks right. Stopped watching it");
         }
         return;
     }

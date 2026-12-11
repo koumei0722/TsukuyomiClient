@@ -21,7 +21,7 @@ constexpr std::size_t kInstanceSize = 0xa8;
 constexpr std::size_t kDuration = 0x04;
 constexpr std::size_t kAmplifier = 0x20;
 constexpr std::size_t kAmbient = 0x42;
-constexpr std::size_t kEffectHidden = 0xa0;
+std::size_t g_effectHidden = 0;
 constexpr std::size_t kEffectColor = 0x10;
 constexpr std::size_t kLoopSkipIdDisp = 0x0C;
 constexpr std::size_t kNameTableDisp = 0x6c;
@@ -92,12 +92,24 @@ void resolve()
     g_durationText = scanner.addressAs<DurationTextFn>(Target::MobEffectDurationText);
     g_skipId = loop != nullptr ? static_cast<const std::int32_t*>(memory::ripTarget(loop, kLoopSkipIdDisp)) : nullptr;
     g_effectTable = name != nullptr ? static_cast<const void* const*>(memory::ripTarget(name, kNameTableDisp)) : nullptr;
+    g_effectHidden = 0;
+    if (loop != nullptr && memory::isReadable(loop, 0x80)) {
+        for (std::size_t i = 0; i + 7 <= 0x80; ++i) {
+            if (loop[i] != std::byte{0x83} || loop[i + 1] != std::byte{0xB9} || loop[i + 6] != std::byte{0x00}) continue;
+            std::int32_t disp = 0;
+            std::memcpy(&disp, loop + i + 2, sizeof(disp));
+            if (disp > 0 && disp < 0x400) {
+                g_effectHidden = static_cast<std::size_t>(disp);
+                break;
+            }
+        }
+    }
 }
 
 bool ready()
 {
     return g_displayName != nullptr && g_durationText != nullptr && g_skipId != nullptr && g_effectTable != nullptr
-           && gamestring::available();
+           && g_effectHidden != 0 && gamestring::available();
 }
 
 namespace {
@@ -137,7 +149,7 @@ bool listedByIndex(std::vector<std::uint8_t>& out)
         if (effect == nullptr) continue;
         if (!memory::plausiblePointer(effect)) return false;
         std::int32_t hidden = 0;
-        if (!memory::copyGuarded(static_cast<const char*>(effect) + kEffectHidden, &hidden, sizeof(hidden))) return false;
+        if (!memory::copyGuarded(static_cast<const char*>(effect) + g_effectHidden, &hidden, sizeof(hidden))) return false;
         out[i] = hidden >= 0 ? 1 : 0;
     }
     return true;
@@ -169,7 +181,7 @@ bool read(std::vector<Effect>& out)
         if (!memory::plausiblePointer(e.effect)) return false;
         std::int32_t hidden = 0;
         float rgb[3]{};
-        if (!memory::copyGuarded(static_cast<const char*>(e.effect) + kEffectHidden, &hidden, sizeof(hidden))
+        if (!memory::copyGuarded(static_cast<const char*>(e.effect) + g_effectHidden, &hidden, sizeof(hidden))
             || !memory::copyGuarded(static_cast<const char*>(e.effect) + kEffectColor, rgb, sizeof(rgb))) {
             return false;
         }

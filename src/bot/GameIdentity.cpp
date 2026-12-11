@@ -100,7 +100,7 @@ void* onConstruct(CtorFn original, void* self, void* key, void* token)
             notice::failOnce("GameIdentity.token", L"Bot: identity token cannot be replaced; construction cancelled", "Bot identity construction was cancelled");
             return nullptr;
         }
-        log().info(L"Bot: the game's new WebRTC identity {} the bot's token", swapped ? L"uses" : L"could not take");
+        log().info(L"Bot: the game's new WebRTC identity uses the bot's token");
     }
     void* const result = original(self, key, token);
     if (swapped || !vtableIs(self) || !controlLooksValid(self)) return result;

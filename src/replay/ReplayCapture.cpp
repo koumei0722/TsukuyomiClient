@@ -5,7 +5,6 @@
 #include "replay/BedrockPackets.h"
 #include "replay/BedrockWorld.h"
 #include "replay/JavaWorld.h"
-#include "replay/JeWorldTables.h"
 #include "replay/PacketTap.h"
 #include "bot/BotProtocol.h"
 #include "bot/GameCodec.h"
@@ -99,7 +98,8 @@ struct ReplayCapture::Impl {
     std::size_t initialCount = 0;
     bool toldHeight = false;
     Dimension dim = Dimension::Overworld;
-    std::uint64_t generation = 0, lastRegionAt = 0, settleUntil = 0, lastScan = 0, lastTime = 0;
+    std::optional<Dimension> pendingDimension;
+    std::uint64_t generation = 0, settleUntil = 0, lastScan = 0, lastTime = 0;
     std::uint64_t tickInput = 0;
     void* region = nullptr; void* source = nullptr;
     struct Signature {
@@ -146,9 +146,17 @@ struct ReplayCapture::Impl {
                     log().warn(L"Replay: cannot read {} packet {:#x} ({} bytes)", tapped.sent ? L"sent" : L"received", tapped.id, tapped.body.size());
                 continue;
             }
-            if (const auto* registry = std::get_if<bedrock::ItemRegistry>(&*parsed)) {
-                std::vector<std::pair<int, std::string>> names = registry->items;
-                jeworld::setBedrockItemNames(std::move(names));
+            if (const auto* change = std::get_if<bedrock::ChangeDimension>(&*parsed);
+                active && !tapped.sent && change && change->dimension >= 0 && change->dimension <= 2) {
+                const auto target = static_cast<Dimension>(change->dimension);
+                if (!launched || target != dim) {
+                    pendingDimension = target;
+                    settleUntil = now + 1000;
+                    if (launched) {
+                        flushChanges();
+                        resetDimension(target);
+                    }
+                }
             }
             if (const auto* equipment = std::get_if<bedrock::MobEquipment>(&*parsed); equipment && tapped.sent && equipment->window == 0)
                 selected = equipment->hotBarSlot;
@@ -212,6 +220,10 @@ struct ReplayCapture::Impl {
     void clearColumns()
     {
         resetPointers(); columns.clear(); initial.clear(); changes.clear(); initialDone = false; initialListed = false;
+    }
+    void resetDimension(Dimension next)
+    {
+        clearColumns(); blockCache.clear(); biomeCache.clear(); dim = next; lastScan = 0;
     }
     void stop(bool save)
     {
@@ -469,7 +481,6 @@ struct ReplayCapture::Impl {
         const auto now = GetTickCount64();
         void* newRegion = blockwrite::renderRegion();
         if (!newRegion || !blockwrite::regionIsAlive(newRegion)) return;
-        lastRegionAt = now;
         void* newSource = chunkmem::chunkSource(newRegion);
         if (newRegion != region || newSource != source) {
             region = newRegion; source = newSource; settleUntil = now + 1000;
@@ -491,6 +502,8 @@ struct ReplayCapture::Impl {
                 "Replay: this dimension's height is not supported; waiting"}); }
             tickInput = lookplace::inputsSent(); return;
         }
+        if (pendingDimension && newDim != *pendingDimension) { tickInput = lookplace::inputsSent(); return; }
+        pendingDimension.reset();
         std::int32_t dayTime = 0;
         const bool haveTime = chunkmem::readDayTime(region, dayTime);
         if (!haveTime) {
@@ -526,7 +539,7 @@ struct ReplayCapture::Impl {
             }
             launched = true;
         } else if (newDim != dim) {
-            worker.post(ReplayWorker::DimensionEvent{newDim}); clearColumns(); blockCache.clear(); biomeCache.clear(); dim = newDim; lastScan = 0;
+            worker.post(ReplayWorker::DimensionEvent{newDim}); resetDimension(newDim);
         }
         if (now - lastScan >= 100) { scan(now); lastScan = now; }
         LARGE_INTEGER begin{}, frequency{}; QueryPerformanceCounter(&begin); QueryPerformanceFrequency(&frequency);
@@ -571,7 +584,8 @@ bool ReplayCapture::start()
     auto& i = *impl_; if (i.active || !i.worker.finished()) return false;
     i.worker.prepareSession(); i.clearColumns(); i.blockCache.clear(); i.biomeCache.clear();
     i.active = true; i.launched = false; i.toldHeight = false; i.region = nullptr; i.source = nullptr;
-    i.generation = blockwrite::worldGeneration(); i.lastRegionAt = GetTickCount64();
+    i.pendingDimension.reset();
+    i.generation = blockwrite::worldGeneration();
     i.settleUntil = i.lastScan = i.lastTime = 0; i.tickInput = 0;
     i.slotKeys.fill({}); i.stackKeys.fill({}); i.sentSelected = -1; i.inventoryAt = 0;
     i.askedSubChunks = i.askedColumns = 0;

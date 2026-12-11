@@ -40,6 +40,8 @@ bool materialFlags(const void* block, bool& blocksMotion, bool& liquid);
 
 int usedByClick(const void* block);
 
+int canContainLiquid(const void* block);
+
 int clickUses(void* gameMode, const void* block, const std::int32_t pos[3], int face, const float click[3]);
 
 const void* transformedBlock(const void* block, int quarters, int mirror, bool* ok = nullptr);

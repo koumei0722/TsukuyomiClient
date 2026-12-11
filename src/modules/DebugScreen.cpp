@@ -12,7 +12,6 @@
 #include "game/DebugScreenWorld.h"
 #include "game/GameData.h"
 #include "game/GameOptions.h"
-#include "game/GameModeIds.h"
 #include "game/GameVersion.h"
 #include "game/LevelDbIndex.h"
 #include "game/ServerPlayerFinder.h"
@@ -22,7 +21,7 @@
 #include "input/Foreground.h"
 #include "modules/DebugKeys.h"
 #include "modules/AppleSkin.h"
-#include "game/GameModeState.h"
+#include "modules/HUDEditor.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 #include "render/Overlay.h"
@@ -33,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -356,7 +356,7 @@ void DebugScreen::onScansReady()
     }
 
     if (std::byte* const store = Scanner::instance().address(Target::RenderedActorCountStore); store != nullptr) {
-        m_renderedActors = static_cast<const std::int32_t*>(memory::ripTarget(store, 5));
+        m_renderedActors = static_cast<const std::int32_t*>(memory::ripTarget(store, 2));
     }
     if (std::byte* const condition = Scanner::instance().address(Target::RegionalDifficultyCondition);
         condition != nullptr) {
@@ -437,7 +437,7 @@ void DebugScreen::onScansReady()
     if (!m_enabledWasInConfig) {
         setEnabled(true);
     }
-    log().info(L"DebugScreen: ready (JE 26.3 F3; lines appear in worlds entered after injection)");
+    log().info(L"DebugScreen: ready (JE 26.4 F3; groups appear in worlds entered after injection)");
 }
 
 void DebugScreen::shutdown()
@@ -490,9 +490,9 @@ void DebugScreen::setChatBottomLeft(bool on)
 
 void DebugScreen::hideAllRows()
 {
-    for (int slot = 0; slot < ds::kTextSlotCount; ++slot) {
-        writeBool(ds::kFirstBoolSlot + slot, false);
-        writeBool(ds::kFirstBlankSlot + slot, false);
+    for (const auto column : {ds::Column::Left, ds::Column::Right}) {
+        for (int slot = 0; slot < ds::kSlotsPerColumn; ++slot)
+            writeBool(ds::boolSlotOf(column, slot, ds::SlotFlag::Visible), false);
     }
 }
 
@@ -841,9 +841,6 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
         if (world.hasTime) {
             out.dayTime = {true, world.dayTime};
         }
-        if (world.hasDifficulty) {
-            out.difficultyId = {true, world.difficultyId};
-        }
         if (world.hasSimulationDistance) {
             out.simulationDistance = {true, world.simulationDistance};
         }
@@ -899,6 +896,11 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
                 setText(out.blockTags[i], world.targetTags[i]);
             }
         }
+        if (world.hasEntityHit) {
+            out.entityX = {true, world.entityHitX};
+            out.entityY = {true, world.entityHitY};
+            out.entityZ = {true, world.entityHitZ};
+        }
         if (world.hasEntityTarget) {
             setText(out.entityName, world.entityName);
 
@@ -916,11 +918,6 @@ void DebugScreen::fillSample(dbgtext::Sample& out)
 
             out.renderedSections = {true, world.sectionsNonEmpty};
             out.totalSections = {true, world.sectionsTotal};
-
-            const int mode = GameModeState::instance().currentMode();
-            if (gamemode::isSelectable(mode)) {
-                out.spectator = {true, mode == gamemode::kSpectator ? 1 : 0};
-            }
 
             int viewDistance = 0;
             if (gameoptions::getInt("gfx_viewdistance", viewDistance) && viewDistance > 0) {
@@ -1045,6 +1042,8 @@ void DebugScreen::publish()
         s_wantSounds.store(false, std::memory_order_relaxed);
         s_wantParticles.store(false, std::memory_order_relaxed);
         s_wantChunkRender.store(false, std::memory_order_relaxed);
+        m_columnState.reset();
+        m_shownElements.reset();
         hideAllRows();
         return;
     }
@@ -1053,92 +1052,71 @@ void DebugScreen::publish()
     s_wantParticles.store(elementShown(kParticleRenderStatsElement), std::memory_order_relaxed);
     s_wantChunkRender.store(elementShown(kChunkRenderStatsElement), std::memory_order_relaxed);
 
-    dbgtext::Sample sample{};
+    const bool overlay = overlayOpen();
+    std::bitset<ds::kElementCount> shown;
+    for (int i = 0; i < ds::kElementCount; ++i) {
+        const auto state = stateOf(i);
+        shown.set(i, state == ds::ElementState::Always || (overlay && state == ds::ElementState::InOverlay));
+    }
+    if (shown != m_shownElements || overlay != m_publishedOverlay) m_columnState.reset();
+    m_shownElements = shown;
+    m_publishedOverlay = overlay;
 
-    if (anyShown()) {
+    dbgtext::Sample sample{};
+    if (shown.any()) {
         fillSample(sample);
     } else {
 
         int fps = 0;
         sampleFps(fps);
         sampleNetwork();
-
+        m_columnState.reset();
+        m_contents.clear();
+        hideAllRows();
+        return;
     }
 
-    int count = 0;
+    m_contents.clear();
     for (int i = 0; i < ds::kElementCount; ++i) {
-        if (!elementShown(i)) {
-            continue;
-        }
-        const ds::Element& element = ds::kElements[i];
-        const int rows = dbgtext::formatElement(element.id, sample, m_lines[i], ds::kMaxRowsPerElement, &modtext::display);
-
-        const bool groupPresent =
-            element.port == ds::Port::Group
-            && (i != kChunkGenerationStatsElement || (sample.localServer.available && sample.localServer.value));
-        m_items[count++] = ds::Contribution{i, rows, groupPresent};
+        if (shown.test(i)) dbgtext::describeElement(ds::kElements[i].id, sample, m_contents, &modtext::display);
     }
-    ds::arrange(m_items, count, m_arranged);
+
+    const float screenHeight = m_screenHeight.load(std::memory_order_relaxed);
+    const int maxHeight = screenHeight > 0 ? static_cast<int>(screenHeight) : (std::numeric_limits<int>::max)();
+    const auto arranged = ds::arrange(m_contents, m_columnState, maxHeight, &modtext::display);
+    if (arranged.counts[0] == 0 && arranged.counts[1] == 0) m_columnState.reset();
 
     for (int side = 0; side < 2; ++side) {
-        const ds::Column column = side == 0 ? ds::Column::Left : ds::Column::Right;
-        for (int row = 0; row < ds::kRowsPerColumn; ++row) {
-            const int textSlot = ds::textSlotOf(column, row);
-            const int boolSlot = ds::boolSlotOf(column, row);
-            const int blankSlot = ds::blankSlotOf(column, row);
-            if (textSlot < 0 || boolSlot < 0 || blankSlot < 0) {
+        const auto column = static_cast<ds::Column>(side);
+        for (int index = 0; index < ds::kSlotsPerColumn; ++index) {
+            const auto flag = [&](ds::SlotFlag kind, bool value) { writeBool(ds::boolSlotOf(column, index, kind), value); };
+            if (index >= arranged.counts[side]) {
+                flag(ds::SlotFlag::Visible, false);
                 continue;
             }
-            if (row >= m_arranged.rows[side]) {
-                writeBool(boolSlot, false);
-                writeBool(blankSlot, false);
-                continue;
-            }
-            const ds::LineRef line = m_arranged.line[side][row];
-            const char* text = nullptr;
-            if (line.contribution >= 0 && line.contribution < count) {
-                text = m_lines[m_items[line.contribution].element][line.row];
-            }
-            if (text == nullptr) {
-
-                cui::writePersistentText(textSlot, " ", 1);
-                writeBool(boolSlot, false);
-                writeBool(blankSlot, true);
-                continue;
+            const auto& slot = arranged.slots[side][index];
+            for (int i = 0; i < ds::kTextsPerSlot; ++i) {
+                char escaped[cui::kPersistentTextMax + 1]{};
+                const auto length = ds::escapeLabel(slot.text[i], escaped, sizeof(escaped));
+                cui::writePersistentText(ds::textSlotOf(column, index, static_cast<ds::SlotText>(i)), escaped, length);
             }
 
-            constexpr std::size_t kSlotChars = cui::kPersistentTextMax;
-            char escaped[kSlotChars + 1]{};
-            std::size_t length = 0;
-            const char* c = text;
-            for (; *c != '\0'; ++c) {
-                const std::size_t need = *c == '%' ? 2 : 1;
-                if (length + need > kSlotChars) {
-                    break;
-                }
-                escaped[length++] = *c;
-                if (*c == '%') {
-                    escaped[length++] = '%';
-                }
-            }
-
-            const auto copied = static_cast<std::size_t>(c - text);
-            length -= copied - utf8PrefixSize(text, copied);
-            cui::writePersistentText(textSlot, escaped, length);
-            writeBool(blankSlot, false);
-            writeBool(boolSlot, true);
+            const auto& info = dbgtext::groupInfo(slot.group);
+            const bool facts = !slot.text[static_cast<int>(ds::SlotText::Names)].empty();
+            const bool lines = !slot.text[static_cast<int>(ds::SlotText::Lines)].empty();
+            flag(ds::SlotFlag::Title, info.titleKey != nullptr);
+            flag(ds::SlotFlag::Facts, facts);
+            flag(ds::SlotFlag::Gap, facts && lines);
+            flag(ds::SlotFlag::Lines, lines);
+            for (int accent = 0; accent < ds::kAccentCount; ++accent)
+                flag(ds::accentFlag(accent), accent == info.accent);
+            flag(ds::SlotFlag::Visible, true);
         }
     }
 
-    static std::atomic<bool> toldDropped{false};
-    if (m_arranged.dropped[0] + m_arranged.dropped[1] > 0 && !toldDropped.exchange(true)) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("DebugScreen.notice1188", std::format(L"DebugScreen: {} line(s) did not fit in the {} rows per column", m_arranged.dropped[0] + m_arranged.dropped[1],
-                   ds::kRowsPerColumn), "DebugScreen: some lines did not fit in the rows of a column");
-            }
-        } while (false);
+    if (arranged.dropped > 0 && arranged.counts[0] == ds::kSlotsPerColumn && arranged.counts[1] == ds::kSlotsPerColumn) {
+        notice::failOnce("DebugScreen.notice1188", std::format(L"DebugScreen: {} group(s) did not fit in the {} slots per column",
+            arranged.dropped, ds::kSlotsPerColumn), "DebugScreen: some groups did not fit in the available slots");
     }
 }
 
@@ -1151,6 +1129,16 @@ void DebugScreen::onPlayerViewUpdate()
 
     if (keyRequests == 0 && (!enabled() || !anyShown())) {
         return;
+    }
+
+    if (const std::uint64_t now = GetTickCount64(); now - m_screenReadAt >= 250) {
+        m_screenReadAt = now;
+        const float scale = HUDEditor::instance().guiScale();
+        const HWND window = static_cast<HWND>(sysinfo::mainWindow());
+        RECT client{};
+        if (scale > 0 && window != nullptr && GetClientRect(window, &client) != FALSE && client.bottom > 0) {
+            m_screenHeight.store(static_cast<float>(client.bottom) / scale, std::memory_order_relaxed);
+        }
     }
     float x = 0.0f;
     float y = 0.0f;
@@ -1232,16 +1220,21 @@ void DebugScreen::onHudCreated(void* ctrl)
 
     int boundText = 0;
     int boundBool = 0;
-    char name[24]{};
-    for (int side = 0; side < 2; ++side) {
-        const ds::Column column = side == 0 ? ds::Column::Left : ds::Column::Right;
-        for (int row = 0; row < ds::kRowsPerColumn; ++row) {
-            ds::textBindName(column, row, name, sizeof(name));
-            boundText += cui::bindPersistentText(ctrl, name, ds::textSlotOf(column, row)) ? 1 : 0;
-            ds::visibleBindName(column, row, name, sizeof(name));
-            boundBool += cui::bindPersistentBool(ctrl, name, ds::boolSlotOf(column, row)) ? 1 : 0;
-            ds::blankBindName(column, row, name, sizeof(name));
-            boundBool += cui::bindPersistentBool(ctrl, name, ds::blankSlotOf(column, row)) ? 1 : 0;
+    static_assert(ds::textSlotOf(ds::Column::Right, ds::kSlotsPerColumn - 1, ds::SlotText::Lines) < cui::kPersistentTextSlots);
+    static_assert(ds::boolSlotOf(ds::Column::Right, ds::kSlotsPerColumn - 1,
+                                 ds::accentFlag(ds::kAccentCount - 1)) < cui::kPersistentSlots);
+    for (const auto column : {ds::Column::Left, ds::Column::Right}) {
+        for (int slot = 0; slot < ds::kSlotsPerColumn; ++slot) {
+            for (int i = 0; i < ds::kTextsPerSlot; ++i) {
+                const auto kind = static_cast<ds::SlotText>(i);
+                const auto name = ds::textBindName(column, slot, kind);
+                boundText += cui::bindPersistentText(ctrl, name.c_str(), ds::textSlotOf(column, slot, kind)) ? 1 : 0;
+            }
+            for (int i = 0; i < ds::kBoolsPerSlot; ++i) {
+                const auto kind = static_cast<ds::SlotFlag>(i);
+                const auto name = ds::boolBindName(column, slot, kind);
+                boundBool += cui::bindPersistentBool(ctrl, name.c_str(), ds::boolSlotOf(column, slot, kind)) ? 1 : 0;
+            }
         }
     }
 
@@ -1250,17 +1243,18 @@ void DebugScreen::onHudCreated(void* ctrl)
     boundBool += cui::bindPersistentBool(ctrl, ds::kBindChatBottom, ds::kChatBottomSlot) ? 1 : 0;
     boundBool += cui::bindPersistentBool(ctrl, ds::kBindVanillaChat, ds::kVanillaChatSlot) ? 1 : 0;
     boundBool += cui::bindPersistentBool(ctrl, ds::kBindGamePaused, ds::kGamePausedSlot) ? 1 : 0;
-    constexpr int kWanted = ds::kTextSlotCount;
+    constexpr int kWantedText = ds::kTextSlotCount;
+    constexpr int kWantedBool = ds::kBoolSlotCount + 5;
     if (g_bindLogs.fetch_add(1, std::memory_order_relaxed) < kMaxBindLogs) {
-        if (boundText == kWanted && boundBool == 2 * kWanted + 5) {
+        if (boundText == kWantedText && boundBool == kWantedBool) {
             log().info(L"DebugScreen: bound {} text / {} bool values to the HUD controller", boundText,
                        boundBool);
         } else {
             do {
                 static std::atomic_bool nbTold{false};
                 if (!nbTold.exchange(true)) {
-                    notice::failOnce("DebugScreen.notice1311", std::format(L"DebugScreen: bound only {} text / {} bool of {} rows to the HUD controller",
-                       boundText, boundBool, kWanted), "DebugScreen: some rows could not be bound to the HUD controller");
+                    notice::failOnce("DebugScreen.notice1311", std::format(L"DebugScreen: bound {}/{} text and {}/{} bool values to the HUD controller",
+                       boundText, kWantedText, boundBool, kWantedBool), "DebugScreen: some group bindings could not be added to the HUD controller");
                 }
             } while (false);
         }

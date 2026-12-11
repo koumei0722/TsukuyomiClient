@@ -11,7 +11,6 @@ public:
     virtual ~Transport() = default;
     virtual bool sendBatch(const std::string& bytes, int reliability) = 0;
     virtual std::optional<std::string> receiveBatch() = 0;
-    virtual bool encryptsItself() const = 0;
 };
 
 bool initialize();
@@ -30,7 +29,6 @@ public:
     void flush();
     std::optional<std::string> receive();
     bool enableCompression(std::uint16_t threshold, std::uint16_t algorithm);
-    bool enableEncryption(const std::string& key);
     void close();
     struct Peer;
 private:
@@ -38,7 +36,6 @@ private:
     void* connection_ = nullptr;
     void* outer_ = nullptr;
     void* compressed_ = nullptr;
-    void* encrypted_ = nullptr;
     alignas(8) unsigned char received_[32]{};
 };
 

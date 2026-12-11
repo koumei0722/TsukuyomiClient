@@ -43,14 +43,15 @@ using MobSwingFn = bool(__fastcall*)(void*, unsigned char, unsigned char);
 using AbilitiesAccessFn = std::byte*(__fastcall*)(void*);
 using PoseDecisionFn = void(__fastcall*)(void*, void*, void*, void*, void*, std::uint64_t*, void*, void*,
                                           void*, void*);
+using InsideBlockCollectFn = void(__fastcall*)(void*, const void*, const void*);
 
-using UseItemFn = int(__fastcall*)(void*, void*, int);
+using UseItemFn = void*(__fastcall*)(void*, void*, void*, int);
 
-using UseItemTransactionFn = int(__fastcall*)(void*, void*, int);
+using UseItemTransactionFn = void*(__fastcall*)(void*, void*, void*, int);
 
 using SetGameModeFn = void(__fastcall*)(void*, int, int);
 
-using NotifyInventoryOpenFn = void(__fastcall*)(void*, int);
+using NotifyInventoryOpenFn = void(__fastcall*)(void*);
 
 using MoveInputHandlerFn = void*(__fastcall*)(void*, void*, void*, void*);
 
@@ -94,6 +95,7 @@ using GameModeStartDestroyWrapperFn = bool(__fastcall*)(void*, const void*, void
 extern GameModeStartDestroyWrapperFn g_gameModeStartDestroyWrapper;
 extern AbilitiesAccessFn g_abilitiesAccess;
 extern PoseDecisionFn g_poseDecision;
+extern InsideBlockCollectFn g_insideBlockCollect;
 extern UseItemFn g_useItem;
 extern UseItemTransactionFn g_useItemTransaction;
 extern SetGameModeFn g_setGameMode;
@@ -110,6 +112,7 @@ extern CraftFromOutputFn g_craftFromOutput;
 extern ContainerTransferFn g_containerTransfer;
 extern InventoryHoveredSlotFn g_inventoryHoveredSlot;
 extern containerui::SmHandleFn g_containerSm;
+extern containerui::ScreenViewDispatchFn g_screenViewDispatch;
 using ContainerScreenDtorFn = void*(__fastcall*)(void*);
 extern ContainerScreenDtorFn g_containerScreenDtor;
 using ContainerScreenTickFn = std::uint32_t(__fastcall*)(void*);
@@ -144,7 +147,6 @@ using HudCollResolveFn = bool(__fastcall*)(void*, void*, std::uintptr_t, std::ui
 extern HudCollResolveFn g_hudCollResolve;
 extern HudCollResolveFn g_hudCollBase;
 using TradeInvokeFn = int(__fastcall*)(void*, void* const*);
-extern TradeInvokeFn g_tradeHoverInvoke;
 extern TradeInvokeFn g_tradeSecondaryInvoke;
 using TradeCurrentTierFn = int(__fastcall*)(void*);
 extern TradeCurrentTierFn g_tradeCurrentTier;
@@ -215,8 +217,9 @@ bool __fastcall detourGameModeStartDestroyWrapper(void* gameMode, const void* po
 std::byte* __fastcall detourAbilitiesAccess(void* actor);
 void __fastcall detourPoseDecision(void* a1, void* input, void* gameType, void* room, void* flags,
                                    std::uint64_t* actions, void* a7, void* a8, void* a9, void* a10);
-int __fastcall detourUseItem(void* gameMode, void* itemStack, int extra);
-int __fastcall detourUseItemTransaction(void* gameMode, void* itemStack, int extra);
+void __fastcall detourInsideBlockCollect(void* closure, const void* block, const void* pos);
+void* __fastcall detourUseItem(void* gameMode, void* result, void* itemStack, int extra);
+void* __fastcall detourUseItemTransaction(void* gameMode, void* result, void* itemStack, int extra);
 
 using SubChunkSetBlockFn = void(__fastcall*)(void*, unsigned int, unsigned int, const void*);
 extern SubChunkSetBlockFn g_subChunkSetBlock;
@@ -241,7 +244,7 @@ extern HitMoveAssignFn g_hitMoveAssign;
 void* __fastcall detourHitMoveAssign(void* dst, void* src);
 const void* __fastcall detourBlockSourceGetBlock(void* region, const void* pos);
 void __fastcall detourSetGameMode(void* self, int mode, int extra);
-void __fastcall detourNotifyInventoryOpen(void* client, int which);
+void __fastcall detourNotifyInventoryOpen(void* client);
 void* __fastcall detourInputGather(void* a1, void* out, void* a3, void* a4);
 void* __fastcall detourMoveIntent(void* out, void* input, void* a3, void* a4, std::uint64_t a5, void* a6);
 void* __fastcall detourMoveInputHandler(void* client, void* a2, void* a3, void* a4);
@@ -287,7 +290,6 @@ extern ScenePushFn g_scenePush;
 extern const void* g_tradePushReturn;
 void __fastcall detourSceneStackPush(void* stack, void* scene, void* a3, void* a4);
 std::uint32_t __fastcall detourContainerScreenTick(void* self);
-int __fastcall detourTradeHoverInvoke(void* self, void* const* bag);
 int __fastcall detourTradeSecondaryInvoke(void* self, void* const* bag);
 void* __fastcall detourTradeSelParse(void* sel, const void* bag);
 int __fastcall detourTradeSelectorTotal(void* self);
@@ -318,6 +320,7 @@ bool __fastcall detourHudCollResolve(void* self, void* coll, std::uintptr_t coll
                                      std::uintptr_t nameHash, void* out1, void* out2);
 void* __fastcall detourContainerScreenDtor(void* self);
 int __fastcall detourContainerSm(void* sm, std::uint32_t id, int state, const void* coll, int index);
+std::uint64_t __fastcall detourScreenViewDispatch(void* view, void* events);
 int __fastcall detourUiEventDispatch(void* self, const void* event, void* r8, void* r9);
 
 using BeRenderLoopFn = void(__fastcall*)(void*, void*, unsigned int);
@@ -325,6 +328,7 @@ extern BeRenderLoopFn g_beRenderLoop;
 void observeBlockSourceMethods(void* source);
 void __fastcall detourBeRenderLoop(void* renderer, void* ctx, unsigned int shadow);
 extern bool g_streamerMaskReady;
+bool inventoryHooksEnabled();
 
 using LevelBuildDispatchFn = void*(__fastcall*)(void*, void*, void*, void*);
 extern LevelBuildDispatchFn g_levelBuildDispatch;

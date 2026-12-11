@@ -3,15 +3,10 @@
 namespace tsukuyomi::oreui {
 
 bool installEarlyFileHook();
-
-bool buildPatchedBundle();
-
 bool buildPatchedStartScreen();
-
 bool removeEarlyFileHook();
 
-bool patchReady();
-
+void flushPatchNotes();
 const wchar_t* patchFailure();
 void pumpPatchFailure();
 

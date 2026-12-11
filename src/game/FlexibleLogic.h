@@ -21,7 +21,6 @@ struct Plan {
     std::int32_t target[3]{};
     int side = 1;
     Look look;
-    bool changesLook = false;
 };
 Plan plan(const std::int32_t placePos[3], int side, const float rel[3], Look real,
           const Keys& keys, bool isObserver);

@@ -98,7 +98,6 @@ Plan plan(const std::int32_t placePos[3], int side, const float rel[3], Look rea
         result.look = keys.accurateIn ? lookToward(isObserver ? opposite(side) : side, real) : real;
         if (keys.accurateReverse) result.look.yaw = std::remainder(result.look.yaw + 180.0F, 360.0F);
     }
-    result.changesLook = std::fabs(std::remainder(result.look.yaw - real.yaw, 360.0F)) > 0.5F;
     return result;
 }
 void facePoint(int face, float y, float out[3])

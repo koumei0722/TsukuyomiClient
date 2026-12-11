@@ -72,22 +72,12 @@ void resolve()
     g_resolved = true;
     const Scanner& scanner = Scanner::instance();
     if (!scanner.found(Target::BuildBlockPlaceCheckSite)) {
-        do { static std::atomic_bool told{false}; if (!told.exchange(true)) { do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("BuildOver.failure72", L"BuildOver: BuildBlockPlaceCheckSite was not found", "BuildOver: BuildBlockPlaceCheckSite was not found");
-            }
-        } while (false); } } while (false);
+        notice::failOnce("BuildOver.failure72", L"BuildOver: BuildBlockPlaceCheckSite was not found", "BuildOver: BuildBlockPlaceCheckSite was not found");
         return;
     }
     const std::byte* site = scanner.address(Target::BuildBlockPlaceCheckSite);
     if (!memory::isReadable(site, kPlaceSiteBytes) || !readPlaceFields(site, kPlaceSiteBytes, g_place)) {
-        do { static std::atomic_bool told{false}; if (!told.exchange(true)) { do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("BuildOver.failure77", L"BuildOver: the build-over check fields could not be read", "BuildOver: the build-over check fields could not be read");
-            }
-        } while (false); } } while (false);
+        notice::failOnce("BuildOver.failure77", L"BuildOver: the build-over check fields could not be read", "BuildOver: the build-over check fields could not be read");
         return;
     }
     g_ready = true;
@@ -101,22 +91,15 @@ bool ready()
 
 int canBuildOver(void* gameMode, const std::int32_t pos[3])
 {
-    if (!g_ready) { do {
-        static std::atomic_bool nbFixedTold{false};
-        if (!nbFixedTold.exchange(true)) {
-            notice::failOnce("BuildOver.unavailable", L"BuildOver: placement check stopped because its signature or fields are unavailable.", "BuildOver: placement check stopped because its signature or fields are unavailable.");
-        }
-    } while (false); return -1; }
+    if (!g_ready) {
+        notice::failOnce("BuildOver.unavailable", L"BuildOver: placement check stopped because its signature or fields are unavailable.", "BuildOver: placement check stopped because its signature or fields are unavailable.");
+        return -1;
+    }
     if (!gameMode || !pos) return -1;
     const int answer = askGuarded(gameMode, pos);
     if (answer == -2 && g_faultLogs < 3) {
         ++g_faultLogs;
-        {
-            static std::atomic_bool told{false};
-            if (!told.exchange(true)) {
-                notice::failOnce("BuildOver.call", L"BuildOver: this placement check failed while calling the game.", "BuildOver: this placement check failed while calling the game.");
-            }
-        }
+        notice::failOnce("BuildOver.call", L"BuildOver: this placement check failed while calling the game.", "BuildOver: this placement check failed while calling the game.");
     }
     return answer < 0 ? -1 : answer;
 }

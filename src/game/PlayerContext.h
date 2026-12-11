@@ -9,7 +9,7 @@ class PlayerContext {
 public:
     static PlayerContext& instance();
 
-    void onEntityContext(void* entityContext);
+    bool onEntityContext(void* entityContext);
 
 private:
     PlayerContext() = default;

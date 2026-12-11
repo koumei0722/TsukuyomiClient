@@ -57,6 +57,11 @@ bool writeShaderColorGuarded(void* ctx, const float* in4);
 bool fillGuarded(void* ctx, const float* rect, const float* color, float alpha);
 void* fontGuarded(void* client, void* handle);
 bool fontHandleDtorGuarded(void* handle);
+struct FontTableLayout {
+    int begin = -1, end = -1;
+};
+FontTableLayout fontTableLayout();
+void* fontRepositoryGuarded(void* client);
 bool drawTextGuarded(void* ctx, void* font, const float* rect, void* text, const float* color, float alpha,
                      int align, const void* measure, const void* caret);
 bool flushTextGuarded(void* ctx);

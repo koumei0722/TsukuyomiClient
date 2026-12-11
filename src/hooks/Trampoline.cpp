@@ -60,7 +60,6 @@ TrampolinePlan planTrampoline(const std::uint8_t* code, std::uintptr_t target,
     unsigned old = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& insn = instructions[i];
-        plan.ipMap.emplace_back(static_cast<std::uint8_t>(old), static_cast<std::uint8_t>(plan.code.size()));
         std::uintptr_t destination = 0;
         if (insn.relSize) {
             std::int32_t rel = 0;

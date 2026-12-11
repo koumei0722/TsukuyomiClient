@@ -42,7 +42,6 @@ private:
     struct Entity {
         std::uint64_t runtimeId = 0;
         std::uint16_t spawnId = 0;
-        std::string spawn;
         Uuid uuid{};
         std::string name;
     };

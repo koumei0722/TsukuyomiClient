@@ -20,11 +20,11 @@
 namespace tsukuyomi::boxes {
 namespace {
 
-constexpr std::ptrdiff_t kCameraX = 0x40;
-constexpr std::ptrdiff_t kCameraY = 0x44;
-constexpr std::ptrdiff_t kCameraZ = 0x48;
+constexpr std::ptrdiff_t kCameraX = 0x48;
+constexpr std::ptrdiff_t kCameraY = 0x4c;
+constexpr std::ptrdiff_t kCameraZ = 0x50;
 
-constexpr std::ptrdiff_t kSourceProj = 0x9c;
+constexpr std::ptrdiff_t kSourceProj = 0xa4;
 constexpr std::ptrdiff_t kSourceView = kSourceProj + 0x40;
 constexpr unsigned kCameraBadNoticeCalls = 600;
 

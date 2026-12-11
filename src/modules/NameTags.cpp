@@ -5,6 +5,7 @@
 #include "config/Config.h"
 #include "config/WriteSwitches.h"
 #include "modules/DebugKeys.h"
+#include "core/Client.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "game/BlockWrite.h"
@@ -16,6 +17,7 @@
 
 #include <Windows.h>
 
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -217,6 +219,8 @@ void NameTags::onScansReady()
 void NameTags::applyPatches()
 {
     if (!m_patchesReady.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(m_patchMutex);
+    if (!m_patchesReady.load(std::memory_order_acquire)) return;
     std::vector<Patch*> patches;
     for (std::size_t i = 0; i < kPatchCount; ++i) {
 
@@ -230,6 +234,8 @@ void NameTags::applyPatches()
 void NameTags::onPlayerViewUpdate()
 {
     if (!m_patchesReady.load(std::memory_order_acquire)) return;
+    std::unique_lock lock(m_patchMutex, std::try_to_lock);
+    if (!lock || !m_patchesReady.load(std::memory_order_acquire)) return;
     Patch& self = m_patches[static_cast<std::size_t>(Site::Self)];
     if (self.valid()) {
 
@@ -351,9 +357,20 @@ void NameTags::onEnabledChanged(bool )
 
 void NameTags::shutdown()
 {
-
+    m_patchesReady.store(false, std::memory_order_release);
+    std::unique_lock lock(m_patchMutex, std::chrono::milliseconds(250));
+    if (!lock) {
+        log().warn(L"NameTags: an update is still running; the DLL stays loaded");
+        Client::instance().markUnsafeToUnload();
+        return;
+    }
+    bool restored = true;
     for (Patch& patch : m_patches) {
-        patch.restore();
+        if (patch.applied() && !patch.restore()) restored = false;
+    }
+    if (!restored) {
+        log().warn(L"NameTags: a patch could not be restored; the DLL stays loaded");
+        Client::instance().markUnsafeToUnload();
     }
 }
 

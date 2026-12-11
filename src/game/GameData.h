@@ -24,6 +24,7 @@ public:
     static GameData& instance();
     static void* componentAddress(const void* actor, std::uint32_t typeId, std::size_t stride);
     static bool copyComponent(const void* actor, std::uint32_t typeId, std::size_t stride, void* out);
+    static void* actorOfEntity(const void* registry, std::uint32_t id);
 
     void setPlayerView(const PlayerView& view);
     PlayerView playerView() const;
@@ -70,7 +71,7 @@ public:
     void* player() const;
     unsigned long long playerSerial() const;
 
-    bool setPlayerAlt(void* player);
+    bool setPlayerAlt(void* player, std::uint64_t expectedSerial);
     void* playerAlt() const;
 
     void onScansReady();
@@ -104,8 +105,8 @@ public:
 
     bool isPlayerEntity(const void* entityContext) const;
 
-    static constexpr std::ptrdiff_t kPlayerPositionOffset = 0x5BC;
-    static constexpr std::ptrdiff_t kPlayerPreviousPositionOffset = 0x5B0;
+    static constexpr std::ptrdiff_t kPlayerPositionOffset = 0x5D4;
+    static constexpr std::ptrdiff_t kPlayerPreviousPositionOffset = 0x5C8;
 
 private:
     GameData() = default;
@@ -119,7 +120,8 @@ private:
     std::atomic<std::size_t> m_playerGameModeOffset{0};
 
     std::atomic<void*> m_player{nullptr};
-    mutable std::atomic<void*> m_playerAlt{nullptr};
+    mutable std::mutex m_playerAltMutex;
+    mutable void* m_playerAlt = nullptr;
     std::atomic<const void*> m_serverPlayerVtable{nullptr};
     std::atomic<const void*> m_playerVtable{nullptr};
     std::atomic<int> m_playerAltLogs{0};

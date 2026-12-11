@@ -234,6 +234,7 @@ HookError apply()
 {
     if (std::none_of(hooks.begin(), hooks.end(), [](const Hook& hook) { return hook.enabled != hook.queued; }))
         return HookError::Ok;
+    const std::lock_guard writeLock(memory::codeWriteMutex());
     for (int attempt = 0;; ++attempt) {
         bool busy = false;
         const auto error = applyOnce(busy);
@@ -365,8 +366,6 @@ const wchar_t* errorText(HookError error)
     case HookError::NotInitialized: return L"not initialized";
     case HookError::AlreadyCreated: return L"already created";
     case HookError::NotCreated: return L"not created";
-    case HookError::AlreadyEnabled: return L"already enabled";
-    case HookError::AlreadyDisabled: return L"already disabled";
     case HookError::NotExecutable: return L"not executable memory";
     case HookError::UnsupportedInstruction: return L"unsupported instructions";
     case HookError::FunctionTooShort: return L"function too short";

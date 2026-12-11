@@ -11,12 +11,14 @@
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "core/Notice.h"
+#include "game/BlockWrite.h"
 #include "game/GameData.h"
 #include "game/InventoryResync.h"
 #include "game/ItemStackOps.h"
 #include "game/LegacyTransaction.h"
 #include "input/Foreground.h"
 #include "memory/Memory.h"
+#include "memory/Pattern.h"
 #include "memory/Scanner.h"
 #include "modules/HandRestock.h"
 
@@ -114,7 +116,15 @@ bool looksLikeHeapObject(const void* value)
            && !mainModule().contains(value);
 }
 
-std::vector<int> defaultSwapKeys() { return {'F'}; }
+bool callCanSwapGuarded(bool(__fastcall* fn)(void*), void* actor, bool& result)
+{
+    __try {
+        result = fn(actor);
+        return true;
+    } __except (accessViolationFilter(GetExceptionCode())) {
+        return false;
+    }
+}
 
 }
 
@@ -126,7 +136,7 @@ OffhandSwap& OffhandSwap::instance()
 
 bool OffhandSwap::available() const
 {
-    return Scanner::instance().found(Target::SetSelectedSlot);
+    return Scanner::instance().found(Target::SetSelectedSlot) && m_canSwap != nullptr && m_allowOffhandOffset != 0;
 }
 
 void OffhandSwap::onScansReady()
@@ -135,55 +145,120 @@ void OffhandSwap::onScansReady()
 
     LegacyTransaction::instance().onScansReady();
 
+    auto* const fn = Scanner::instance().address(Target::PlayerCanSwapOffhand);
+    if (fn != nullptr) {
+        static const auto shape = pattern::parse("0F B6 80 ? ? 00 00 24 03 3C 01 0F 94 C0");
+        const auto* const begin = static_cast<const std::byte*>(fn);
+        const std::byte* const at = shape ? pattern::find(begin, begin + 0x400, *shape) : nullptr;
+        std::int32_t offset = 0;
+        if (at != nullptr && memory::copyGuarded(at + 3, &offset, sizeof(offset)) && offset > 0 && offset < 0x1000) {
+            m_canSwap = reinterpret_cast<CanSwapFn>(fn);
+            m_allowOffhandOffset = offset;
+            log().info(L"OffhandSwap: canSwapOffhand at {:#x}, allow_offhand flag at Item+{:#x}",
+                       reinterpret_cast<std::uintptr_t>(fn) - reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)), offset);
+        } else {
+            notice::failOnce("OffhandSwap.flag", L"OffhandSwap: the allow_offhand check inside canSwapOffhand was not found; OffhandSwap is off",
+                             "OffhandSwap is off: the allow_offhand check inside canSwapOffhand was not found");
+        }
+    }
+
 }
 
-void OffhandSwap::onUpdate()
+void OffhandSwap::onAuthInputSent(void* packet)
 {
-    const bool wants = m_swapKey.triggered();
-    if (!enabled() || !input::isInGameplay()) {
+    auto* const bits = static_cast<std::byte*>(packet) + kAuthInputHighBits;
+    std::uint64_t high = 0;
+    if (packet == nullptr || !memory::copyGuarded(bits, &high, sizeof(high))) {
         return;
     }
-    if (wants) {
-        m_requestedAtMs.store(GetTickCount64(), std::memory_order_relaxed);
-        m_requestedSlot.store(kHeldSlot, std::memory_order_release);
+    const bool on = (high & kSwapOffhandBit) != 0;
+    const bool wasOn = m_lastSwapBit.exchange(on, std::memory_order_relaxed);
+    if (!on) {
+        m_suppressing.store(false, std::memory_order_relaxed);
+        return;
+    }
+    if (wasOn) {
+        if (m_suppressing.load(std::memory_order_relaxed)) {
+            const std::uint64_t cleared = high & ~kSwapOffhandBit;
+            memory::writeGuarded(bits, &cleared, sizeof(cleared));
+        }
+        return;
+    }
+
+    const auto world = blockwrite::worldGeneration();
+    void* holders[2] = {};
+    HandRestock::instance().ownHolders(holders[0], holders[1]);
+    Hands hands;
+    const bool haveHands = resolve(holders[0], hands);
+    bool takeOver = false;
+    if (enabled() && available()) {
+        const wchar_t* why = L"the hands could not be reached";
+        if (haveHands) {
+            if (m_waitForRecovery.load() && InventoryResync::instance().stale()) {
+                why = L"the inventory is still recovering";
+            } else {
+                takeOver = refusedForItem(hands, why);
+            }
+        }
+        static std::atomic<unsigned> logs{0};
+        if (logs.fetch_add(1, std::memory_order_relaxed) < 100) {
+            log().info(L"OffhandSwap: the offhand swap key was pressed: {}", takeOver ? L"swapping it here" : why);
+        }
+    }
+    if (takeOver) {
+        const std::uint64_t cleared = high & ~kSwapOffhandBit;
+        if (!memory::writeGuarded(bits, &cleared, sizeof(cleared))) {
+            notice::failOnce("OffhandSwap.input", L"OffhandSwap: could not clear the swap flag.",
+                             modtext::Text{"tsukuyomi.notice.offhandSwap.input",
+                                 "OffhandSwap: could not clear the swap flag."});
+            takeOver = false;
+        }
+    }
+    m_suppressing.store(takeOver, std::memory_order_relaxed);
+    std::lock_guard lock(m_requestMutex);
+    if (haveHands && (hands.heldView.count != 0 || hands.offhandView.count != 0)) {
+        m_request = Request{hands, world, GetTickCount64(), takeOver};
+    } else {
+        m_request.reset();
     }
 }
 
 void OffhandSwap::onPlayerViewUpdate()
 {
-    if (!enabled()) {
-        m_requestedSlot.store(kNoRequest, std::memory_order_release);
-        return;
+    if (m_waitForRecovery.load() && !InventoryResync::instance().stale()) m_waitForRecovery.store(false);
+    std::optional<Request> request;
+    {
+        std::lock_guard lock(m_requestMutex);
+        request = std::exchange(m_request, std::nullopt);
     }
+    if (!request || GetTickCount64() - request->at > kStaleRequestMs
+        || blockwrite::worldGeneration() != request->world) return;
 
-    const int slot = m_requestedSlot.load(std::memory_order_acquire);
-    if (slot == kNoRequest) {
-        return;
-    }
+    void* holders[2] = {};
+    HandRestock::instance().ownHolders(holders[0], holders[1]);
+    Hands hands;
+    const Hands& before = request->hands;
+    if (holders[0] != before.holder || !resolve(holders[0], hands)
+        || hands.player != before.player || hands.container != before.container
+        || hands.slots != before.slots || hands.selected != before.selected) return;
 
-    const unsigned long long requestedAt = m_requestedAtMs.load(std::memory_order_relaxed);
-    if (const unsigned long long nowMs = GetTickCount64(); nowMs > requestedAt + kStaleRequestMs) {
-        int expected = slot;
-        if (m_requestedSlot.compare_exchange_strong(expected, kNoRequest, std::memory_order_acq_rel,
-                                                    std::memory_order_acquire)) {
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("OffhandSwap.notice193", std::format(L"OffhandSwap: dropped a swap pressed {} ms ago (the game left the world or a menu was open "
-                       L"before it could run)",
-                       nowMs - requestedAt), "OffhandSwap: dropped a swap (the game left the world or a menu was open before it could run)");
-                }
-            } while (false);
+    if (request->takeOver) {
+        if (enabled() && hands.heldView == before.heldView && hands.offhandView == before.offhandView) {
+            swapHeld(hands);
         }
         return;
     }
 
-    int expected = slot;
-    if (!m_requestedSlot.compare_exchange_strong(expected, kNoRequest, std::memory_order_acq_rel,
-                                                 std::memory_order_acquire)) {
-        return;
+    const auto sameContents = [](const StackView& a, const StackView& b) {
+        return a.item == b.item && a.count == b.count;
+    };
+    if (sameContents(hands.heldView, before.offhandView) && sameContents(hands.offhandView, before.heldView)
+        && !sameContents(before.heldView, before.offhandView)) {
+        HandRestock::instance().noteDeliberateMove();
+    } else if (hands.heldView == before.heldView && hands.offhandView == before.offhandView) {
+        std::lock_guard lock(m_requestMutex);
+        if (!m_request) m_request = request;
     }
-    apply();
 }
 
 void OffhandSwap::onInventoryContent(const void* payload)
@@ -299,101 +374,83 @@ bool OffhandSwap::resolve(void* holder, Hands& out) const
     out.slots = array;
     out.offhand = offhand;
     out.selected = selected;
+    out.heldView = selectedView;
+    out.offhandView = offhandView;
     return true;
 }
 
-int OffhandSwap::swapWithOffhand(const Hands* hands, int count, int slot)
+bool OffhandSwap::refusedForItem(const Hands& hands, const wchar_t*& why) const
 {
-    int applied = 0;
-    for (int i = 0; i < count; ++i) {
-        const int target = targetSlot(hands[i], slot);
-        std::byte* const stack = hands[i].slots + kSlotStride * target;
-        if (!ItemStackOps::instance().swap(stack, hands[i].offhand)) {
-            continue;
-        }
-        ++applied;
-
-        ItemStackOps::instance().notifySlotChanged(hands[i].container, target);
+    bool allowed = false;
+    if (!callCanSwapGuarded(m_canSwap, hands.player, allowed)) {
+        why = L"canSwapOffhand could not be called";
+        return false;
     }
-    return applied;
+    if (allowed) {
+        why = L"the game swaps it itself";
+        return false;
+    }
+    StackView held;
+    if (!readStack(hands.slots + kSlotStride * hands.selected, held)) {
+        why = L"the held item could not be read";
+        return false;
+    }
+    if (held.item == nullptr || held.count == 0) {
+        why = L"the game refused with an empty hand (another reason)";
+        return false;
+    }
+    void* item = nullptr;
+    std::uint8_t flags = 0;
+    if (!readPointerGuarded(held.item, item) || !looksLikeHeapObject(item)
+        || !readU8Guarded(static_cast<const std::byte*>(item) + m_allowOffhandOffset, flags)) {
+        why = L"the held item definition could not be read";
+        return false;
+    }
+    if ((flags & 3) == 1) {
+        why = L"the held item may go to the offhand, so the game refused for another reason";
+        return false;
+    }
+    return true;
 }
 
-bool OffhandSwap::apply()
+bool OffhandSwap::swapHeld(const Hands& hands)
 {
-    constexpr int slot = kHeldSlot;
+    const int slot = hands.selected;
+    std::byte* const stack = hands.slots + kSlotStride * slot;
 
-    void* holders[2] = {};
-    HandRestock::instance().ownHolders(holders[0], holders[1]);
-    Hands hands[1];
-    if (!resolve(holders[0], hands[0])) {
-        log().info(L"OffhandSwap: could not reach the hands for slot {} (holder {:#x})", slot,
-                   reinterpret_cast<std::uintptr_t>(holders[0]));
-        const unsigned long long now = GetTickCount64();
-        if (now >= m_nextWarnMs.load(std::memory_order_acquire)) {
-            m_nextWarnMs.store(now + kWarnIntervalMs, std::memory_order_release);
-            do {
-                static std::atomic_bool nbTold{false};
-                if (!nbTold.exchange(true)) {
-                    notice::failOnce("OffhandSwap.notice390", L"OffhandSwap: could not reach the hands, "
-                       L"switch your hotbar slot once (1-9) and try again", "OffhandSwap: could not reach the hands, switch your hotbar slot once (1-9) and try again");
-                }
-            } while (false);
-        }
-        return false;
-    }
-    m_nextWarnMs.store(0, std::memory_order_release);
+    auto& resync = InventoryResync::instance();
+    if (m_waitForRecovery.load() && resync.stale()) return false;
 
-    HandRestock::instance().noteDeliberateMove();
-
-    const int firstSlot = targetSlot(hands[0], slot);
-    std::byte* const firstStack = hands[0].slots + kSlotStride * firstSlot;
-
-    StackView handView;
-    StackView offhandView;
-    const bool bothRead = readStack(firstStack, handView) && readStack(hands[0].offhand, offhandView);
-
-    if (bothRead && handView.item == nullptr && offhandView.item == nullptr) {
-        log().info(L"OffhandSwap: slot {} and the offhand are both empty, nothing to "
-                   L"swap (the server may still be writing the offhand back)",
-                   firstSlot);
-        return false;
-    }
-
-    if (!LegacyTransaction::instance().swap(
-            hands[0].player, LegacyTransaction::inventorySlot(firstSlot, firstStack),
-            LegacyTransaction::offhand(hands[0].offhand))) {
+    if (!LegacyTransaction::instance().swap(hands.player, LegacyTransaction::inventorySlot(slot, stack),
+                                            LegacyTransaction::offhand(hands.offhand))) {
         if (!LegacyTransaction::instance().available()) {
             notice::failOnce("OffhandSwap.legacy",
                              L"OffhandSwap: the legacy inventory path is unavailable, so swapping with the "
                              L"offhand is off",
                              "OffhandSwap cannot swap with the offhand: the legacy inventory path is unavailable");
         }
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("OffhandSwap.failure445", std::format(L"OffhandSwap: the legacy swap for slot {} could not be sent; nothing changed", firstSlot), "OffhandSwap: the legacy swap could not be sent; nothing changed");
-            }
-        } while (false);
+        notice::failOnce("OffhandSwap.failure445", std::format(L"OffhandSwap: the legacy swap for slot {} could not be sent; nothing changed", slot),
+                         "OffhandSwap: the legacy swap could not be sent; nothing changed");
         return false;
     }
 
-    InventoryResync::instance().markStale();
-    const int applied = swapWithOffhand(hands, 1, slot);
-    if (applied == 0) {
-        do {
-            static std::atomic_bool nbTold{false};
-            if (!nbTold.exchange(true)) {
-                notice::failOnce("OffhandSwap.notice458", L"OffhandSwap: the server was told to swap but the client side "
-                   L"could not follow, the view may be stale until you reopen it", "OffhandSwap: the server was told to swap but the client side could not follow, the view may be stale until you reopen it");
-            }
-        } while (false);
+    const bool swapped = ItemStackOps::instance().swap(stack, hands.offhand);
+    if (!swapped) m_waitForRecovery.store(true);
+    resync.markStale();
+    if (!swapped) {
+        resync.onInventoryOpening();
+        notice::failOnce("OffhandSwap.notice458", L"OffhandSwap: the server was told to swap but the client side "
+           L"could not follow, the view may be stale until you reopen it", "OffhandSwap: the server was told to swap but the client side could not follow, the view may be stale until you reopen it");
         return false;
     }
+    m_waitForRecovery.store(false);
+    HandRestock::instance().noteDeliberateMove();
+    ItemStackOps::instance().notifySlotChanged(hands.container, slot);
 
-    static int logs1 = 0;
-    if (logs1 < 200) {
-        ++logs1;
-        log().success(L"OffhandSwap: swapped slot {} with the offhand through the legacy path", firstSlot);
+    static int logs = 0;
+    if (logs < 200) {
+        ++logs;
+        log().success(L"OffhandSwap: swapped slot {} with the offhand through the legacy path", slot);
     }
     return true;
 }
@@ -403,43 +460,11 @@ MenuItem OffhandSwap::buildMenu()
     std::vector<MenuItem> children;
     children.push_back(enabledItem());
     children.push_back(toggleKeyItem());
-    children.push_back(menu::keybind(
-        L"Swap key", [this] { return m_swapKey.combo(); },
-        [this](std::vector<int> combo) {
-            m_swapKey.set(std::move(combo));
-            log().info(L"OffhandSwap: swap key set to {}", m_swapKey.name());
-        },
-        defaultSwapKeys()));
-    bindPad(children.back(), m_swapKey);
 
     MenuItem item = menu::submenu(name(), std::move(children));
     item.available = [this] { return available(); };
     item.isOn = [this] { return enabled(); };
     return item;
-}
-
-void OffhandSwap::loadConfig(const tsukuyomi::Json& section)
-{
-    Module::loadConfig(section);
-
-    const auto it = section.find("swapKeys");
-    if (it == section.end() || !it->is_array()) {
-        m_swapKey.set(defaultSwapKeys());
-        return;
-    }
-    std::vector<int> combo;
-    for (const auto& value : *it) {
-        if (value.is_number_integer()) {
-            combo.push_back(value.get<int>());
-        }
-    }
-    m_swapKey.set(std::move(combo));
-}
-
-void OffhandSwap::saveConfig(tsukuyomi::Json& section) const
-{
-    Module::saveConfig(section);
-    section["swapKeys"] = m_swapKey.combo();
 }
 
 }

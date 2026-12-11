@@ -4,6 +4,7 @@
 #include "core/Logger.h"
 #include "core/Notice.h"
 #include "game/BlockRegistry.h"
+#include "game/ChunkMemory.h"
 #include "memory/Memory.h"
 #include "memory/Scanner.h"
 
@@ -40,8 +41,8 @@ struct RecipeShape {
 std::vector<RecipeShape> g_shapes;
 
 constexpr int kRecipesMapOffset = 0x10;
-constexpr int kOuterKeyString = 0x28;
-constexpr int kOuterValueMap = 0x50;
+constexpr int kOuterKey = 0x20;
+constexpr int kOuterValueMap = 0x58;
 constexpr int kInnerValue = 0x40;
 constexpr int kNodeLeft = 0x00;
 constexpr int kNodeParent = 0x08;
@@ -91,26 +92,6 @@ bool readBytes(const void* at, void* out, std::size_t n)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-}
-
-bool readGameString(const void* at, std::string& out)
-{
-    struct Head {
-        char text[16];
-        std::size_t size;
-        std::size_t capacity;
-    } head{};
-    if (at == nullptr || !readBytes(at, &head, sizeof(head)) || head.size > head.capacity || head.size > 4096) {
-        return false;
-    }
-    if (head.capacity < 16) {
-        out.assign(head.text, head.size);
-        return true;
-    }
-    const void* heap = nullptr;
-    std::memcpy(&heap, head.text, sizeof(heap));
-    out.resize(head.size);
-    return heap != nullptr && readBytes(heap, out.data(), head.size);
 }
 
 const void* callGetRecipes(const void* level, int slot)
@@ -271,10 +252,11 @@ bool readRecipesFromPlayer(const void* player, std::vector<RecipeInfo>& out)
         return false;
     }
     const bool complete = walkMap(head, [&](const void* outer) {
-        std::string tag;
-        if (!readGameString(static_cast<const std::byte*>(outer) + kOuterKeyString, tag)) {
+        char tagText[256] = {};
+        if (!chunkmem::readGameHashedString(static_cast<const std::byte*>(outer) + kOuterKey, tagText, sizeof(tagText))) {
             return false;
         }
+        const std::string tag = tagText;
         const void* innerHead = ptrAt(outer, kOuterValueMap);
         if (innerHead == nullptr || !isNil(innerHead)) {
             return false;
@@ -337,7 +319,7 @@ constexpr int kContainerFrom = 0x00;
 constexpr int kContainerReagent = 0x08;
 constexpr int kContainerTo = 0x10;
 constexpr std::size_t kVectorDisp = 10;
-constexpr std::size_t kItemIdDisp = 0x19;
+constexpr std::size_t kItemIdDisp = 0x1a;
 constexpr int kMaxBrewEntries = 4096;
 
 constexpr std::int32_t kAnyAux = 0x7fff;

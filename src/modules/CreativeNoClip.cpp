@@ -6,6 +6,7 @@
 #include "config/Config.h"
 #include "core/Logger.h"
 #include "game/Abilities.h"
+#include "game/BlockRegistry.h"
 #include "game/FlySpeedLogic.h"
 #include "game/GameData.h"
 #include "game/LookPlacement.h"
@@ -105,6 +106,45 @@ std::uintptr_t __fastcall pistonPush(void* piston, void* actor, const void* delt
         return 0;
     }
     return g_pistonPush(piston, actor, delta);
+}
+
+constexpr std::ptrdiff_t kBlockLegacy = 0x68;
+constexpr std::ptrdiff_t kLegacyTypeKey = 0xe8;
+constexpr std::ptrdiff_t kClosureEntity = 0x08;
+constexpr std::ptrdiff_t kClosureSystemView = 0x10;
+constexpr std::ptrdiff_t kViewToRegistry = -0x10;
+constexpr std::ptrdiff_t kEntityRegistryToEntt = 0x30;
+
+bool readBlockType(const void* block, std::uint64_t& type)
+{
+    __try {
+        const auto* const legacy = *reinterpret_cast<const std::byte* const*>(static_cast<const std::byte*>(block) + kBlockLegacy);
+        type = legacy != nullptr ? *reinterpret_cast<const std::uint64_t*>(legacy + kLegacyTypeKey) : 0;
+        return type != 0;
+    } __except (accessFilter(GetExceptionCode())) {
+        return false;
+    }
+}
+
+bool readInsideEntity(const void* closure, const void*& registry, std::uint32_t& id)
+{
+    __try {
+        const auto* const base = static_cast<const std::byte*>(closure);
+        const auto* const entity = *reinterpret_cast<const std::uint32_t* const*>(base + kClosureEntity);
+        const auto* const view = *reinterpret_cast<const std::byte* const*>(base + kClosureSystemView);
+        if (entity == nullptr || view == nullptr) {
+            return false;
+        }
+        id = *entity;
+        const auto* const holder = *reinterpret_cast<const std::byte* const*>(view + kViewToRegistry);
+        if (holder == nullptr) {
+            return false;
+        }
+        registry = holder + kEntityRegistryToEntt;
+        return true;
+    } __except (accessFilter(GetExceptionCode())) {
+        return false;
+    }
 }
 
 }
@@ -252,6 +292,61 @@ bool CreativeNoClip::passesBlockPush(const void* actor) const
         GameData::componentAddress(actor, abilities::kComponentType, abilities::kComponentSize));
     return layered != nullptr && abilities::looksValid(layered) && noClipOnPlayerLayer(layered)
         && abilities::readBool(layered, abilities::kNoClip);
+}
+
+bool CreativeNoClip::skipsInsideBlock(const void* closure, const void* block) const
+{
+    if (!m_active.load(std::memory_order_relaxed) && !m_hasOthers.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const std::uint64_t honey = m_honeyType.load(std::memory_order_relaxed);
+    std::uint64_t type = 0;
+    if (honey == 0 || closure == nullptr || block == nullptr || !readBlockType(block, type) || type != honey) {
+        return false;
+    }
+    const void* registry = nullptr;
+    std::uint32_t id = 0;
+    const void* const actor = readInsideEntity(closure, registry, id) ? GameData::actorOfEntity(registry, id) : nullptr;
+    const bool skip = actor != nullptr && passesBlockPush(actor);
+    if (skip) {
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true, std::memory_order_relaxed)) {
+            log().info(L"CreativeNoClip: honey did not slow a no-clip player");
+        }
+    } else if (actor == nullptr) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed)) {
+            log().warn(L"CreativeNoClip: could not find the actor inside a honey block (it may still slow you)");
+        }
+    }
+    return skip;
+}
+
+void CreativeNoClip::onPlayerViewUpdate()
+{
+    constexpr int kTriesBeforeNotice = 3;
+    if (m_honeyType.load(std::memory_order_relaxed) != 0
+        || (!m_active.load(std::memory_order_relaxed) && !m_hasOthers.load(std::memory_order_relaxed))) {
+        return;
+    }
+    const auto now = GetTickCount64();
+    if (now < m_honeyRetryAt) return;
+    m_honeyRetryAt = now + 1000;
+    const bool report = m_honeyTries < kTriesBeforeNotice && ++m_honeyTries == kTriesBeforeNotice;
+    blocks::Table table;
+    std::uint64_t type = 0;
+    if (blocks::resolve({"minecraft:honey_block"}, table)) {
+        const auto found = table.find("minecraft:honey_block");
+        if (found != table.end() && readBlockType(found->second, type) && type != 0) {
+            m_honeyType.store(type, std::memory_order_relaxed);
+            log().info(L"CreativeNoClip: honey block type key {:#x}", type);
+            return;
+        }
+    }
+    if (report) {
+        notice::failOnce("CreativeNoClip.honey", L"CreativeNoClip: honey blocks still slow you (the honey block was not found).",
+                         "CreativeNoClip: honey blocks still slow you (the honey block was not found).");
+    }
 }
 
 bool CreativeNoClip::rendersAsNoCollision(const void* entityContext) const

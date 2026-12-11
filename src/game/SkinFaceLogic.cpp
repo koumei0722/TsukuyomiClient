@@ -90,8 +90,9 @@ bool samplePixel(const Rect& r, float x, float y, const std::vector<Texture>& te
 }
 }
 
-bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& textures, int side, std::uint8_t* out)
+bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& textures, int side, std::uint8_t* out, bool* hasFace)
 {
+    if (hasFace) *hasFace = false;
     if (side <= 0 || out == nullptr || textures.empty()) return false;
     Rect base;
     bool haveBase = false;
@@ -109,6 +110,7 @@ bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& tex
         }
     }
     if (!haveBase) return false;
+    if (hasFace) *hasFace = true;
     std::stable_sort(overlays.begin(), overlays.end(), [](const Rect& a, const Rect& b) { return a.z > b.z; });
     float uLeft = 0, uRight = 0, vIgnored = 0;
     uvAt(base, kHeadMinX, kHeadMaxY, uLeft, vIgnored);
@@ -125,7 +127,7 @@ bool personaFace(const std::vector<Quad>& quads, const std::vector<Texture>& tex
             for (const Rect& r : overlays) {
                 if (!contains(r, x, y)) continue;
                 std::uint8_t h[4]{};
-                if (!samplePixel(r, x, y, textures, h)) continue;
+                if (!samplePixel(r, x, y, textures, h)) return false;
                 const unsigned a = h[3];
                 for (int c = 0; c < 3; ++c) o[c] = static_cast<std::uint8_t>((h[c] * a + o[c] * (255 - a) + 127) / 255);
                 o[3] = static_cast<std::uint8_t>(std::max<unsigned>(o[3], a));

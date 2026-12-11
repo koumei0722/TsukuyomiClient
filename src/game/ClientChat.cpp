@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <cstring>
 
-#include "config/Config.h"
 #include "core/Logger.h"
 #include "hooks/Detours.h"
 #include "memory/Memory.h"
@@ -129,13 +128,11 @@ std::int32_t guiDataSlot(void*& client)
 }
 }
 
-void loadConfig()
+void setMuted(bool muted)
 {
-    tsukuyomi::Json& section = Config::instance().section("MuteChat");
-    Config::keepOnly(section, {"enabled"});
-    const bool muted = Config::ensureBool(section, "enabled", false);
-    g_muted.store(muted, std::memory_order_relaxed);
-    if (muted) log().info(L"MuteChat: chat output from Tsukuyomi is disabled in Tsukuyomi.json");
+    if (g_muted.exchange(muted, std::memory_order_relaxed) != muted) {
+        log().info(L"MuteChat: chat output from Tsukuyomi is {}", muted ? L"disabled" : L"enabled");
+    }
 }
 
 bool printLocal(const std::string& utf8)

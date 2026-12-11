@@ -66,12 +66,7 @@ bool apply(void* amount)
     if (items <= 0) return true;
     if (amount == nullptr || !rewriteRaw(static_cast<Amount*>(amount), items)) {
         t_failed = true;
-        do {
-            static std::atomic_bool nbFixedTold{false};
-            if (!nbFixedTold.exchange(true)) {
-                notice::failOnce("PlaceAmount.rewrite", L"ItemScroller: the requested placement amount could not be written.", "ItemScroller: the requested placement amount could not be written.");
-            }
-        } while (false);
+        notice::failOnce("PlaceAmount.rewrite", L"ItemScroller: the requested placement amount could not be written.", "ItemScroller: the requested placement amount could not be written.");
         return false;
     }
     return true;
